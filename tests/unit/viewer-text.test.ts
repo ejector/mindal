@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DARK_THEME, LIGHT_THEME, type TerminalTheme } from '../../src/core/terminal-theme';
-import { viewerFileUrl, viewerResponse, type ViewerEntry, type ViewerRequestOptions, type ViewerResponse } from '../../src/core/viewer';
+import { viewerFileUrl, viewerResponse, type FileViewerEntry, type ViewerRequestOptions, type ViewerResponse } from '../../src/core/viewer';
 import { MAX_RANGE_BYTES, stopCounting, textAnswer, textLook, textPage, textPageCsp } from '../../src/core/viewer-text';
 import type { TextPageStart } from '../../src/viewer-page/page-data';
 import { TextFile, type FileInfo, type TextRequests } from '../../src/viewer-page/text-file';
@@ -16,7 +16,7 @@ const TOKEN = 'tok123';
 
 let root: string;
 let file: string;
-let entry: ViewerEntry;
+let entry: FileViewerEntry;
 
 beforeEach(() => {
   root = realpathSync.native(mkdtempSync(join(tmpdir(), 'mindal-text-')));

@@ -340,7 +340,9 @@ src/
                         diff-files.ts (the files: names, kinds, counts, parsed hunks), languages.ts
                         (the languages in the bundle, a file's language), changes.ts (the runs of
                         changed lines, steps between them), diff-copy.ts (the text between two
-                        places), diff-page.ts (the entry); all but diff-page.ts without DOM
+                        places), diff-page.ts (the entry); all but diff-page.ts without DOM; and page.ts (Node,
+                        for the core: the page's HTML and CSP, its `?info` and `?diff`), page-data.ts
+                        (types of what main tells the page)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line),
                         setup-codex.ts (`mindal setup codex`: Codex's status hooks in

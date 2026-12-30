@@ -21,7 +21,7 @@ import {
   viewerResponse as serve,
   viewerScope,
   viewerUrlToken,
-  type ViewerEntry,
+  type FileViewerEntry,
   type ViewerResponse,
 } from '../../src/core/viewer';
 import { viewerKind, viewerKindError } from '../../src/core/viewer-target';
@@ -200,7 +200,7 @@ describe('on the file system', () => {
   let root: string;
   let scope: string;
   let file: string;
-  let entry: ViewerEntry;
+  let entry: FileViewerEntry;
 
   beforeEach(() => {
     root = realpathSync.native(mkdtempSync(join(tmpdir(), 'mindal-viewer-')));
@@ -219,7 +219,7 @@ describe('on the file system', () => {
   const at = (dir: string, rest = ''): string => new URL(viewerFileUrl('tok123', dir)).pathname + rest;
   /** A viewer URL of a path written relative to the scope (`/img/a.png`). */
   const url = (p: string, token = 'tok123'): string => `${viewerFileUrl(token, scope)}${p}`;
-  const text = async (p: string, e: ViewerEntry | null = entry): Promise<{ status: number; type: string | undefined; body: string }> => {
+  const text = async (p: string, e: FileViewerEntry | null = entry): Promise<{ status: number; type: string | undefined; body: string }> => {
     const r = await viewerResponse(e ?? undefined, url(p), DARK_THEME);
     return { status: r.status, type: r.headers['Content-Type'], body: await textOf(r) };
   };

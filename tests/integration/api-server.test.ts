@@ -151,6 +151,32 @@ describe.runIf(posix)('API server (real socket, real node-pty)', () => {
     expect(statSync(join(dataDir, SOCKET_PATH_FILE)).mode & 0o777).toBe(0o600);
   });
 
+  it('shows a diff whose text is in no event, no list and no saved state', async () => {
+    const dataDir = newDataDir();
+    const core = await start(dataDir);
+    const client = await Client.connect(core.socketPath);
+    const watcher = await Client.connect(core.socketPath);
+    await watcher.call('events.subscribe');
+    const [session] = await client.call<Session[]>('session.list');
+    // Several MB in one request, as a large change has.
+    const lines = 60_000;
+    const diff = `diff --git a/a.ts b/a.ts\n--- /dev/null\n+++ b/a.ts\n@@ -0,0 +1,${lines} @@\n${'+const secret = "a line of the diff";\n'.repeat(lines)}`;
+    const viewer = { kind: 'diff', target: 'My changes', js: false, revision: 1, line: null, column: null };
+    expect((await client.call<Session>('view.diff', { session: session!.id, diff, title: 'My changes' })).viewer).toEqual(viewer);
+    const page = await core.viewerResponse(`${core.viewerFrameUrl(session!.id)}?diff`);
+    expect((page.body as Buffer).toString('utf8') === diff).toBe(true);
+    const listed = await client.call<Session[]>('session.list');
+    expect(listed[0]!.viewer).toEqual(viewer);
+    await vi.waitFor(() => expect(watcher.events.find((event) => event.event === 'session.viewer')?.data).toMatchObject({ id: session!.id, viewer }));
+    expect(await client.request('view.diff', { session: session!.id, diff: 'no diff' })).toMatchObject({ error: { code: 'invalid_params', message: expect.stringContaining('is not a diff') } });
+    expect(await client.request('view.diff', { session: session!.id })).toMatchObject({ error: { code: 'invalid_params' } });
+    await core.shutdown();
+    expect(JSON.stringify([listed, watcher.events])).not.toContain('secret');
+    const saved = readFileSync(join(dataDir, 'state.json'), 'utf8');
+    expect(saved).toContain(session!.id);
+    expect(saved).not.toMatch(/secret|My changes/);
+  });
+
   it('answers requests with results, concurrently on one connection', async () => {
     const core = await start();
     const client = await Client.connect(core.socketPath);

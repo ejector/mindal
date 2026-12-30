@@ -22,6 +22,7 @@ import { SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOpti
 import { choiceSearchesPath, defaultShellChoice, isWslShell, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
 import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
+import { diffProblem } from '../diff-view/diff-text';
 import { keySequence } from './keys';
 import { localTimeParts } from './local-time';
 import { claudeLineId, claudeResumeLine, isClaudeAttachLine, jobControlLine, keptLine, programOf, withoutAssignments, type LineSyntax } from './restore';
@@ -34,7 +35,7 @@ import { ensureSettingsFile, linkTarget, readSettingsChoice, SETTINGS_FILE, sett
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
 import type { PathKind } from './terminal-links';
 import { findTerminalPath, terminalPathContext, type TerminalPathContext } from './terminal-paths';
-import { openedFileKind, scopedPath, viewerFileUrl, viewerResponse, viewerScope, viewerUrlToken, type ViewerEntry, type ViewerResponse } from './viewer';
+import { openedFileKind, scopedPath, viewerEntryUrl, viewerResponse, viewerScope, viewerUrlToken, type ViewerEntry, type ViewerResponse } from './viewer';
 import { isUrlTarget, viewerKind, viewerKindError } from './viewer-target';
 import { stopCounting } from './viewer-text';
 
@@ -76,6 +77,8 @@ const FG_NO_SUCH_JOB_EXIT_CODE = 1;
 export const RESTORE_READY_TIMEOUT_MS = 60_000;
 /** How often a file viewer's file is checked for a change (`fs.watchFile`'s interval). */
 export const VIEWER_WATCH_INTERVAL_MS = 500;
+/** What the page of a diff without a title is called. */
+const DEFAULT_DIFF_TITLE = 'Changes';
 
 export interface CoreOptions {
   /** The data folder (absolute): state, history, the CLI shim, shell integration, the socket. */
@@ -210,7 +213,8 @@ export interface Core {
   saveSnapshots(): Promise<void>;
   /**
    * The URL a session's viewer frame loads: a file viewer's `mindal-view://<token>/<the file's
-   * absolute path>`, a URL viewer's target; null when the session has no viewer.
+   * absolute path>`, a diff viewer's `mindal-view://<token>/diff`, a URL viewer's target; null when
+   * the session has no viewer.
    */
   viewerFrameUrl(session: SessionId): string | null;
   /**
@@ -222,10 +226,10 @@ export interface Core {
   viewerResponse(url: string, range?: string | null): Promise<ViewerResponse>;
   /**
    * The file a viewer URL names (Open in Browser opens it by its own `file://` address): null for
-   * an unknown or closed token, a path out of the viewer's scope or a missing file.
+   * an unknown or closed token, a diff viewer, a path out of the viewer's scope or a missing file.
    */
   viewerPath(url: string): Promise<string | null>;
-  /** The session whose open file viewer a viewer URL belongs to (by its token), or null. */
+  /** The session whose open file or diff viewer a viewer URL belongs to (by its token), or null. */
   viewerSession(url: string): SessionId | null;
   /** The sessions that show a viewer now, with its kind and target (main's frame navigation rules). */
   openViewers(): Array<{ session: SessionId; kind: ViewerKind; target: string }>;
@@ -244,7 +248,7 @@ export interface Core {
   shutdown(): Promise<void>;
 }
 
-/** An open file viewer in the core: what the scheme serves it with, and its watcher's stop. */
+/** An open file or diff viewer in the core: what the scheme serves it with, and its watcher's stop. */
 interface ViewerRecord {
   entry: ViewerEntry;
   stop: () => void;
@@ -812,13 +816,16 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
 
   // Viewers: each open file viewer's random token (the host of its `mindal-view:` URLs, never shown)
-  // and scope, and the watcher of its file. Kept in step with `session.viewer` and `session.closed`.
+  // and scope, and the watcher of its file; a diff viewer's token and its text. Kept in step with
+  // `session.viewer` and `session.closed`.
   const viewerWatchIntervalMs = options.viewerWatchIntervalMs ?? VIEWER_WATCH_INTERVAL_MS;
   const refusedViewerOrigins = new Set((options.refusedViewerOrigins ?? []).map(originOf));
-  /** The open file viewers by session. */
+  /** The open file and diff viewers by session. */
   const viewerRecords = new Map<SessionId, ViewerRecord>();
-  /** The session of each open file viewer's token. */
+  /** The session of each open file or diff viewer's token. */
   const viewerTokens = new Map<string, SessionId>();
+  /** The text of a diff on its way from `view.diff` to its viewer's record (`syncViewer`). */
+  const arrivingDiffs = new Map<SessionId, string>();
   const forgetViewer = (id: SessionId): void => {
     const record = viewerRecords.get(id);
     if (!record) return;
@@ -826,6 +833,13 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     stopCounting(record.entry.token);
     viewerRecords.delete(id);
     viewerTokens.delete(record.entry.token);
+  };
+  const newViewerToken = (): string => randomBytes(16).toString('hex');
+  /** Keeps a session's viewer in place of the one before. */
+  const keepViewer = (id: SessionId, entry: ViewerEntry, stop: () => void): void => {
+    forgetViewer(id);
+    viewerRecords.set(id, { entry, stop });
+    viewerTokens.set(entry.token, id);
   };
   /**
    * Watches a viewer's file (polling, so a rename over it, a delete and a re-create are seen as
@@ -842,22 +856,28 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   /**
    * A session's viewer changed (`session.viewer`): a file viewer that shows the same file with the
    * same kind and `js` keeps its token and watcher (a revision bump); any other file viewer gets a
-   * new token, scope and watcher (no watcher for `text`, whose page follows its file itself); a URL
-   * viewer or none has none of them.
+   * new token, scope and watcher (no watcher for `text`, whose page follows its file itself). A
+   * diff over a diff keeps the token, so that the open page takes the new text. A URL viewer or
+   * none has none of them.
    */
   const syncViewer = (session: Session): void => {
     const viewer = session.viewer;
     const record = viewerRecords.get(session.id);
+    if (viewer?.kind === 'diff') {
+      const token = record?.entry.kind === 'diff' ? record.entry.token : newViewerToken();
+      const diff = arrivingDiffs.get(session.id) ?? '';
+      arrivingDiffs.delete(session.id);
+      keepViewer(session.id, { token, kind: 'diff', title: viewer.target, diff, revision: viewer.revision }, () => undefined);
+      return;
+    }
     if (viewer && viewer.kind !== 'url' && record && record.entry.kind === viewer.kind && record.entry.file === viewer.target && record.entry.js === viewer.js) return;
     forgetViewer(session.id);
     if (!viewer || viewer.kind === 'url') return;
-    const token = randomBytes(16).toString('hex');
     const scope = viewer.kind === 'text' ? null : viewerScope(viewer.target, home);
-    const entry: ViewerEntry = { token, kind: viewer.kind, file: viewer.target, scope, js: viewer.js };
-    viewerRecords.set(session.id, { entry, stop: viewer.kind === 'text' ? () => undefined : watchViewerFile(session.id, viewer.target) });
-    viewerTokens.set(token, session.id);
+    const stop = viewer.kind === 'text' ? () => undefined : watchViewerFile(session.id, viewer.target);
+    keepViewer(session.id, { token: newViewerToken(), kind: viewer.kind, file: viewer.target, scope, js: viewer.js }, stop);
   };
-  /** The session of the open file viewer whose token is a viewer URL's host. */
+  /** The session of the open file or diff viewer whose token is a viewer URL's host. */
   const viewerSessionOf = (url: string): SessionId | null => {
     const token = viewerUrlToken(url);
     return (token === null ? undefined : viewerTokens.get(token)) ?? null;
@@ -912,6 +932,22 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     if (position.line !== null && kind !== 'text') throw new MindalError('invalid_params', 'line applies to text files only');
     if (stopping) throw new MindalError('internal', 'Mindal is shutting down');
     return model.openViewer({ session: params?.session, workspace: params?.workspace, kind, target, js, ...position });
+  };
+
+  /**
+   * `view.diff {session, workspace?, diff, title?}`: shows a diff in the session's viewer, in the
+   * open page when that shows a diff already. The text is checked again (the CLI checks it before
+   * it connects) and kept in memory with the viewer, never in the Model. Returns the session.
+   */
+  const showDiff = (params: Params): Session => {
+    const session = model.resolveSession(params);
+    const diff = requiredText(params, 'diff');
+    const title = optionalText(params, 'title')?.trim() || DEFAULT_DIFF_TITLE;
+    const problem = diffProblem(diff);
+    if (problem !== null) throw new MindalError('invalid_params', problem);
+    if (stopping) throw new MindalError('internal', 'Mindal is shutting down');
+    arrivingDiffs.set(session.id, diff);
+    return model.openViewer({ session: session.id, kind: 'diff', target: title });
   };
 
   /**
@@ -1178,7 +1214,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
 
   const routeContext: RouteContext = { runId, processTable, routes, routed, commandEnds, nextStamp: 1 };
-  const dispatch = createDispatch(model, host, routeContext, programs, reopen, findShell, openViewer, () => stopping, options.onSelect);
+  const dispatch = createDispatch(model, host, routeContext, programs, reopen, findShell, openViewer, showDiff, () => stopping, options.onSelect);
 
   // A command can end without OSC 133 marks (a shell without Mindal's integration, where the PTY's
   // foreground or the cached process table let `session.route` in): routed sessions (a background
@@ -1324,7 +1360,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       if (!viewer) return null;
       if (viewer.kind === 'url') return viewer.target;
       const record = viewerRecords.get(id);
-      return record ? viewerFileUrl(record.entry.token, record.entry.file) : null;
+      return record ? viewerEntryUrl(record.entry) : null;
     },
     viewerResponse: (url, range) => {
       const id = viewerSessionOf(url);
@@ -1334,7 +1370,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     },
     viewerPath: async (url) => {
       const entry = viewerEntryOf(url);
-      if (!entry) return null;
+      if (!entry || entry.kind === 'diff') return null;
       const found = await scopedPath(entry.scope, entry.file, new URL(url).pathname, { home });
       return 'path' in found ? found.path : null;
     },
@@ -1728,6 +1764,7 @@ function createDispatch(
   reopen: (params: Params) => Promise<Session>,
   findShell: (value: string) => Promise<ShellSpec | null>,
   openViewer: (params: Params) => Promise<Session>,
+  showDiff: (params: Params) => Session,
   isStopping: () => boolean,
   onSelect?: (session: SessionId) => void,
 ): Dispatch {
@@ -1835,6 +1872,7 @@ function createDispatch(
     'session.getBar': (p) => currentRun(p, () => model.getBar(p)),
     'session.route': (p) => routeReport(model, host, route, p),
     'view.open': (p) => openViewer(p),
+    'view.diff': (p) => showDiff(p),
     'view.close': (p) => model.closeViewer(p),
     'session.read': async (p) => {
       const session = model.resolveSession(p);

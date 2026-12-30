@@ -126,19 +126,20 @@ export interface Session {
 
 /**
  * What a viewer shows: a markdown file (rendered), an HTML file, any other text file (`text`: code,
- * config, a log, in the viewer's text page), an http(s) URL, or a picture, sound or video whose path
- * was clicked in a terminal (`file`; `mindal view open` refuses those).
+ * config, a log, in the viewer's text page), an http(s) URL, a picture, sound or video whose path
+ * was clicked in a terminal (`file`; `mindal view open` refuses those), or a diff given as text
+ * (`view.diff`).
  */
-export const VIEWER_KINDS = ['markdown', 'html', 'text', 'url', 'file'] as const;
+export const VIEWER_KINDS = ['markdown', 'html', 'text', 'url', 'file', 'diff'] as const;
 export type ViewerKind = (typeof VIEWER_KINDS)[number];
 
 /**
- * A page shown over a session's terminal. `target` is the file's absolute path, or the URL.
- * `js`: whether an HTML file page's own scripts run (`--js`; always false for markdown and URLs).
+ * A page shown over a session's terminal. `target` is the file's absolute path, the URL, or a
+ * diff's title (its text is never part of the viewer). `js`: whether an HTML file page's own scripts run (`--js`; always false for markdown and URLs).
  * `revision` grows when the page should be loaded again (its file changed, the same target was
  * opened again); a `text` viewer's grows only when it is opened again (its page follows the file
- * itself) and is loaded again only to go to a line or after a failed load. The random token of its
- * file URLs is never part of it. `line` and `column` (1-based): the position it was opened at, by
+ * itself) and is loaded again only to go to a line or after a failed load; a `diff` viewer's with
+ * every new diff, which its page takes itself. The random token of its URLs is never part of it. `line` and `column` (1-based): the position it was opened at, by
  * `--line` or a click on `src/a.ts:42:7` in a terminal; null without one.
  */
 export interface Viewer {

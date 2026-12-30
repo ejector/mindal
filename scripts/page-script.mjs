@@ -8,16 +8,15 @@ import { Script } from 'node:vm';
 import { build } from 'esbuild';
 
 const SUFFIX = '?page-script';
-const ROOT = dirname(import.meta.dirname);
 
 /**
  * What stands in for modules that an entry's libraries import and the page never uses, by the
- * entry's name. `{ file }` is a module of the project, `{ code }` the module's text.
+ * entry's name. `{ file }` is a module beside the entry, `{ code }` the module's text.
  */
 const REPLACED = {
   'diff-page.ts': {
     // Shiki's list of all languages: ours has those the page highlights.
-    'shiki/langs': { file: 'src/diff-view/languages.ts' },
+    'shiki/langs': { file: 'languages.ts' },
     // The bundled themes: the page has one of its own.
     '@pierre/theming/themes': { code: 'export const themes = { getTheme: () => undefined };' },
     // WebAssembly, which the page's policy forbids: the highlighters and the diff code.
@@ -30,7 +29,7 @@ const REPLACED = {
 };
 
 /** Replaces the modules; the build fails when one is no longer imported (the library has changed). */
-function replacing(modules) {
+function replacing(modules, folder) {
   return {
     name: 'replaced-modules',
     setup(b) {
@@ -39,7 +38,7 @@ function replacing(modules) {
         if (!Object.hasOwn(modules, path)) return null;
         found.add(path);
         const { file } = modules[path];
-        return file ? { path: resolve(ROOT, file) } : { path, namespace: 'replaced' };
+        return file ? { path: resolve(folder, file) } : { path, namespace: 'replaced' };
       });
       b.onLoad({ filter: /.*/, namespace: 'replaced' }, ({ path }) => ({ contents: modules[path].code, loader: 'js' }));
       b.onEnd(() => ({
@@ -51,15 +50,15 @@ function replacing(modules) {
   };
 }
 
-/** The licences of the packages whose code is in the bundle, which must go with it. */
-async function licences(files) {
+/** The licences of the packages whose code is in the bundle, which must go with it; `files` as paths from `root`. */
+async function licences(files, root) {
   const folders = new Set(files.map((file) => /^.*node_modules\/(?:@[^/]+\/)?[^/]+/.exec(file)?.[0]).filter(Boolean));
   const texts = await Promise.all(
     [...folders].sort().map(async (folder) => {
       const name = folder.slice(folder.lastIndexOf('node_modules/') + 'node_modules/'.length);
-      const names = (await readdir(join(ROOT, folder))).filter((file) => /^(?:licen[cs]e|notice)/i.test(file)).sort();
+      const names = (await readdir(join(root, folder))).filter((file) => /^(?:licen[cs]e|notice)/i.test(file)).sort();
       if (names.length === 0) throw new Error(`${name} has no licence file`);
-      const parts = await Promise.all(names.map((file) => readFile(join(ROOT, folder, file), 'utf8')));
+      const parts = await Promise.all(names.map((file) => readFile(join(root, folder, file), 'utf8')));
       return `/*! ${name}\n${parts.map((part) => part.trim()).join('\n\n').replaceAll('*/', '* /')}\n*/\n`;
     }),
   );
@@ -68,8 +67,10 @@ async function licences(files) {
 
 /** Bundles the entry: the script as a string and the files it is made of. */
 export async function pageScript(entry, replaced = REPLACED[basename(entry)]) {
+  // Not this file's own folder: electron-vite bundles it into its config, where that is another one.
+  const root = dirname(resolve(entry));
   const result = await build({
-    absWorkingDir: ROOT,
+    absWorkingDir: root,
     entryPoints: [entry],
     bundle: true,
     platform: 'browser',
@@ -80,17 +81,17 @@ export async function pageScript(entry, replaced = REPLACED[basename(entry)]) {
     outdir: 'out',
     metafile: true,
     logLevel: 'silent',
-    plugins: replaced ? [replacing(replaced)] : [],
+    plugins: replaced ? [replacing(replaced, root)] : [],
   });
   const [output] = Object.values(result.metafile.outputs);
   const used = Object.keys(output.inputs).filter((file) => output.inputs[file].bytesInOutput > 0);
   // Inside `<script>` an HTML parser would stop at `</script`, and `<!--` with `<script` after it
   // would hide the real end. In a string and in a regular expression `\x3C` is `<`.
-  const text = ((await licences(used)) + result.outputFiles[0].text).replace(/<(?=!--|\/?script)/gi, '\\x3C');
+  const text = ((await licences(used, root)) + result.outputFiles[0].text).replace(/<(?=!--|\/?script)/gi, '\\x3C');
   // Throws when an escape landed in code.
   new Script(text);
   const files = Object.keys(result.metafile.inputs).filter((file) => !file.startsWith('replaced:'));
-  return { text, files: files.map((file) => resolve(ROOT, file)) };
+  return { text, files: files.map((file) => resolve(root, file)) };
 }
 
 export const pageScriptEsbuild = {
