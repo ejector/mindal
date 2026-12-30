@@ -128,6 +128,15 @@ describe('TextSearch', () => {
     expect(found(search)).toEqual(['0:0:1', '1:0:1', '1:2:1']);
   });
 
+  it('tells at once that a search is under way, with nothing found yet', async () => {
+    const states: [number, boolean][] = [];
+    const search: TextSearch = searchIn(rowsOf('a a'), { changed: () => states.push([search.count, search.searching]) });
+    await search.start('a');
+    expect(states).toEqual([[0, true], [2, false]]);
+    await search.start('');
+    expect(states.at(-1)).toEqual([0, false]);
+  });
+
   it('drops a search when another query comes, and searches again over new rows', async () => {
     let rows = rowsOf(`${'x'.repeat(MAX_ROW_BYTES * 20)}\nab`);
     let changes = 0;

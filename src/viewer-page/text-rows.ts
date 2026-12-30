@@ -181,8 +181,9 @@ export class TextRows {
   private next = 0;
   /** Whether the last line has no line break yet: appended bytes go on with it. */
   private open = false;
-  /** The cells the last row takes (wrapped only). */
+  /** The cells and the UTF-16 units the last row takes (wrapped only). */
   private cells = 0;
+  private units = 0;
   private wrapAt: number | null;
 
   constructor(wrap: number | null = null) {
@@ -400,6 +401,7 @@ export class TextRows {
     this.lines.push(line);
     this.columns.push(column);
     this.cells = 0;
+    this.units = 0;
   }
 
   private startLine(start: number, column = 0): void {
@@ -407,10 +409,9 @@ export class TextRows {
     this.open = true;
   }
 
-  /** Goes on with the last line in a new row at `at`; returns `at`. */
-  private continueLine(at: number): number {
+  /** Goes on with the last line in a new row at `at`, after `units` of the last row; returns `at`. */
+  private continueLine(at: number, units: number): number {
     const last = this.length - 1;
-    const units = unitsOf(this.bytes, this.starts.at(last) - this.origin, at - this.origin);
     this.pushRow(at, this.lines.at(last), this.columns.at(last) + units);
     return at;
   }
@@ -433,7 +434,7 @@ export class TextRows {
       for (let start = this.starts.at(this.length - 1) - origin; at - start > MAX_ROW_BYTES; ) {
         const cut = cutNear(bytes, start + MAX_ROW_BYTES);
         if (cut >= at) break;
-        start = this.continueLine(cut + origin) - origin;
+        start = this.continueLine(cut + origin, unitsOf(bytes, start, cut)) - origin;
       }
       if (at < stop) {
         this.open = false;
@@ -447,6 +448,13 @@ export class TextRows {
     const stop = to - origin;
     for (let at = this.indexed - origin; at < stop; ) {
       if (!this.open) this.startLine(at + origin);
+      // Most text is plain ASCII: as much of it as the row takes, at once.
+      const plain = Math.min(stop, at + wrap - this.cells, this.starts.at(this.length - 1) - origin + MAX_ROW_BYTES);
+      const before = at;
+      while (at < plain && bytes[at]! >= 0x20 && bytes[at]! < 0x7f) at++;
+      this.cells += at - before;
+      this.units += at - before;
+      if (at === stop) break;
       const size = readChar(bytes, at, stop);
       if (codePoint === LF) this.open = false;
       else {
@@ -454,9 +462,10 @@ export class TextRows {
         const cells = tab ? 1 : codePoint === CR ? 0 : cellsOf(codePoint);
         const start = this.starts.at(this.length - 1) - origin;
         const longest = MAX_ROW_BYTES + (codePoint === CR ? 1 : 0);
-        if (at > start && (this.cells + cells > wrap || at + size - start > longest)) this.continueLine(at + origin);
+        if (at > start && (this.cells + cells > wrap || at + size - start > longest)) this.continueLine(at + origin, this.units);
         // A tab at a row's end goes on past the edge, where nothing is drawn.
         this.cells = tab ? Math.min(wrap, this.cells + TAB_CELLS - (this.cells % TAB_CELLS)) : this.cells + cells;
+        this.units += codePoint > 0xffff ? 2 : 1;
       }
       at += size;
     }

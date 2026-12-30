@@ -18,11 +18,18 @@ export class RowGeometry {
     readonly rowCount: number,
     /** The height in which rows show. */
     readonly viewHeight: number,
+    /** How much of it something covers at the top: the text begins that much lower. */
+    readonly covered = 0,
     private readonly maxCanvas = MAX_CANVAS_PX,
   ) {}
 
   private get fullHeight(): number {
-    return this.rowCount * this.rowHeight + 2 * ROWS_PADDING;
+    return this.rowCount * this.rowHeight + this.covered + 2 * ROWS_PADDING;
+  }
+
+  /** Whether the text is higher than the element: a pixel of the scroll position is more than one of the text. */
+  get isScaled(): boolean {
+    return this.fullHeight > this.maxCanvas;
   }
 
   /** The height of the element that holds the rows. */
@@ -37,7 +44,7 @@ export class RowGeometry {
 
   /** Tops per pixel of the scroll position: 1 up to the element's limit. */
   private get scale(): number {
-    return this.fullHeight <= this.maxCanvas ? 1 : this.maxTop / (this.maxCanvas - this.viewHeight);
+    return this.isScaled ? this.maxTop / (this.maxCanvas - this.viewHeight) : 1;
   }
 
   /** The top a scroll position shows. */
@@ -52,12 +59,12 @@ export class RowGeometry {
 
   /** The top of a row. */
   rowTop(row: number): number {
-    return ROWS_PADDING + row * this.rowHeight;
+    return this.covered + ROWS_PADDING + row * this.rowHeight;
   }
 
   /** The row at a top, the nearest one outside the rows; 0 without rows. */
   rowAt(top: number): number {
-    return Math.max(0, Math.min(this.rowCount - 1, Math.floor((top - ROWS_PADDING) / this.rowHeight)));
+    return Math.max(0, Math.min(this.rowCount - 1, Math.floor((top - this.rowTop(0)) / this.rowHeight)));
   }
 
   /** The rows to draw at a top, `from <= row < to`: those in view and a screen more on each side. */
@@ -69,8 +76,8 @@ export class RowGeometry {
     };
   }
 
-  /** The top that has a row in the middle of the view. */
+  /** The top that has a row in the middle of the view's free part. */
   centred(row: number): number {
-    return Math.max(0, Math.min(this.maxTop, this.rowTop(row) - (this.viewHeight - this.rowHeight) / 2));
+    return Math.max(0, Math.min(this.maxTop, this.rowTop(row) - (this.covered + this.viewHeight - this.rowHeight) / 2));
   }
 }

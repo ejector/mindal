@@ -1,11 +1,14 @@
 // The script of the viewer's text page: it runs in the viewer's sandboxed frame, in an origin and a
 // process of its own, and reads the opened file from the page's own URL. It asks every 500 ms
 // whether the file or the terminal's look changed. A log opens at its end and follows it; the line
-// at the page's bottom says so.
+// at the page's bottom says so and has the buttons for wrapping and the search.
+import { matchesAccelerator } from '../preload/commands';
 import { bottomLine } from './bottom-line';
+import { FindBar } from './find-bar';
 import type { TextLook, TextPageStart } from './page-data';
 import { RowView } from './row-view';
 import { TextFile, type FileInfo, type TextRequests } from './text-file';
+import { TextFinder } from './text-finder';
 import { highlight, MAX_HIGHLIGHT_BYTES, PacedWork, type HighlightedText } from './text-highlight';
 import { isLogName, languageOf } from './text-names';
 
@@ -67,41 +70,90 @@ const view = new RowView(document.body, {
     const at = line - highlighted.firstLine;
     return highlighted.text.has(at, column, text) ? highlighted.text.runs(at, column, column + text.length) : [];
   },
-  covered: () => footer.offsetHeight,
+  matches: (line, from, to) => finder.matchesIn(line, from, to),
+  current: () => finder.current,
+  covered: () => ({ top: findBar.height, bottom: footer.offsetHeight }),
   // Until its real end is read, a part's end is not the file's.
   staysAtEnd: () => file.following && file.holdsEnd,
   userScrolled: (to) => {
+    finder.moved();
     if (to === 'end') void file.reachedEnd();
     // Down is no wish to stay: the page may still be on its way to the end of a large file.
     else if (to === 'up') file.pause();
   },
 });
 
+const finder = new TextFinder({
+  rows: () => file.rows,
+  origin: () => (file.following && file.holdsEnd ? 'end' : view.top),
+  show: (match) => {
+    file.pause();
+    view.reveal(match);
+  },
+  changed: () => {
+    view.drawMatches();
+    findBar.update();
+  },
+});
+
+const platform = navigator.platform.startsWith('Mac') ? 'darwin' : 'other';
+const findBar: FindBar = new FindBar(document.body, platform, {
+  finder,
+  selection: () => view.selection,
+  inPart: () => !file.holdsStart || !file.holdsEnd,
+  toggled: () => view.layoutChanged(),
+  left: (match) => view.select(match),
+});
+// The keyboard was in the viewer's strip: the window sends the key on. The message says nothing else.
+window.addEventListener('message', (event) => {
+  if (event.source === window.parent) findBar.open();
+});
+
 const footer = document.createElement('footer');
-footer.hidden = true;
 const says = document.createElement('span');
 says.className = 'says';
-const toEnd = document.createElement('button');
-toEnd.type = 'button';
-toEnd.addEventListener('click', () => {
-  // The keys go on scrolling the text.
-  toEnd.blur();
-  void file.goToEnd();
-});
-footer.append(says, toEnd);
+const toEnd = footerButton('', () => goToEnd());
+const wrap = footerButton('Wrap', () => toggleWrap());
+wrap.className = 'wrap';
+wrap.title = 'Wrap long lines (W)';
+wrap.setAttribute('aria-pressed', 'false');
+const find = footerButton('Find', () => findBar.open());
+find.title = `Find (${platform === 'darwin' ? '⌘F' : 'Ctrl+F'})`;
+footer.append(says, toEnd, wrap, find);
 document.body.append(footer);
+
+function footerButton(text: string, act: () => void): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = text;
+  button.addEventListener('click', () => {
+    // The keys go on scrolling the text.
+    button.blur();
+    act();
+  });
+  return button;
+}
+
+function goToEnd(): void {
+  finder.moved();
+  void file.goToEnd();
+}
+
+function toggleWrap(): void {
+  view.setWrapping(!view.wrapping);
+  wrap.setAttribute('aria-pressed', String(view.wrapping));
+}
 
 const log = isLogName(start.name);
 
-/** Says at the page's bottom what the file does. */
+/** Says at the page's bottom what the file does, if there is anything to say. */
 function showBottomLine(): void {
   const { missing, following, holdsStart, holdsEnd, pausedAtLimit, newLines, fileSize, rows } = file;
   const line = bottomLine({ log, empty: rows.length === 0, missing, following, holdsStart, holdsEnd, pausedAtLimit, newLines, fileSize });
-  footer.hidden = line === null;
-  if (!line) return;
-  if (says.textContent !== line.text) says.textContent = says.title = line.text;
-  toEnd.hidden = line.button === null;
-  toEnd.textContent = line.button;
+  const text = line?.text ?? '';
+  if (says.textContent !== text) says.textContent = says.title = text;
+  toEnd.hidden = !line?.button;
+  toEnd.textContent = line?.button ?? '';
 }
 
 /** Whether the page has gone to the line it was opened at. */
@@ -121,12 +173,15 @@ const file: TextFile = new TextFile({
     placeMark();
     if (change.kind === 'replaced') {
       view.replace(file.rows, firstNumber - first);
+      finder.replaced(firstNumber - first);
       // Highlighted files are small and held from their start.
       colours.request();
     } else if (change.kind === 'grown') {
       view.grown(change.dropped);
+      finder.grown();
       colours.request();
     } else view.refresh();
+    findBar.update();
     firstNumber = first;
     // Text that came into an empty file is appended; `state` follows once all of it is in.
     if (!arrived && change.kind !== 'grown' && file.rows.length > 0) goToStart();
@@ -159,10 +214,16 @@ const colours = new PacedWork(() => {
 
 document.addEventListener('keydown', (event) => {
   const { key, altKey, ctrlKey, metaKey, shiftKey } = event;
+  // In the search field the keys are the field's.
+  if (event.target instanceof HTMLInputElement) return;
+  if (matchesAccelerator(event, 'W')) {
+    if (!event.repeat) toggleWrap();
+    return;
+  }
   // Cmd+Down is a Mac's other End; Shift selects.
   if (altKey || shiftKey || !(key === 'End' ? !metaKey : key === 'ArrowDown' && metaKey && !ctrlKey)) return;
   event.preventDefault();
-  void file.goToEnd();
+  goToEnd();
 });
 
 // The page is at its own place at every load.

@@ -1,5 +1,6 @@
 // Where a text page's rows lie: the scroll position, the rows to draw, a row in the middle of the
-// view, and the scaled scroll position of a text higher than an element may be.
+// view, room for what covers the top, and the scaled scroll position of a text higher than an
+// element may be.
 import { describe, expect, it } from 'vitest';
 import { RowGeometry, ROWS_PADDING } from '../../src/viewer-page/row-geometry';
 
@@ -34,6 +35,17 @@ describe('RowGeometry', () => {
     expect(g.centred(999)).toBe(g.maxTop);
   });
 
+  it('begins lower by what covers the top, and has a row in the middle of the rest', () => {
+    const g = new RowGeometry(20, 1000, 400, 40);
+    expect(g.rowTop(0)).toBe(40 + ROWS_PADDING);
+    expect(g.canvasHeight).toBe(20_000 + 40 + 2 * ROWS_PADDING);
+    expect(g.rowAt(g.rowTop(500))).toBe(500);
+    expect(g.rowAt(0)).toBe(0);
+    expect(g.rowTop(500) - g.centred(500)).toBe(40 + (360 - 20) / 2);
+    expect(g.centred(0)).toBe(0);
+    expect(g.isScaled).toBe(false);
+  });
+
   it('has nothing to scroll or draw without rows', () => {
     const g = new RowGeometry(20, 0, 400);
     expect(g.maxTop).toBe(0);
@@ -41,8 +53,8 @@ describe('RowGeometry', () => {
   });
 
   it('scales the scroll position past the highest element, both ends reached', () => {
-    const g = new RowGeometry(20, 100_000, 400, 500_000);
-    expect(g.canvasHeight).toBe(500_000);
+    const g = new RowGeometry(20, 100_000, 400, 0, 500_000);
+    expect([g.isScaled, g.canvasHeight]).toEqual([true, 500_000]);
     expect(g.topAt(0)).toBe(0);
     expect(g.topAt(500_000 - 400)).toBeCloseTo(g.maxTop, 5);
     expect(g.rowsAt(g.topAt(500_000 - 400)).to).toBe(100_000);

@@ -270,8 +270,16 @@ file's path in the terminal opens it here too (see
 - Text shows read-only in the terminal's font and theme, with line numbers, which are never copied.
   Files up to 1 MB are highlighted by their name or `#!` line. A line given by `--line 42:7` or a
   click on `main.ts:42:7` is scrolled to the middle and marked, its column too; the same file
-  opened again goes to the new line, or stays where it is without one. Long lines scroll sideways.
+  opened again goes to the new line, or stays where it is without one. Long lines scroll sideways;
+  the Wrap button at the bottom, or the `w` key, wraps them at the pane's width and back.
   Text is read as UTF-8, or as UTF-16 with a byte order mark.
+- Search in text: ⌘F on macOS, Ctrl+F on Windows and Linux, or the Find button at the bottom. Upper
+  and lower case are the same. Every match is marked, and the count says which one you are at.
+  Typing goes to the first match from the top of the view on, in a log at its end to the last one;
+  Enter and Shift+Enter (also ⌘G and ⌘⇧G, F3 and Shift+F3) go to the next and the previous one.
+  Going to a match pauses a followed log. Esc closes the field. Of a large file shown in part, that
+  part is searched, and the count says so. Rendered markdown, HTML pages and web pages have no
+  search: Mindal runs nothing in them, and ⌘F / Ctrl+F there is the page's own key.
 - A log opens at its end and follows the file: new lines show within about a second. A log is told
   by its name: `.log`, `.out`, `.output` or `.err`, also with a rotation's ending (`app.log.1`,
   `app.log.2026-12-29`), and `syslog`, `*_log`, `*-log`. Scrolling up pauses: the text stays still,
@@ -318,9 +326,9 @@ file's path in the terminal opens it here too (see
   session.
 
 Agents learn the command from the skill (`mindal skill show`). After upgrading from a Mindal
-without the viewer, run `mindal setup claude` again: the installed skill's description then names
-showing pages, so Claude Code loads the skill when you ask it to show you a report, a plan or a
-page.
+without the viewer, or with one that showed no code and logs, run `mindal setup claude` again: the
+installed skill's description then names them, so Claude Code loads the skill when you ask it to show
+you a report, a plan, a page, a line of code or a log.
 
 ## Agent statuses
 
@@ -691,6 +699,9 @@ The OS decides whether the notifications show. Allow them in:
 | Fold / unfold a session's children | Left / Right (sidebar focused) | Left / Right (sidebar focused) |
 | Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / Ctrl+Shift+V |
 | Open the link under the pointer | ⌘-click | Ctrl+click |
+| Find in a text page of the viewer | ⌘F | Ctrl+F |
+| Next / previous match there | ⌘G / ⌘⇧G, or Enter / Shift+Enter in the field | F3 / Shift+F3, or Enter / Shift+Enter in the field |
+| Wrap long lines there | w | w |
 | Rename the selected sidebar item | Enter (sidebar focused) | F2 (sidebar focused) |
 | Settings… | ⌘, | Ctrl+, |
 | Quit | ⌘Q | Ctrl+Shift+Q |
@@ -698,7 +709,8 @@ The OS decides whether the notifications show. Allow them in:
 Close Session closes the focused pane's viewer (see
 [Showing pages over a session](#showing-pages-over-a-session)) instead of the session when it shows
 one. While a viewer's page has the keyboard focus, the shortcuts above work as from the terminal,
-except that copy and paste act on the page.
+except that copy and paste act on the page. The keys for finding and wrapping belong to a text page
+alone (code, a log): in a terminal they go to its program.
 
 Shift+Enter sends `ESC CR` to the program in the session, on every OS: a new line in Claude
 Code's prompt (the bytes Claude Code's `/terminal-setup` binds to Shift+Enter in VS Code). In a
@@ -767,6 +779,8 @@ have not been run:
 - restarting programs (`restore.enabled`) on Windows;
 - links in the terminal on Linux and Windows: Ctrl+click, showing a file in the file manager,
   links in rows that Windows' console wraps, and Git Bash, WSL, Cygwin and network paths;
+- code and logs in the viewer on Linux and Windows: Ctrl+F and F3, a log that is rotated or replaced
+  while it is followed, and the UTF-16 logs PowerShell writes;
 - the Windows named pipe's access rules;
 - statuses that a running Codex states itself, and those of either agent on Linux and Windows.
 

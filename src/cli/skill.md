@@ -303,6 +303,9 @@ mindal view close "$MINDAL_SESSION_ID"
   or `*.err` (rotated ones too), `syslog`, `*_log` or `*-log`; name the output you want followed so.
   With `--line` it opens there, paused. A file of any size opens; over 50 MB or 500,000 lines the
   page holds a part: a log's last one, another file's first one, or the one around `--line`.
+- The user can search a text page (⌘F on macOS, Ctrl+F on Windows and Linux) and wrap its long lines
+  (`w`, or the Wrap button). You cannot do either from the CLI: for a place in a file use `--line`.
+  Rendered markdown, HTML and web pages have no search of Mindal's.
 - It covers only that session's terminal (only its pane in a split); the session bar under it
   stays. The terminal underneath keeps running and keeps its size. A session has one viewer:
   another `view open` replaces it, and the same target again reloads it (a text file goes to the

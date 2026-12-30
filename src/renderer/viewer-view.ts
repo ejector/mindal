@@ -8,8 +8,10 @@
 // (`app.reloadViewer`, which keeps the scroll position), else loads the opened file again; a text
 // page, which follows its file itself, is loaded again only to go to a line (`loadsAgain`). A page
 // that could not be loaded shows Mindal's error panel over the frame until the next load. The
-// viewer takes the keyboard focus wherever the pane's terminal would (`focus()`).
+// viewer takes the keyboard focus wherever the pane's terminal would (`focus()`). A text page has a
+// search field of its own: its key, pressed in the strip, is sent on to the page.
 import type { SessionId, Viewer } from '../core/types';
+import { acceleratorFor, FIND_ACCELERATORS, matchesAccelerator } from '../preload/commands';
 import { viewerFrameName } from '../preload/messages';
 import { KeyboardHold } from './keyboard-hold';
 import { failureBelongs, failureText, frameSandbox, loadsAgain, opensInBrowser, revisionUrl, viewerChange, viewerLabel, viewerTooltip } from './viewer';
@@ -93,6 +95,14 @@ export class ViewerView {
     close.setAttribute('aria-label', 'Close the viewer');
     close.addEventListener('click', () => actions.closeViewer(session));
     strip.append(this.name, spacer, this.browserButton, close);
+    strip.addEventListener('keydown', (event) => {
+      if (this.viewer.kind !== 'text' || !this.failurePanel.hidden) return;
+      if (!matchesAccelerator(event, acceleratorFor(FIND_ACCELERATORS.find, window.mindal.platform))) return;
+      event.preventDefault();
+      this.focus();
+      // The frame's origin has no name. The message says nothing, so any page may get it.
+      this.frame.contentWindow?.postMessage(null, '*');
+    });
 
     this.body = document.createElement('div');
     this.body.className = 'viewer-body';

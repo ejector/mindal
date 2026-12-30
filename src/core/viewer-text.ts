@@ -78,7 +78,9 @@ function pageCss(look: TextLook): string {
 :root { color-scheme: ${look.scheme}; ${colors.join(' ')} }
 html { height: 100%; background: var(--background); color: var(--foreground); overflow-anchor: none; }
 body { display: flex; flex-direction: column; min-height: 100%; margin: 0; font-family: monospace; font-variant-ligatures: none; tab-size: 8; }
+.wrapped { scrollbar-gutter: stable; }
 .text { flex: 1 0 auto; position: relative; }
+.cells { position: absolute; top: 0; width: 100ch; visibility: hidden; }
 .rows { position: relative; width: max-content; min-width: 100%; }
 .row { display: flex; box-sizing: border-box; height: 1lh; min-width: 100%; background: var(--row); --row: var(--background); }
 .row.far { position: absolute; left: 0; }
@@ -88,14 +90,23 @@ body { display: flex; flex-direction: column; min-height: 100%; margin: 0; font-
 .marked .number { box-shadow: inset 3px 0 var(--yellow); }
 .marked .number::before { color: var(--foreground); }
 .code { flex: 1 0 auto; padding-right: 2ch; white-space: pre; cursor: text; }
+.tab { display: inline-block; width: 0; overflow: hidden; vertical-align: top; }
+.find { position: fixed; inset: 0 0 auto auto; display: flex; align-items: center; gap: 0.5ch; box-sizing: border-box; max-width: 100%; height: 2.4em; padding: 0 1ch; border: 1px solid var(--border); border-width: 0 0 1px 1px; background: var(--background); color: var(--muted); font-size: 0.85em; line-height: normal; white-space: nowrap; user-select: none; cursor: default; }
+.find input { flex: 0 1000 auto; box-sizing: border-box; width: 26ch; min-width: 6ch; padding: 0.15em 0.7ch; border: 1px solid var(--border); border-radius: 3px; outline: none; background: none; color: var(--foreground); font: inherit; }
+.find input:focus { border-color: var(--blue); }
+.find .count { flex: 0 1 auto; min-width: 0; padding: 0 0.5ch; overflow: hidden; text-overflow: ellipsis; }
+.find button { flex: none; width: 2.2em; height: 1.7em; padding: 0; border: 0; border-radius: 3px; background: none; color: var(--foreground); font: inherit; }
 footer { position: fixed; inset: auto 0 0; display: flex; align-items: center; gap: 2ch; box-sizing: border-box; height: 2em; padding: 0 2ch; border-top: 1px solid var(--border); background: var(--background); color: var(--muted); font-size: 0.85em; line-height: normal; white-space: nowrap; user-select: none; cursor: default; }
-footer .says { overflow: hidden; text-overflow: ellipsis; }
+footer .says { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+footer .wrap { margin-left: auto; }
 footer button { flex: none; padding: 0 1ch; border: 1px solid var(--border); border-radius: 3px; background: none; color: var(--foreground); font: inherit; }
-footer button:hover { background: color-mix(in srgb, var(--background), var(--foreground) 10%); }
-footer[hidden] { visibility: hidden; }
-footer button[hidden] { display: none; }
+footer button[aria-pressed="true"] { background: var(--foreground); color: var(--background); }
+footer button:not([aria-pressed="true"]):hover, .find button:hover { background: color-mix(in srgb, var(--background), var(--foreground) 10%); }
+.find[hidden], footer button[hidden] { display: none; }
 ::selection { background: var(--selection); }
 ::highlight(column) { background: var(--foreground); color: var(--background); }
+::highlight(match) { background: color-mix(in srgb, var(--background), var(--yellow) 35%); }
+::highlight(current) { background: var(--yellow); color: var(--background); }
 ${highlights.join('\n')}
 .hljs-emphasis { font-style: italic; }
 .hljs-strong, .hljs-section { font-weight: bold; }

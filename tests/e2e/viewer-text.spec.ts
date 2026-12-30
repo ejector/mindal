@@ -11,8 +11,11 @@
 // shown; any other file followed from its end, also after a scroll of a few pixels; scrolls while the
 // end of a large file is read; a 300 MB log: its last part, the part around a line,
 // the first part of the same file under a name that is no log's, the frame's memory while it grows
-// (screenshots of a following, a paused and a large one). A click on a path is
-// `terminal-links.spec.ts`'s.
+// (screenshots of a following, a paused and a large one). The search: its field and keys (from the
+// strip and on a Cyrillic layout too), the count, steps, a match beyond the right edge, a selection,
+// a growing and a rewritten file, a part of a large one, the app's shortcuts from the field.
+// Wrapping: in a split whose divider moves, and a 50 MB log higher than an element may be
+// (screenshots of both). A click on a path is `terminal-links.spec.ts`'s.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFileSync, closeSync, mkdirSync, openSync, renameSync, rmSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
@@ -28,11 +31,13 @@ import {
   mac,
   mindal,
   mindalJson,
+  pressShortcut,
   readySelectedSession,
   removeTempDir,
   repoRoot,
   screenshot,
   sessionRow,
+  shownPanes,
   tempDir,
   typeCommand,
   viewerFrame,
@@ -97,6 +102,12 @@ async function wheel(window: Page, session: string, x: number, y: number): Promi
   const box = (await window.locator(`.pane[data-session="${session}"] .viewer-frame`).boundingBox())!;
   await window.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await window.mouse.wheel(x, y);
+}
+
+/** Clicks into the middle of the text (a click on an element there would scroll to it first). */
+async function clickText(window: Page, session: string): Promise<void> {
+  const box = (await window.locator(`.pane[data-session="${session}"] .viewer-frame`).boundingBox())!;
+  await window.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 }
 
 /** The text Copy gives (`webContents.copy()`, as the menu's role does it), the user's clipboard put back. */
@@ -345,16 +356,15 @@ test('keeps the text of a deleted file with a note, and shows the file once it i
   const file = join(dir, 'notes.txt');
   await viewOpen(dataDir, id, file);
   await expect(line(window, id, 2)).toHaveText('second');
-  const note = viewerFrame(window, id).locator('footer');
-  await expect(note).toBeHidden();
+  const note = viewerFrame(window, id).locator('footer .says');
+  await expect(note).toHaveText('');
   rmSync(file);
-  await expect(note).toBeVisible();
   await expect(note).toHaveText('File not found: this is the text last read');
   await expect(line(window, id, 2)).toHaveText('second');
   await screenshot(window, 'viewer-text-missing');
   writeFileSync(file, 'third\n');
   await expect(line(window, id, 1)).toHaveText('third');
-  await expect(note).toBeHidden();
+  await expect(note).toHaveText('');
 
   await expect.poll(async () => (await viewerState(window, id))?.focused).toBe(true);
   await window.keyboard.type('echo unseen');
@@ -375,7 +385,7 @@ async function atEnd(window: Page, session: string): Promise<{ last: number | un
     const note = document.querySelector('footer')!;
     return {
       left: Math.round(scrollHeight - clientHeight - scrollTop),
-      covered: !note.hidden && rows.at(-1)!.getBoundingClientRect().bottom > note.getBoundingClientRect().top,
+      covered: rows.at(-1)!.getBoundingClientRect().bottom > note.getBoundingClientRect().top,
     };
   });
   return { last: lines.at(-1), ...rest };
@@ -454,9 +464,9 @@ test('scrolls the last line to above the note, also when the note came while hid
   await sessionRow(window, 'other').click();
   await expect.poll(async () => (await viewerState(window, id))?.shown).toBe(false);
   rmSync(file);
-  await expect.poll(() => frame.evaluate(() => document.querySelector('footer')!.hidden)).toBe(false);
+  await expect.poll(() => bottom(window, id)).toBe('File not found: this is the text last read');
   await sessionRow(window, first!.name).click();
-  await expect(viewerFrame(window, id).locator('footer')).toBeVisible();
+  await expect(viewerFrame(window, id).locator('footer .says')).toBeVisible();
   await expect.poll(() => atEnd(window, id)).toEqual({ last: 100, left: 0, covered: false });
 
   const height = (): Promise<number> => frame.evaluate(() => document.querySelector('footer')!.offsetHeight);
@@ -477,12 +487,13 @@ function logLines(from: number, to: number): string {
   return Array.from({ length: to - from + 1 }, (_, i) => `12:00:00 INFO  request ${from + i} handled\n`).join('');
 }
 
-/** What the page's bottom line says, with its button's text in brackets; null while it is hidden. */
+/** What the page's bottom line says about the file, with its button's text in brackets; null for nothing. */
 async function bottom(window: Page, session: string): Promise<string | null> {
   return (await textFrame(window, session)).evaluate(() => {
     const line = document.querySelector('footer')!;
     const button = line.querySelector('button')!;
-    return line.hidden ? null : line.querySelector('.says')!.textContent + (button.hidden ? '' : ` [${button.textContent}]`);
+    const says = line.querySelector('.says')!.textContent;
+    return says === '' ? null : says + (button.hidden ? '' : ` [${button.textContent}]`);
   });
 }
 
@@ -492,6 +503,16 @@ async function lastLine(window: Page, session: string): Promise<number | undefin
     const end = document.querySelector('footer')!.getBoundingClientRect().top;
     const rows = [...document.querySelectorAll('.row')].filter((row) => row.getBoundingClientRect().bottom <= end + 0.5);
     return Number(rows.at(-1)?.querySelector<HTMLElement>('.number')!.dataset.number);
+  });
+}
+
+/** Waits until a key's smooth scroll has ended: one under way goes on over the next key or click. */
+async function still(window: Page, session: string): Promise<void> {
+  await (await textFrame(window, session)).evaluate(async () => {
+    for (let same = 0, last = scrollY; same < 5; last = scrollY) {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      same = scrollY === last ? same + 1 : 0;
+    }
   });
 }
 
@@ -529,6 +550,7 @@ test('opens a log at its end and follows it; a scroll up pauses, End, the button
 
   await window.keyboard.press('PageUp');
   await expect.poll(() => bottom(window, id)).toBe('Paused [Resume]');
+  await still(window, id);
   const page = viewerFrame(window, id);
   await page.getByRole('button', { name: 'Resume' }).click();
   await expect.poll(() => lastLine(window, id)).toBe(900);
@@ -563,7 +585,7 @@ test('opens a log at its end and follows it; a scroll up pauses, End, the button
   // Another text file opens at its top and is followed once it is scrolled to its end.
   const notes = join(dir, 'notes.txt');
   await viewOpen(dataDir, id, notes);
-  await expect(page.locator('footer')).toBeHidden();
+  await expect.poll(() => bottom(window, id)).toBeNull();
   expect(await topLine(window, id)).toBe(1);
   appendFileSync(notes, logLines(501, 510));
   await expect.poll(() => bottom(window, id)).toBe('10 new lines [Go to end]');
@@ -844,4 +866,359 @@ test('shows a part of a 300 MB file: a log’s last one within two seconds, the 
   writeFileSync(text, 'all new\n');
   await expect(line(window, id, 1)).toHaveText('all new');
   expect(await bottom(window, id)).toBe('Following');
+});
+
+/** What the search shows: the field's text (null while it is closed), the count, the marked and the current matches. */
+interface Search {
+  query: string | null;
+  count: string;
+  marks: number;
+  current: string;
+  /** Whether the current match is wholly in view, past the numbers and clear of the field and the bottom line. */
+  inView: boolean;
+}
+
+async function search(window: Page, session: string): Promise<Search> {
+  return (await textFrame(window, session)).evaluate(() => {
+    const bar = document.querySelector<HTMLElement>('.find')!;
+    let current = '';
+    let inView = false;
+    for (const part of CSS.highlights.get('current') ?? []) {
+      const range = document.createRange();
+      range.setStart(part.startContainer, part.startOffset);
+      range.setEnd(part.endContainer, part.endOffset);
+      const { left, right, top, bottom } = range.getBoundingClientRect();
+      const number = document.querySelector('.number')!.getBoundingClientRect();
+      const footer = document.querySelector('footer')!.getBoundingClientRect();
+      current += String(range);
+      inView = left >= number.right && right <= document.documentElement.clientWidth && top >= bar.offsetHeight && bottom <= footer.top;
+    }
+    return {
+      query: bar.hidden ? null : bar.querySelector('input')!.value,
+      count: bar.querySelector('.count')!.textContent!,
+      marks: CSS.highlights.get('match')?.size ?? 0,
+      current,
+      inView,
+    };
+  });
+}
+
+/** The number of the row that holds the current match. */
+async function matchLine(window: Page, session: string): Promise<number> {
+  return (await textFrame(window, session)).evaluate(() => {
+    const [part] = [...(CSS.highlights.get('current') ?? [])];
+    return Number(part?.startContainer.parentElement!.closest('.row')!.querySelector<HTMLElement>('.number')!.dataset.number);
+  });
+}
+
+const pressFind = (window: Page): Promise<void> => pressShortcut(window, 'Meta+F', 'Control+F');
+
+/** A key sent from main (`webContents.sendInputEvent`), as the OS's would come: it reaches the focused frame. */
+function sendKey(app: ElectronApplication, keyCode: string, modifiers: string[]): Promise<void> {
+  return app.evaluate(({ BrowserWindow }, key) => {
+    const contents = BrowserWindow.getAllWindows()[0]!.webContents;
+    const mods = key.modifiers as Electron.KeyboardInputEvent['modifiers'];
+    contents.sendInputEvent({ type: 'keyDown', keyCode: key.keyCode, modifiers: mods });
+    contents.sendInputEvent({ type: 'keyUp', keyCode: key.keyCode, modifiers: mods });
+  }, { keyCode, modifiers });
+}
+
+/** A log of which every tenth line is an error, also written in other cases. */
+function errorLog(from: number, to: number): string {
+  const words = ['ERROR', 'error', 'Error'];
+  return Array.from({ length: to - from + 1 }, (_, i) => from + i)
+    .map((n) => `12:00:00 ${n % 10 === 0 ? `${words[(n / 10) % 3]} request ${n} failed` : `INFO  request ${n} handled`}\n`)
+    .join('');
+}
+
+test('finds text in a log: the last match first, steps round the ends, a growing file; Esc closes the field alone', async () => {
+  const { window, dataDir, id, dir } = await start({ 'app.log': errorLog(1, 500) });
+  const file = join(dir, 'app.log');
+  await viewOpen(dataDir, id, file);
+  await expect.poll(() => lastLine(window, id)).toBe(500);
+  await pressFind(window);
+  expect(await search(window, id)).toMatchObject({ query: '', count: '', marks: 0 });
+  // Opening the field moves nothing and pauses nothing; nor does text of which not even the first letter is there.
+  expect(await bottom(window, id)).toBe('Following');
+  await window.keyboard.type('zebra');
+  await expect.poll(() => search(window, id)).toMatchObject({ query: 'zebra', count: 'No matches', marks: 0, current: '' });
+  expect(await bottom(window, id)).toBe('Following');
+  expect(await lastLine(window, id)).toBe(500);
+
+  await pressFind(window);
+  await window.keyboard.type('error');
+  await expect.poll(() => search(window, id)).toMatchObject({ count: '50 of 50', current: 'Error', inView: true });
+  expect(await matchLine(window, id)).toBe(500);
+  expect((await search(window, id)).marks).toBeGreaterThan(2);
+  expect(await bottom(window, id)).toBe('Paused [Resume]');
+  await screenshot(window, 'viewer-text-search-dark');
+
+  await window.keyboard.press('Shift+Enter');
+  await expect.poll(() => search(window, id)).toMatchObject({ count: '49 of 50', current: 'error', inView: true });
+  expect(await matchLine(window, id)).toBe(490);
+  await pressShortcut(window, 'Meta+Shift+G', 'Shift+F3');
+  await expect.poll(async () => (await search(window, id)).count).toBe('48 of 50');
+  await pressShortcut(window, 'Meta+G', 'F3');
+  await window.keyboard.press('Enter');
+  await window.keyboard.press('Enter');
+  await expect.poll(() => search(window, id)).toMatchObject({ count: '1 of 50', inView: true });
+  expect(await matchLine(window, id)).toBe(10);
+  const page = viewerFrame(window, id);
+  await page.getByRole('button', { name: 'Previous match' }).click();
+  await expect.poll(() => search(window, id)).toMatchObject({ count: '50 of 50', inView: true });
+  await page.getByRole('button', { name: 'Next match' }).click();
+  await expect.poll(async () => (await search(window, id)).count).toBe('1 of 50');
+  // The keys are still the field's.
+  await window.keyboard.type('s');
+  await expect.poll(() => search(window, id)).toMatchObject({ query: 'errors', count: 'No matches' });
+  await window.keyboard.press('Backspace');
+  await expect.poll(async () => (await search(window, id)).count).toBe('1 of 50');
+
+  // The count follows the file; the text and the current match stay.
+  const top = await topLine(window, id);
+  appendFileSync(file, errorLog(501, 600));
+  await expect.poll(() => search(window, id)).toMatchObject({ count: '1 of 60', current: 'error', inView: true });
+  expect(await topLine(window, id)).toBe(top);
+
+  // Rewritten, with an error more above the match and the match's own line gone.
+  writeFileSync(file, `an error at the top\n${errorLog(2, 600).replace('error request 10 failed', 'fine')}`);
+  await expect(line(window, id, 1)).toHaveText('an error at the top');
+  await expect.poll(() => search(window, id)).toMatchObject({ query: 'error', count: '2 of 60', current: 'Error' });
+  expect(await topLine(window, id)).toBe(top);
+
+  await window.keyboard.press('Escape');
+  await expect.poll(async () => (await search(window, id)).query).toBeNull();
+  expect((await search(window, id)).marks).toBe(0);
+  expect((await viewerState(window, id))!.shown).toBe(true);
+  // The keyboard is the text's again: End follows, and nothing went to the terminal underneath.
+  await window.keyboard.press('End');
+  await expect.poll(() => bottom(window, id)).toBe('Following');
+  await expect.poll(() => lastLine(window, id)).toBe(600);
+  await window.locator('.viewer-close').click();
+  await expect.poll(() => viewerState(window, id)).toBeNull();
+  await typeCommand(launched!, 'echo seen');
+  await expectTerminalText(window, id, /^seen$/m);
+  await expect(expectTerminalText(window, id, /zebra|error/, 300)).rejects.toThrow();
+});
+
+test('the search takes the selected text, shows a match beyond the right edge, opens from the strip and on a Cyrillic layout; the app’s shortcuts work in its field', async () => {
+  const text = source(400).split('\n');
+  text[299] = `${'x'.repeat(600)}TARGET${'y'.repeat(600)}`;
+  const { app, window, dataDir, id, dir } = await start({ 'main.ts': text.join('\n') });
+  const [first] = await mindalJson<Session[]>(dataDir, ['session', 'list']);
+  expect((await mindal(dataDir, ['session', 'new', '--name', 'other', '--workspace', first!.workspace])).code).toBe(0);
+  await viewOpen(dataDir, id, join(dir, 'main.ts'), '--line', '100');
+  await expect.poll(async () => (await view(window, id)).marked).toEqual([100]);
+
+  // From the view on, not from the file's start; a line opened at stays marked.
+  await pressFind(window);
+  await window.keyboard.type('EXPORT function');
+  await expect.poll(() => search(window, id)).toMatchObject({ current: 'export function', inView: true });
+  expect(await matchLine(window, id)).toBeGreaterThan(75);
+  expect((await view(window, id)).marked).toEqual([100]);
+  expect((await mindal(dataDir, ['settings', 'set', 'terminal.theme', 'light'])).code).toBe(0);
+  const frame = await textFrame(window, id);
+  await expect.poll(() => frame.evaluate(() => getComputedStyle(document.documentElement).colorScheme)).toBe('light');
+  await screenshot(window, 'viewer-text-search-light');
+
+  await pressFind(window);
+  await window.keyboard.type('target');
+  await expect.poll(() => search(window, id)).toMatchObject({ count: '1 of 1', current: 'TARGET', inView: true });
+  expect((await view(window, id)).left).toBeGreaterThan(1000);
+  // The first line shows below the field, and the text is at its left again.
+  await pressFind(window);
+  await window.keyboard.type('Step 1:');
+  await expect.poll(() => search(window, id)).toMatchObject({ count: '1 of 1', current: 'Step 1:', inView: true });
+  expect((await view(window, id)).left).toBe(0);
+  await window.keyboard.press('Escape');
+
+  // The match is the selected text now; a word selected by hand starts another search, at that word.
+  expect(await copied(app)).toBe('Step 1:');
+  const word = line(window, id, 14).locator('.hljs-title').first();
+  await word.dblclick();
+  await pressFind(window);
+  await expect.poll(() => search(window, id)).toMatchObject({ query: 'value14', count: '1 of 3', current: 'value14' });
+  await window.keyboard.press('Escape');
+
+  // The strip has the keyboard: the key goes on to the page.
+  await window.locator('.viewer-name').focus();
+  await pressFind(window);
+  await expect.poll(async () => (await search(window, id)).query).toBe('value14');
+  await window.keyboard.type('const parts');
+  await expect.poll(async () => (await search(window, id)).query).toBe('const parts');
+  await window.keyboard.press('Escape');
+  await expect.poll(async () => (await search(window, id)).query).toBeNull();
+
+  // A Cyrillic layout gives another letter on the same key.
+  const cyrillic = (key: string, code: string, held: boolean): Promise<void> =>
+    frame.evaluate((pressed) => {
+      const modifiers = { metaKey: pressed.held && pressed.mac, ctrlKey: pressed.held && !pressed.mac };
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: pressed.key, code: pressed.code, ...modifiers, bubbles: true, cancelable: true }));
+    }, { key, code, held, mac });
+  const wrapped = (): Promise<boolean> => frame.evaluate(() => document.documentElement.classList.contains('wrapped'));
+  await cyrillic('\u0446', 'KeyW', false);
+  expect(await wrapped()).toBe(true);
+  await cyrillic('\u0446', 'KeyW', false);
+  expect(await wrapped()).toBe(false);
+  await cyrillic('\u0430', 'KeyF', true);
+  await expect.poll(async () => (await search(window, id)).query).toBe('const parts');
+
+  // The app's shortcuts, as the OS sends them: another session and back, then the viewer closed.
+  await window.keyboard.type('w');
+  expect(await wrapped()).toBe(false);
+  await sendKey(app, mac ? ']' : 'Tab', mac ? ['meta', 'shift'] : ['control']);
+  await expect.poll(async () => (await viewerState(window, id))?.shown).toBe(false);
+  await sessionRow(window, first!.name).click();
+  await expect.poll(async () => (await viewerState(window, id))?.shown).toBe(true);
+  expect((await search(window, id)).query).toBe('w');
+  await pressFind(window);
+  await sendKey(app, 'W', mac ? ['meta'] : ['control', 'shift']);
+  await expect.poll(() => viewerState(window, id)).toBeNull();
+  expect(await mindalJson<Session[]>(dataDir, ['session', 'list'])).toHaveLength(2);
+});
+
+test('the search of a file shown in part says so', async () => {
+  // Over the limit of lines, not of bytes.
+  const { window, dataDir, id, dir } = await start({ 'lines.log': Array.from({ length: 600_000 }, (_, i) => `line ${i + 1}\n`).join('') });
+  await viewOpen(dataDir, id, join(dir, 'lines.log'));
+  await expect.poll(() => lastLine(window, id)).toBe(600_000);
+  await pressFind(window);
+  await window.keyboard.type('line');
+  await expect.poll(() => search(window, id)).toMatchObject({ count: '500,000 of 500,000 in this part', inView: true });
+  expect(await matchLine(window, id)).toBe(600_000);
+  await window.keyboard.press('Enter');
+  await expect.poll(() => matchLine(window, id)).toBe(100_001);
+  await window.keyboard.type(' 7777');
+  await expect.poll(() => search(window, id)).toMatchObject({ count: 'No matches in this part' });
+});
+
+/** The rows in view: each one's number ('' for a line's further rows) and text, and whether all fit the page's width. */
+async function wrappedRows(window: Page, session: string): Promise<{ rows: [number: string, text: string][]; fit: boolean }> {
+  return (await textFrame(window, session)).evaluate(() => {
+    const footer = document.querySelector('footer')!.getBoundingClientRect();
+    const shown = [...document.querySelectorAll('.row')].filter((row) => row.getBoundingClientRect().top >= 0 && row.getBoundingClientRect().bottom <= footer.top + 0.5);
+    return {
+      rows: shown.map((row) => [row.querySelector<HTMLElement>('.number')!.dataset.number!, row.querySelector('.code')!.textContent!]),
+      fit: document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+    };
+  });
+}
+
+test('wraps long lines at the pane’s width in a split, also while its divider moves; the place, the end and copied lines stay', async () => {
+  const long = (n: number): string => `12:00:00 INFO  request ${n} handled\tby the server \u2014 запрос обработан, 日本語 ${'and its long tail goes on '.repeat(6)}${n}`;
+  const lines = (from: number, to: number): string => Array.from({ length: to - from + 1 }, (_, i) => `${(from + i) % 3 === 0 ? long(from + i) : `line ${from + i}`}\n`).join('');
+  const { app, window, dataDir, id, dir } = await start({ 'app.log': lines(1, 300) });
+  const file = join(dir, 'app.log');
+  const beside = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'beside', '--split-of', id]);
+  await expect.poll(() => shownPanes(window)).toEqual([id, beside.id]);
+  await viewOpen(dataDir, id, file);
+  await expect.poll(() => lastLine(window, id)).toBe(300);
+  expect((await wrappedRows(window, id)).fit).toBe(false);
+  const page = viewerFrame(window, id);
+  await clickText(window, id);
+  await window.keyboard.press('w');
+  await expect.poll(async () => (await wrappedRows(window, id)).fit).toBe(true);
+  // At its end still, and following: one number for a line, its rows joined give it back.
+  const { rows } = await wrappedRows(window, id);
+  const at = rows.findIndex(([number]) => number === '297');
+  const end = rows.findIndex(([number]) => number === '298');
+  expect(end - at).toBeGreaterThan(2);
+  expect(rows.slice(at + 1, end).map(([number]) => number)).toEqual(Array.from({ length: end - at - 1 }, () => ''));
+  expect(rows.slice(at, end).map(([, text]) => text).join('')).toBe(long(297));
+  expect(rows.at(-1)![1]).toMatch(/300$/);
+  expect(await bottom(window, id)).toBe('Following');
+  await screenshot(window, 'viewer-text-wrapped-split');
+
+  // Paused at a line; the divider moves in steps to a wider pane, then the window gets narrower and
+  // back. (The divider goes to the right: Playwright's mouse is lost to it over the viewer's frame.)
+  await wheel(window, id, 0, -2000);
+  await expect.poll(() => bottom(window, id)).toBe('Paused [Resume]');
+  const sash = (await window.locator('.split-sash').boundingBox())!;
+  const [x, y] = [sash.x + sash.width / 2, sash.y + sash.height / 2];
+  const width = async (): Promise<number> => (await textFrame(window, id)).evaluate(() => document.documentElement.clientWidth);
+  const narrow = await width();
+  await window.mouse.move(x, y);
+  await window.mouse.down();
+  await window.mouse.move(x + 90, y, { steps: 12 });
+  await window.mouse.up();
+  await expect.poll(width).toBe(narrow + 90);
+  await expect.poll(async () => Math.max(...(await wrappedRows(window, id)).rows.map(([, text]) => text.length))).toBeGreaterThan(Math.max(...rows.map(([, text]) => text.length)) + 5);
+  expect((await wrappedRows(window, id)).fit).toBe(true);
+  const first = (await wrappedRows(window, id)).rows[0]!;
+  const resize = (by: number): Promise<void> =>
+    app.evaluate(({ BrowserWindow }, change) => {
+      const [win] = BrowserWindow.getAllWindows();
+      const [wide, tall] = win!.getSize();
+      win!.setSize(wide! + change, tall!);
+    }, by);
+  for (let i = 0; i < 6; i++) await resize(-30);
+  await expect.poll(width).toBeLessThan(narrow);
+  await expect.poll(async () => (await wrappedRows(window, id)).fit).toBe(true);
+  await resize(180);
+  await expect.poll(width).toBe(narrow + 90);
+  await expect.poll(async () => (await wrappedRows(window, id)).rows[0]).toEqual(first);
+  appendFileSync(file, lines(301, 310));
+  await expect.poll(() => bottom(window, id)).toBe('Paused · 10 new lines [Resume]');
+  expect((await wrappedRows(window, id)).rows[0]).toEqual(first);
+
+  // A match across two rows of a line is one.
+  await pressFind(window);
+  await window.keyboard.type(long(150));
+  await expect.poll(() => search(window, id)).toMatchObject({ count: '1 of 1', current: long(150) });
+  await screenshot(window, 'viewer-text-search-split');
+  await window.keyboard.press('Escape');
+  expect(await copied(app)).toBe(long(150));
+
+  // The button takes it back, with the line at the top kept.
+  await still(window, id);
+  const top = (await wrappedRows(window, id)).rows.find(([number]) => number !== '')![0];
+  await page.getByRole('button', { name: 'Wrap' }).click();
+  await expect.poll(async () => (await wrappedRows(window, id)).fit).toBe(false);
+  expect(Math.abs((await topLine(window, id))! - Number(top))).toBeLessThanOrEqual(1);
+  await expect(page.getByRole('button', { name: 'Wrap' })).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('a wrapped 50 MB log, higher than an element may be, shows both its ends and skips no line by Page Down', async () => {
+  test.setTimeout(120_000);
+  const { app, window, dataDir, id, dir } = await start({});
+  const file = join(dir, 'large.log');
+  const count = 340_000;
+  const written = openSync(file, 'w');
+  for (let n = 1; n <= count; n += 20_000) writeSync(written, Array.from({ length: 20_000 }, (_, i) => `line ${n + i} `.padEnd(149, 'word ')).join('\n') + '\n');
+  closeSync(written);
+  await viewOpen(dataDir, id, file);
+  await expect.poll(() => lastLine(window, id)).toBe(count);
+  await app.evaluate(({ BrowserWindow }) => {
+    const [win] = BrowserWindow.getAllWindows();
+    win!.setSize(800, win!.getSize()[1]!);
+  });
+  await clickText(window, id);
+  await window.keyboard.press('w');
+  await expect.poll(async () => (await wrappedRows(window, id)).fit).toBe(true);
+  const { scrollHeight, rows } = await (await textFrame(window, id)).evaluate(() => ({ scrollHeight: document.documentElement.scrollHeight, rows: document.querySelector('.row')!.clientHeight }));
+  expect(scrollHeight).toBeLessThan(16_100_000);
+  const parts = (await wrappedRows(window, id)).rows;
+  const perLine = parts.findIndex(([number]) => number === String(count)) - parts.findIndex(([number]) => number === String(count - 1));
+  expect(count * perLine * rows).toBeGreaterThan(17_000_000);
+  expect(await bottom(window, id)).toBe('Following');
+  await screenshot(window, 'viewer-text-wrapped-large');
+
+  const numbers = async (): Promise<number[]> => (await wrappedRows(window, id)).rows.map(([number]) => Number(number)).filter((n) => n > 0);
+  await window.keyboard.press('Home');
+  await expect.poll(async () => (await numbers())[0]).toBe(1);
+  for (let i = 0; i < 4; i++) {
+    const seen = (await numbers()).at(-1)!;
+    await window.keyboard.press('PageDown');
+    await expect.poll(async () => (await numbers())[0]).toBeGreaterThan(1);
+    await expect.poll(async () => (await numbers()).at(-1)).toBeGreaterThan(seen);
+    expect((await numbers())[0]).toBeLessThanOrEqual(seen + 1);
+  }
+  await pressFind(window);
+  await window.keyboard.type('line 200000 ');
+  await expect.poll(() => search(window, id)).toMatchObject({ count: '1 of 1', inView: true });
+  await window.keyboard.press('Escape');
+  await window.keyboard.press('End');
+  await expect.poll(async () => (await numbers()).at(-1)).toBe(count);
+  await window.keyboard.press('w');
+  await expect.poll(() => lastLine(window, id)).toBe(count);
 });

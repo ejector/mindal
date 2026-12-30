@@ -61,7 +61,7 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
   Protocol, OSC 7501) plan and decisions:
   [`docs/plans/2026-12-29-accurate-statuses.md`](docs/plans/2026-12-29-accurate-statuses.md)
 - Code and logs in the viewer (a text file as a page of Mindal's own: line numbers, highlighting,
-  following a log, search; in progress: logs and search are not done yet) plan and decisions:
+  following a log, search, wrapping) plan and decisions:
   [`docs/plans/2026-12-30-viewer-code.md`](docs/plans/2026-12-30-viewer-code.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
@@ -321,11 +321,15 @@ src/
                         text-names.ts (log names, a file's language), text-rows.ts
                         (`TextRows`: the held UTF-8 bytes and the index of their rows, wrapping,
                         copying), text-file.ts (`TextFile`: which part of a file is held, following
-                        it), text-search.ts (`TextSearch`), text-highlight.ts (highlight.js's markup
+                        it), text-search.ts (`TextSearch`: the matches), text-finder.ts
+                        (`TextFinder`: the current match, steps, the count), text-highlight.ts
+                        (highlight.js's markup
                         as runs, `PacedWork`), bottom-line.ts (what the page's bottom line says),
                         row-geometry.ts (rows by scroll position),
-                        row-view.ts (`RowView`: the rows in view, the marked place, selection,
-                        copying); all but text-page.ts and row-view.ts without DOM
+                        row-view.ts (`RowView`: the rows in view, the marked place and matches,
+                        selection, copying, the width lines wrap at), find-bar.ts (`FindBar`: the
+                        search field and its keys); all but text-page.ts, row-view.ts and
+                        find-bar.ts without DOM
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line),
                         setup-codex.ts (`mindal setup codex`: Codex's status hooks in
@@ -661,7 +665,14 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   last line above it. The 300 MB log is generated once, in the test's temp folder, and renamed for
   the case of a file that is no log. The frame's memory is measured (macOS only, with `ps`) in a
   second Mindal started without Playwright, whose inspector keeps the bodies of a page's requests in
-  the frame's process (hundreds of MB more).
+  the frame's process (hundreds of MB more). `search(window, session)` reads the search: the field,
+  its count, the marks (`CSS.highlights`; the ranges are static, so make a `Range` of one for its text
+  and place). Type a query in one go only if its first letters may move the view: each letter
+  searches. `clickText()` clicks into the text without scrolling it; `Locator.click()` on `.rows`
+  scrolls to the middle of the file first. A key of another layout is a `KeyboardEvent` dispatched in
+  the frame. Playwright's keys reach a viewer's frame only while Mindal's window is the active one
+  of the OS: a click into another app during a run sends them to the app's page, and the test fails.
+  `still()` waits for the end of a key's smooth scroll before the next key or click.
 - Terminal links E2E (`tests/e2e/terminal-links.spec.ts`): `start()` replaces
   `shell.openExternal`, `openPath` and `showItemInFolder` in main before anything is clicked (a
   real call opens a browser tab or a file manager window on the desktop) and puts the session into

@@ -2,12 +2,27 @@
 // document itself scrolls. A selection is kept as places in the text, and the rows that hold its
 // ends stay in the document, so it goes on over any distance; copying takes the text from
 // `TextRows`. A page without a size (its pane is not shown) draws and scrolls nothing until it has one.
+// Lines run off the right edge, or are wrapped at the page's width.
 import type { HighlightRun } from './text-highlight';
 import { RowGeometry } from './row-geometry';
 import { TextRows, type TextPlace } from './text-rows';
+import type { TextMatch } from './text-search';
 
 /** A row's height in text sizes. */
 const LINE_HEIGHT = 1.4;
+
+/** The cells beside a row's number and its text: the paddings of `.number` and `.code`. */
+const PADDING_CELLS = 5.5;
+
+/** Lines are wrapped no narrower than this. */
+const MIN_WRAP = 20;
+
+/** A larger text is wrapped anew only once the page's width has stayed the same for a moment: it takes up to 0.25 s. */
+const QUICK_WRAP_BYTES = 2 * 1024 * 1024;
+const WRAP_WAIT_MS = 150;
+
+/** Of a row with more characters only the matches near the page's width are marked: thousands of marks take seconds. */
+const LONG_ROW = 400;
 
 /** Where the view is: the place of the row at its top, and how far the view's top lies below that row's. */
 interface ViewPlace {
@@ -44,11 +59,15 @@ export interface RowViewOptions {
   numberOf(line: number): number | null;
   /** The colours of a piece of a line that starts at `column`; the runs' starts are columns of the line. */
   runs(line: number, column: number, text: string): HighlightRun[];
+  /** The matches of the search in a piece of a line, those that only reach into it too. */
+  matches(line: number, from: number, to: number): TextMatch[];
+  /** The search's current match. */
+  current(): TextMatch | null;
   /**
-   * The height that the page's bottom line covers when it shows: the last rows scroll up to above it.
-   * It is the same while the line is hidden, so that a scroll which hides it moves no text.
+   * The heights that the search field and the bottom line cover: the first rows scroll down to below
+   * the one, the last ones up to above the other.
    */
-  covered(): number;
+  covered(): { top: number; bottom: number };
   /** Whether the view stays at the text's end, whatever its size and its text become. */
   staysAtEnd(): boolean;
   /** The user scrolled: to the text's end, or up or down to another place. */
@@ -63,6 +82,18 @@ function same(a: TextPlace, b: TextPlace): boolean {
   return a.line === b.line && a.column === b.column;
 }
 
+/** Has a named CSS highlight at some ranges, none when there are none. */
+function setHighlight(name: string, ranges: AbstractRange[], priority: number): void {
+  if (ranges.length === 0) {
+    CSS.highlights.delete(name);
+    return;
+  }
+  const highlight = new Highlight();
+  for (const range of ranges) highlight.add(range);
+  highlight.priority = priority;
+  CSS.highlights.set(name, highlight);
+}
+
 function div(className: string, parent: HTMLElement): HTMLDivElement {
   const element = document.createElement('div');
   element.className = className;
@@ -75,6 +106,8 @@ export class RowView {
   private readonly canvas: HTMLElement;
   /** The drawn rows, laid at the view's place in `canvas`. */
   private readonly block: HTMLElement;
+  /** 100 cells of the text's grid, to tell a cell's width by. */
+  private readonly cells: HTMLElement;
   private readonly page = document.documentElement;
 
   private rows = new TextRows();
@@ -98,6 +131,9 @@ export class RowView {
   private pressed = false;
   /** The place to go to once the page has a size. */
   private goal: Mark | null = null;
+  private wraps = false;
+  /** The width in cells a large text is to be wrapped at once the page's width has stayed, and whether it has. */
+  private rewrap: { columns: number; timer: ReturnType<typeof setTimeout>; due: boolean } | null = null;
 
   constructor(
     parent: HTMLElement,
@@ -105,6 +141,7 @@ export class RowView {
   ) {
     this.canvas = div('text', parent);
     this.block = div('rows', this.canvas);
+    this.cells = div('cells', this.canvas);
     document.addEventListener('scroll', () => this.scrolled());
     window.addEventListener('resize', () => this.resized());
     // New colours replace a row's text, and the selection in it is then set again, which ends a
@@ -132,7 +169,11 @@ export class RowView {
       event.clipboardData.setData('text/plain', text);
       event.preventDefault();
     });
-    document.addEventListener('dragstart', (event) => event.dataTransfer?.setData('text/plain', this.selectedText()));
+    document.addEventListener('dragstart', (event) => {
+      const text = this.selectedText();
+      if (text !== '') event.dataTransfer?.setData('text/plain', text);
+    });
+    document.addEventListener('keydown', (event) => this.pageKey(event));
   }
 
   private get hasSize(): boolean {
@@ -179,7 +220,28 @@ export class RowView {
 
   /** Draws the rows again where their numbers or colours changed. */
   refresh(): void {
-    if (!this.updating) this.redraw(true);
+    if (this.updating) return;
+    // The numbers may take another width.
+    if (this.wraps && this.hasSize && this.columns() !== this.rows.wrap) this.layoutChanged();
+    else this.redraw(true);
+  }
+
+  /** What covers the page's top or bottom has another height: the text stays where it is. */
+  layoutChanged(): void {
+    this.noticeBeforeUpdate();
+    this.goBack(this.whereNow(0));
+  }
+
+  get wrapping(): boolean {
+    return this.wraps;
+  }
+
+  /** Wraps lines at the page's width, or lets them run off its edge; the line at the view's top stays there. */
+  setWrapping(wraps: boolean): void {
+    this.noticeBeforeUpdate();
+    this.wraps = wraps;
+    this.page.classList.toggle('wrapped', wraps);
+    this.keepAt({ ...this.at, left: 0 });
   }
 
   /** Marks another place, or none, from the next drawing on. */
@@ -194,6 +256,33 @@ export class RowView {
     if (this.hasSize) this.reachGoal();
   }
 
+  /** Has a match in view, scrolling only when it is not. */
+  reveal({ line, column, length }: TextMatch): void {
+    this.goal = { line, column };
+    if (!this.hasSize || this.rows.length === 0) return;
+    this.goal = null;
+    const { row, offset } = this.rows.rowOf(line, column);
+    const { covered, viewHeight } = this.geometry;
+    const top = this.geometry.rowTop(row) - this.geometry.topAt(this.page.scrollTop);
+    if (top < covered || top + this.rowHeight > viewHeight) this.drawAt(() => this.geometry.centred(row));
+    else this.draw(false);
+    this.showSideways(row, offset, length);
+    this.at = this.whereNow(0);
+  }
+
+  /** Selects a match in the text. */
+  select({ line, column, length }: TextMatch): void {
+    this.redraw(false, { anchor: { line, column }, focus: { line, column: column + length } });
+  }
+
+  /** The selected text and its start, null without a selection. */
+  get selection(): { text: string; from: TextPlace } | null {
+    const selected = this.selected();
+    if (!selected) return null;
+    const { anchor, focus } = selected;
+    return { text: this.textOf(selected), from: before(focus, anchor) ? focus : anchor };
+  }
+
   private selectAll(): void {
     if (this.rows.length === 0) return;
     this.redraw(false, { anchor: { line: this.rows.firstLine, column: 0 }, focus: this.endOfRow(this.rows.length - 1) });
@@ -201,6 +290,15 @@ export class RowView {
 
   // -------------------------------------------------------------------------------------------
   // The view's place
+
+  /** The place at the view's top, below what covers it. */
+  get top(): TextPlace {
+    if (!this.hasSize || this.rows.length === 0) return this.at.place;
+    const { geometry } = this;
+    // A row of which the larger part shows counts.
+    const row = geometry.rowAt(geometry.topAt(this.page.scrollTop) + geometry.covered + this.rowHeight / 2);
+    return this.startOfRow(Math.min(row, this.rows.length - 1));
+  }
 
   /** The view's place now, in rows of which `dropped` have left the top since they were drawn. */
   private whereNow(dropped: number): ViewPlace {
@@ -225,6 +323,7 @@ export class RowView {
     if (Math.abs(scroll - this.known.scroll) < 1) return;
     const to = this.isAtEnd ? 'end' : scroll < this.known.scroll ? 'up' : 'down';
     this.known.scroll = scroll;
+    this.at = this.whereNow(0);
     this.options.userScrolled(to);
   }
 
@@ -239,6 +338,7 @@ export class RowView {
   private goBack(at: ViewPlace, selected?: Selected | null): void {
     this.at = at;
     if (!this.hasSize) return;
+    this.fitWrap();
     const last = Math.max(0, this.rows.length - 1);
     const row = Math.min(last, this.rows.rowOf(at.place.line, at.place.column).row);
     this.drawAt(() => (this.options.staysAtEnd() ? this.geometry.maxTop : this.geometry.rowTop(row) + at.offset), selected);
@@ -246,11 +346,49 @@ export class RowView {
     this.at = this.whereNow(0);
   }
 
+  /**
+   * `goBack` when only the page's size or the wrapping changed: the place stays the kept one also
+   * where the view could not have it, so that many sizes in a row do not carry it away.
+   */
+  private keepAt(at: ViewPlace): void {
+    this.goBack(at);
+    if (!this.options.staysAtEnd()) this.at = at;
+  }
+
+  /** How many cells a wrapped row may take at the page's width. */
+  private columns(): number {
+    const cell = this.cells.getBoundingClientRect().width / 100;
+    return Math.max(MIN_WRAP, Math.floor(this.page.clientWidth / cell - this.digits - PADDING_CELLS));
+  }
+
+  /** Has the rows wrapped at the page's width, or not wrapped; a large text once the width has stayed. */
+  private fitWrap(): void {
+    const { rows, rewrap } = this;
+    const columns = this.wraps ? this.columns() : null;
+    if (columns !== null && columns !== rows.wrap && rows.wrap !== null && rows.byteLength > QUICK_WRAP_BYTES) {
+      if (rewrap?.columns !== columns) {
+        clearTimeout(rewrap?.timer);
+        const timer = setTimeout(() => {
+          this.rewrap!.due = true;
+          this.resized();
+        }, WRAP_WAIT_MS);
+        this.rewrap = { columns, timer, due: false };
+        return;
+      }
+      if (!rewrap.due) return;
+    }
+    clearTimeout(rewrap?.timer);
+    this.rewrap = null;
+    if (columns === rows.wrap) return;
+    rows.setWrap(columns);
+    this.forgetWidth();
+  }
+
   private measure(): void {
-    const covered = this.options.covered();
-    this.canvas.style.marginBottom = `${covered}px`;
-    this.page.style.scrollPaddingBottom = `${covered}px`;
-    this.geometry = new RowGeometry(this.rowHeight, this.rows.length, this.page.clientHeight - covered);
+    const { top, bottom } = this.options.covered();
+    this.canvas.style.marginBottom = `${bottom}px`;
+    this.page.style.scrollPadding = `${top}px 0 ${bottom}px`;
+    this.geometry = new RowGeometry(this.rowHeight, this.rows.length, this.page.clientHeight - bottom, top);
     this.canvas.style.height = `${this.geometry.canvasHeight}px`;
   }
 
@@ -259,7 +397,7 @@ export class RowView {
    * rows' width brings or takes a scrollbar along.
    */
   private get isMeasured(): boolean {
-    return this.page.clientHeight - this.options.covered() === this.geometry.viewHeight;
+    return this.page.clientHeight - this.options.covered().bottom === this.geometry.viewHeight;
   }
 
   /** Measures the page anew and draws it at a top, again when the drawn rows changed the view's height. */
@@ -281,9 +419,10 @@ export class RowView {
     const stays = this.options.staysAtEnd();
     if (!this.hasSize || (this.isMeasured && (!stays || this.isAtEnd))) return;
     const { maxTop } = this.geometry;
-    if (stays) this.drawAt(() => this.geometry.maxTop);
-    else if (maxTop > 0 && !this.goal && this.geometry.topAt(this.page.scrollTop) >= maxTop) this.drawAt(() => this.geometry.maxTop);
-    else this.goBack(this.whereNow(0));
+    if (stays || (maxTop > 0 && !this.goal && this.geometry.topAt(this.page.scrollTop) >= maxTop)) {
+      this.drawAt(() => this.geometry.maxTop);
+      this.at = this.whereNow(0);
+    } else this.goBack(this.whereNow(0));
   }
 
   private scrollTo(top: number): void {
@@ -295,20 +434,37 @@ export class RowView {
   private scrolled(): void {
     if (!this.hasSize) return;
     this.redraw(false);
-    this.at = this.whereNow(0);
+    this.at = { ...this.at, left: this.page.scrollLeft };
+  }
+
+  /**
+   * Page Down, Page Up and Space move by a page of text also where Chromium's own page of the scroll
+   * position is more than that.
+   */
+  private pageKey(event: KeyboardEvent): void {
+    const { key, shiftKey, altKey, ctrlKey, metaKey } = event;
+    if (!this.geometry.isScaled || altKey || ctrlKey || metaKey) return;
+    const space = key === ' ' && event.target === document.body;
+    if (!space && (shiftKey || (key !== 'PageDown' && key !== 'PageUp'))) return;
+    event.preventDefault();
+    const { covered, viewHeight } = this.geometry;
+    const page = viewHeight - covered - this.rowHeight;
+    const up = space ? shiftKey : key === 'PageUp';
+    this.page.scrollTop = this.geometry.scrollAt(this.geometry.topAt(this.page.scrollTop) + (up ? -page : page));
   }
 
   /** The page has another size: its first one, or its pane was hidden, shown or resized. */
   private resized(): void {
     if (!this.hasSize) return;
     if (this.goal) this.reachGoal();
-    else this.goBack(this.at);
+    else this.keepAt(this.at);
   }
 
   private reachGoal(): void {
     const goal = this.goal;
     if (!goal || this.rows.length === 0) return;
     this.goal = null;
+    this.fitWrap();
     const { row, offset } = this.rows.rowOf(goal.line, goal.column ?? 0);
     this.page.scrollLeft = 0;
     this.drawAt(() => this.geometry.centred(row));
@@ -316,14 +472,17 @@ export class RowView {
     this.at = this.whereNow(0);
   }
 
-  /** Scrolls sideways when the character at an offset of a drawn row is out of view. */
-  private showSideways(row: number, offset: number): void {
+  /** Scrolls sideways when the text at an offset of a drawn row is out of view: to the left when it shows there. */
+  private showSideways(row: number, offset: number, length?: number): void {
     const drawn = this.drawnRow(row);
     if (!drawn) return;
-    const { left, right } = characterRange(drawn.code, offset).getBoundingClientRect();
+    const { left, right } = characterRange(drawn.code, offset, length).getBoundingClientRect();
     const start = drawn.number.getBoundingClientRect().right;
     const end = this.page.clientWidth;
-    if (left < start || right > end) this.page.scrollLeft += left - (start + end) / 2;
+    if (left >= start && right <= end) return;
+    const { scrollLeft } = this.page;
+    if (right + scrollLeft <= end) this.page.scrollLeft = 0;
+    else this.page.scrollLeft = scrollLeft + left - Math.max(start, Math.min((start + end) / 2, end - (right - left)));
   }
 
   // -------------------------------------------------------------------------------------------
@@ -381,7 +540,8 @@ export class RowView {
     }
     this.keepWidth();
     this.drawMark();
-    if (selected) this.select(selected);
+    this.drawMatches();
+    if (selected) this.setSelection(selected);
   }
 
   private newRow(row: number): RowElement {
@@ -412,26 +572,38 @@ export class RowView {
     drawn.text = text;
     drawn.colours = colours;
     const nodes: Node[] = [];
+    const addSpan = (className: string, content: string): void => {
+      const span = document.createElement('span');
+      span.className = className;
+      span.textContent = content;
+      nodes.push(span);
+    };
+    // A tab at a wrapped row's end may reach past the page's edge: it is given no width.
+    const lastTab = this.rows.wrap !== null && text.endsWith('\t');
+    const end = lastTab ? text.length - 1 : text.length;
     let at = 0;
     for (const run of runs) {
       const start = run.start - column;
+      if (start >= end) break;
       if (start > at) nodes.push(new Text(text.slice(at, start)));
-      const span = document.createElement('span');
-      span.className = run.className;
-      span.textContent = text.slice(start, start + run.length);
-      nodes.push(span);
-      at = start + run.length;
+      at = Math.min(end, start + run.length);
+      addSpan(run.className, text.slice(start, at));
     }
-    if (at < text.length) nodes.push(new Text(text.slice(at)));
+    if (at < end) nodes.push(new Text(text.slice(at, end)));
+    if (lastTab) addSpan('tab', '\t');
     // An empty line needs something that a selection can start and end at.
     if (text === '') nodes.push(document.createElement('br'));
     code.replaceChildren(...nodes);
   }
 
   /** The numbers' width: that of the last one, at least three digits. */
-  private setDigits(): void {
+  private get digits(): number {
     const last = this.options.numberOf(Math.max(0, this.rows.nextLine - 1)) ?? this.rows.nextLine;
-    const digits = String(Math.max(3, String(last).length));
+    return Math.max(3, String(last).length);
+  }
+
+  private setDigits(): void {
+    const digits = String(this.digits);
     if (this.block.style.getPropertyValue('--digits') !== digits) this.block.style.setProperty('--digits', digits);
   }
 
@@ -454,7 +626,40 @@ export class RowView {
     const { row, offset } = this.rows.rowOf(this.mark.line, this.mark.column);
     if (row >= this.rows.length) return;
     const drawn = this.drawnRow(row);
-    if (drawn) CSS.highlights.set('column', new Highlight(characterRange(drawn.code, offset)));
+    if (drawn) setHighlight('column', [characterRange(drawn.code, offset)], 0);
+  }
+
+  /** Marks the search's matches in the drawn rows, the current one apart. */
+  drawMatches(): void {
+    const current = this.options.current();
+    const all: AbstractRange[] = [];
+    const one: AbstractRange[] = [];
+    for (const { line, column, code, text } of this.drawn.values()) {
+      const length = text?.length ?? 0;
+      const [from, to] = length > LONG_ROW ? this.nearView(code, length) : [0, length];
+      const matches = this.options.matches(line, column + from, column + to);
+      if (matches.length === 0) continue;
+      const ranges = textRanges(code, matches.map((match) => [Math.max(0, match.column - column), Math.min(length, match.column + match.length - column)]));
+      matches.forEach((match, i) => (current !== null && same(match, current) ? one : all).push(ranges[i]!));
+    }
+    setHighlight('match', all, 1);
+    setHighlight('current', one, 2);
+  }
+
+  /** The offsets of a long row's text between which it lies in the page's width or up to half of it beside. */
+  private nearView(code: HTMLElement, length: number): [from: number, to: number] {
+    const { clientWidth } = this.page;
+    const offsetAt = (x: number): number => {
+      let low = 0;
+      let high = length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (characterRange(code, middle, 1).getBoundingClientRect().right > x) high = middle;
+        else low = middle + 1;
+      }
+      return low;
+    };
+    return [offsetAt(-clientWidth / 2), offsetAt(clientWidth * 1.5)];
   }
 
   // -------------------------------------------------------------------------------------------
@@ -505,7 +710,7 @@ export class RowView {
   }
 
   /** Has the document's selection at two places whose rows are drawn; does nothing when it is there. */
-  private select(selected: Selected): void {
+  private setSelection(selected: Selected): void {
     const now = this.selected();
     if (now && same(now.anchor, selected.anchor) && same(now.focus, selected.focus)) return;
     const anchor = this.pointAt(selected.anchor);
@@ -518,8 +723,7 @@ export class RowView {
   }
 
   private selectedText(): string {
-    const selected = this.selected();
-    return selected ? this.textOf(selected) : '';
+    return this.selection?.text ?? '';
   }
 }
 
@@ -536,11 +740,31 @@ function textPoint(element: HTMLElement, offset: number): [Node, number] {
   return last ? [last, last.textContent!.length] : [element, 0];
 }
 
-/** The range of the character at an offset of an element's text; empty at its end. */
-function characterRange(element: HTMLElement, offset: number): Range {
-  const size = (element.textContent!.codePointAt(offset) ?? 0) > 0xffff ? 2 : 1;
+/** The range of the character at an offset of an element's text, or of `length` units there; empty at its end. */
+function characterRange(element: HTMLElement, offset: number, length?: number): Range {
+  const size = length ?? ((element.textContent!.codePointAt(offset) ?? 0) > 0xffff ? 2 : 1);
   const range = new Range();
   range.setStart(...textPoint(element, offset));
   range.setEnd(...textPoint(element, offset + size));
   return range;
+}
+
+/** The ranges between pairs of offsets of an element's text, in one walk: the pairs go up and do not overlap. */
+function textRanges(element: HTMLElement, pairs: [from: number, to: number][]): StaticRange[] {
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  let start = 0;
+  const point = (offset: number, isEnd: boolean): [Node, number] => {
+    for (; node; node = walker.nextNode()) {
+      const { length } = node.textContent!;
+      if (offset < start + length || (isEnd && offset === start + length)) return [node, offset - start];
+      start += length;
+    }
+    return [element, element.childNodes.length];
+  };
+  return pairs.map(([from, to]) => {
+    const [startContainer, startOffset] = point(from, false);
+    const [endContainer, endOffset] = point(to, true);
+    return new StaticRange({ startContainer, startOffset, endContainer, endOffset });
+  });
 }

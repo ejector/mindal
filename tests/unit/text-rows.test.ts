@@ -118,6 +118,20 @@ describe('TextRows', () => {
       expect(texts(rowsOf('abe\u0301c', { wrap: 3 }))).toEqual(['abe\u0301', 'c']);
     });
 
+    it('cuts a long line of any characters where it does in one pass, the rows joined giving it back', () => {
+      const line = 'plain text, then tabs\t\tand 日本語, текст, 😀😀 e\u0301 '.repeat(40);
+      for (const wrap of [1, 7, 20, 61, 5000]) {
+        const rows = rowsOf(`${line}\r\nn`, { wrap });
+        const joined = texts(rows).slice(0, -1);
+        expect(joined.join('')).toBe(line);
+        let column = 0;
+        joined.forEach((text, row) => {
+          expect(rows.columnOf(row)).toBe(column);
+          column += text.length;
+        });
+      }
+    });
+
     it('wraps and unwraps the held text, its numbers and a dropped start kept', () => {
       const rows = rowsOf('one\ntwo two\nthree');
       rows.dropLines(1);

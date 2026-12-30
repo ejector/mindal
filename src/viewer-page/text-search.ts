@@ -2,8 +2,8 @@
 // them, so the page stays responsive, and going on where it stopped when text is appended. No DOM.
 import { MAX_ROW_BYTES, type TextPlace, type TextRows } from './text-rows';
 
-/** The most matches kept; a search that finds more says so (`more`). */
-export const MAX_MATCHES = 100_000;
+/** The most matches kept, the first ones; a search that finds more says so (`more`). */
+export const MAX_MATCHES = 1_000_000;
 
 /** How much text is searched before a pause. */
 const SLICE_BYTES = 1024 * 1024;
@@ -89,8 +89,8 @@ export class TextSearch {
     this.forget(this.count);
     this.full = false;
     this.at = { line: this.options.rows().firstLine, column: 0 };
-    this.options.changed();
-    await this.run();
+    if (query === '') this.options.changed();
+    else await this.run(true);
   }
 
   /** The file was read again: the same query over the new rows. */
@@ -124,10 +124,12 @@ export class TextSearch {
     for (const list of [this.lines, this.columns, this.lengths]) list.splice(0, count);
   }
 
-  private async run(): Promise<void> {
+  /** Searches up to the end; `tells` that the search is under way, before anything is found. */
+  private async run(tells = false): Promise<void> {
     if (this.running || this.query === '') return;
     const token = {};
     this.running = token;
+    if (tells) this.options.changed();
     const pattern = queryPattern(this.query);
     for (;;) {
       const before = this.count;
