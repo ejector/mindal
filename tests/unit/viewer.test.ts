@@ -212,7 +212,7 @@ describe('on the file system', () => {
     file = join(scope, 'report.html');
     writeFileSync(file, '<!DOCTYPE html><h1>Report</h1>');
     writeFileSync(join(root, 'secret.png'), 'outside');
-    entry = { token: 'tok123', file, scope, js: false };
+    entry = { token: 'tok123', kind: 'html', file, scope, js: false };
   });
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
@@ -282,7 +282,7 @@ describe('on the file system', () => {
       symlinkSync('/', join(scope, 'top'));
       expect(await scopedPath(join(scope, 'top'), join(scope, 'top', 'plan.md'), at(join(scope, 'top'), '/etc/hosts'))).toEqual({ outside: true });
       // The response refuses it too.
-      const r = await viewerResponse({ token: 'tok123', file: join(linked, 'plan.md'), scope: linked, js: true }, `${viewerFileUrl('tok123', linked)}/id_ed25519`, DARK_THEME, opts);
+      const r = await viewerResponse({ token: 'tok123', kind: 'html', file: join(linked, 'plan.md'), scope: linked, js: true }, `${viewerFileUrl('tok123', linked)}/id_ed25519`, DARK_THEME, opts);
       expect(r.status).toBe(403);
     });
 

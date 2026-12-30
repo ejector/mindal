@@ -1,6 +1,7 @@
 // The script of the viewer's text page: it runs in the viewer's sandboxed frame, in an origin and a
 // process of its own, and reads the opened file from the page's own URL. Drawing comes with the
 // feature's third task (docs/plans/2026-12-30-viewer-code.md); nothing opens this page yet.
+import type { TextPageStart } from './page-data';
 import { TextFile, type FileInfo, type TextRequests } from './text-file';
 import { highlight, MAX_HIGHLIGHT_BYTES, PacedWork, type HighlightedText } from './text-highlight';
 import { isLogName, languageOf } from './text-names';
@@ -8,13 +9,6 @@ import { TextSearch } from './text-search';
 
 /** How often the page asks whether the file changed. */
 const POLL_MS = 500;
-
-/** What main writes into the page (`#start`, JSON). */
-interface StartData {
-  name: string;
-  line: number | null;
-  column: number | null;
-}
 
 /** Asks the page's own URL; null when main has nothing to give (the viewer is closed, the file is gone). */
 async function ask(query: string): Promise<Response | null> {
@@ -38,7 +32,7 @@ const requests: TextRequests = {
   offsetOf: async (line) => ((await (await ask(`offsetOf=${line}`))?.json()) as { line: number; offset: number } | undefined) ?? null,
 };
 
-const start = JSON.parse(document.getElementById('start')!.textContent!) as StartData;
+const start = JSON.parse(document.getElementById('start')!.textContent!) as TextPageStart;
 let highlighted: HighlightedText | null = null;
 
 const file: TextFile = new TextFile({

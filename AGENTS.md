@@ -198,6 +198,9 @@ src/
                         (`viewerScope`, `scopedPath`), the `mindal-view:` scheme's responses
                         (`viewerResponse`: types, streamed files and ranges, helper pages, CSP),
                         what a path clicked in a terminal opens as (`clickedFileKind`)
+    viewer-text.ts      what the scheme serves for a `text` viewer: the text page with its CSP
+                        and nonce, the look, the file's info and bytes, counting its lines
+                        (`textAnswer`, `stopCounting`)
     markdown.ts         renderMarkdown: a markdown file as an HTML page in the terminal theme's
                         colours (markdown-it, raw HTML as text, `diff` fences coloured)
     terminal-links.ts   URLs and possible file paths in a terminal's text (`findLinkCandidates`),
@@ -314,7 +317,8 @@ src/
                         frame while its page loads, no DOM), styles.css (own tsconfig with DOM types)
   viewer-page/          the script of the viewer's text page (own tsconfig with DOM types; bundled
                         with highlight.js into one string by `?page-script`): text-page.ts (the
-                        entry), text-names.ts (log names, a file's language), text-rows.ts
+                        entry), page-data.ts (types of the data main writes into it),
+                        text-names.ts (log names, a file's language), text-rows.ts
                         (`TextRows`: the held UTF-8 bytes and the index of their rows, wrapping,
                         copying), text-file.ts (`TextFile`: which part of a file is held, following
                         it), text-search.ts (`TextSearch`), text-highlight.ts (highlight.js's markup

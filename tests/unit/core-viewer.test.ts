@@ -10,6 +10,7 @@ import { startCore, type Core } from '../../src/core/core';
 import { MindalError, type ErrorCode, type SessionId } from '../../src/core/protocol';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess } from '../../src/core/pty-backend';
 import { MAX_CLICKED_TEXT_BYTES, viewerFileUrl, type ViewerResponse } from '../../src/core/viewer';
+import type { TextPageStart } from '../../src/viewer-page/page-data';
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
@@ -117,6 +118,43 @@ function head(response: ViewerResponse): { status: number; headers: Record<strin
 const watchersStarted = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 4 * WATCH_INTERVAL_MS));
 
 const revision = (core: Core, id: SessionId): number | undefined => core.model.getSession(id)?.viewer?.revision;
+
+describe('a text viewer', () => {
+  it("serves its page with the Model's position and the settings' look, and its file alone", async () => {
+    const { core, dataDir, docs, session } = await setup();
+    const notes = join(docs, 'notes.txt');
+    const startNow = async (): Promise<TextPageStart> =>
+      JSON.parse(/id="start">(.*?)<\/script>/s.exec(await bodyText(await core.viewerResponse(core.viewerFrameUrl(session)!)))![1]!) as TextPageStart;
+    core.model.openViewer({ session, kind: 'text', target: notes, line: 3, column: 2 });
+    const url = core.viewerFrameUrl(session)!;
+    expect(await startNow()).toMatchObject({ name: 'notes.txt', line: 3, column: 2, look: { scheme: 'dark', fontSize: 13 } });
+    expect(await bodyText(await core.viewerResponse(`${url}?from=0&to=9`))).toBe('notes');
+    expect(head(await core.viewerResponse(url.replace('notes.txt', 'plan.md'))).status).toBe(403);
+
+    // Opened again at another line: the same token, the new position.
+    core.model.openViewer({ session, kind: 'text', target: notes, line: 5 });
+    expect(core.viewerFrameUrl(session)).toBe(url);
+    expect(await startNow()).toMatchObject({ line: 5, column: null });
+
+    writeFileSync(join(dataDir, 'settings.yaml'), 'terminal:\n  theme: light\n  font-size: 17\n  font-family: Courier\n');
+    const info = async (): Promise<unknown> => JSON.parse(await bodyText(await core.viewerResponse(`${url}?info`)));
+    await vi.waitFor(async () => expect(await info()).toMatchObject({ size: 5, look: { scheme: 'light', fontSize: 17, fontFamily: 'Courier' } }), { timeout: 5000 });
+  });
+
+  it('gets a new token when the same file opens as another kind, and none answers once closed', async () => {
+    const { core, docs, session } = await setup();
+    const notes = join(docs, 'notes.txt');
+    core.model.openViewer({ session, kind: 'file', target: notes });
+    const asFile = core.viewerFrameUrl(session)!;
+    core.model.openViewer({ session, kind: 'text', target: notes });
+    const asText = core.viewerFrameUrl(session)!;
+    expect(asText).not.toBe(asFile);
+    expect(head(await core.viewerResponse(asFile)).status).toBe(404);
+    expect(head(await core.viewerResponse(`${asText}?info`)).status).toBe(200);
+    await core.dispatch('view.close', { session });
+    expect(head(await core.viewerResponse(`${asText}?info`)).status).toBe(404);
+  });
+});
 
 describe('view.open', () => {
   it('opens a file viewer with the normalized absolute path and returns the session', async () => {

@@ -1,18 +1,19 @@
 // The viewer's content (`mindal view open <s> <file|url>`): which local files a file page may
 // load (its scope), and the response to each request of the viewer's scheme
 // `mindal-view://<token>/<path>`, which main answers with `viewerResponse`. The kind of a target
-// is `viewer-target.ts`'s. Plain Node (`fs`, `path`); never imports `electron`.
+// is `viewer-target.ts`'s, the text page `viewer-text.ts`'s. Plain Node (`fs`, `path`); never imports `electron`.
 import { promises as fsp } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { escapeHtml, markdownColors, renderMarkdown } from './markdown';
+import { DEFAULT_TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE } from './settings-table';
 import type { TerminalTheme } from './terminal-theme';
 import type { ViewerKind } from './types';
-import { fileExtension, isMarkdownExtension, viewerKind } from './viewer-target';
+import { fileExtension, isMarkdownExtension, VIEWER_SCHEME, viewerKind } from './viewer-target';
+import { readBytes, textAnswer, textLook } from './viewer-text';
 
-/** The scheme of the viewer's file URLs: `mindal-view://<token>/<absolute path>` (`viewerFileUrl`). */
-export const VIEWER_SCHEME = 'mindal-view';
+export { VIEWER_SCHEME };
 
 export type ViewerPlatform = NodeJS.Platform;
 
@@ -225,12 +226,13 @@ export function sameViewerPage(a: string, b: string): boolean {
   return decodedPath(x.pathname) === decodedPath(y.pathname);
 }
 
-/** An open viewer as the scheme serves it: its token, opened file, scope and whether scripts run. */
+/** An open viewer as the scheme serves it: its token, kind, opened file, scope and whether scripts run. */
 export interface ViewerEntry {
   token: string;
+  kind: Exclude<ViewerKind, 'url'>;
   /** The opened file's absolute path. */
   file: string;
-  /** The folder it may load files from (`viewerScope`), or null for only the file itself. */
+  /** The folder it may load files from (`viewerScope`), or null for only the file itself (always for `text`). */
   scope: string | null;
   js: boolean;
 }
@@ -245,9 +247,13 @@ export interface ViewerResponse {
   body: Buffer | Readable;
 }
 
-/** A request's options: the scope's, and its `Range` header. */
+/** A request's options: the scope's, its `Range` header, and what a `text` viewer's page starts with. */
 export interface ViewerRequestOptions extends ScopeOptions {
   range?: string | null;
+  /** The position the viewer is opened at; none by default. */
+  position?: { line: number | null; column: number | null };
+  /** The terminal's font; the default one without it. */
+  font?: { family: string; size: number };
 }
 
 /** The largest markdown file the viewer renders (rendering reads it whole into main's memory). */
@@ -453,7 +459,7 @@ function shownPath(pathname: string, platform: ViewerPlatform): string {
   }
 }
 
-/** The last part of a request's decoded path: the name the page asked for. */
+/** The last part of a path: the name of the file a page asked for. */
 function requestedName(where: string, platform: ViewerPlatform): string {
   return (
     where
@@ -461,18 +467,6 @@ function requestedName(where: string, platform: ViewerPlatform): string {
       .filter((s) => s !== '')
       .pop() ?? ''
   );
-}
-
-/** Up to `length` bytes from the start of an open file. */
-async function readStart(handle: FileHandle, length: number): Promise<Buffer> {
-  const buffer = Buffer.alloc(length);
-  let read = 0;
-  while (read < length) {
-    const { bytesRead } = await handle.read(buffer, read, length - read, read);
-    if (bytesRead === 0) break;
-    read += bytesRead;
-  }
-  return buffer.subarray(0, read);
 }
 
 /** A size in MB for messages, one decimal. */
@@ -511,7 +505,7 @@ export async function clickedFileKind(file: string): Promise<Exclude<ViewerKind,
     const known = viewerKind(file);
     if (known === 'markdown') return stat.size <= MAX_MARKDOWN_BYTES ? 'markdown' : null;
     if (known === 'html') return 'html';
-    const head = await readStart(handle, Math.min(stat.size, SNIFF_BYTES));
+    const head = await readBytes(handle, 0, Math.min(stat.size, SNIFF_BYTES));
     const type = viewerContentType(file, head, head.length >= stat.size);
     if (type === null) return null;
     return MEDIA_TYPE.test(type) || (TEXT_TYPE.test(type) && stat.size <= MAX_CLICKED_TEXT_BYTES) ? 'file' : null;
@@ -532,7 +526,8 @@ export async function clickedFileKind(file: string): Promise<Exclude<ViewerKind,
  * the first bytes), with `Accept-Ranges` and a 206 for a `Range` request (`options.range`); a file
  * that cannot be shown or a markdown file too large to render answers 415 with a "cannot be shown
  * here" page. Every response has `Cache-Control: no-store`, `Access-Control-Allow-Origin: *`,
- * `Referrer-Policy: no-referrer` and a CSP (`viewerCsp`).
+ * `Referrer-Policy: no-referrer` and a CSP (`viewerCsp`). A `text` viewer serves its page and what
+ * the page asks about the opened file (`textAnswer`), whatever its name, and nothing else.
  */
 export async function viewerResponse(entry: ViewerEntry | undefined, url: string, theme: TerminalTheme, options: ViewerRequestOptions = {}): Promise<ViewerResponse> {
   let parsed: URL | null = null;
@@ -545,9 +540,20 @@ export async function viewerResponse(entry: ViewerEntry | undefined, url: string
     return helper(404, theme, 'Not shown', 'This page is no longer shown in the viewer.');
   }
   const where = shownPath(parsed.pathname, options.platform ?? process.platform);
-  const found = await scopedPath(entry.scope, entry.file, parsed.pathname, options);
+  const isText = entry.kind === 'text';
+  const found = await scopedPath(isText ? null : entry.scope, entry.file, parsed.pathname, options);
   if ('outside' in found) {
     return helper(403, theme, "Outside the viewer's folder", `${where} is outside the folder of the shown file: the viewer shows only that folder and the folders inside it.`);
+  }
+  if (isText) {
+    const start = {
+      name: requestedName(entry.file, options.platform ?? process.platform),
+      line: options.position?.line ?? null,
+      column: options.position?.column ?? null,
+      look: textLook(theme, options.font ?? { family: DEFAULT_TERMINAL_FONT_FAMILY, size: TERMINAL_FONT_SIZE.default }),
+    };
+    const answer = await textAnswer({ token: entry.token, file: 'path' in found ? found.path : null, query: parsed.searchParams, start });
+    return response(answer.status, answer.type, answer.csp, answer.body);
   }
   if ('missing' in found) return helper(404, theme, 'File not found', `${where} does not exist.`);
   const notAFile = (): ViewerResponse => helper(415, theme, 'Cannot be shown here', `${where} is not a file.`);
@@ -569,10 +575,10 @@ export async function viewerResponse(entry: ViewerEntry | undefined, url: string
       if (stat.size > MAX_MARKDOWN_BYTES) {
         return helper(415, theme, 'Cannot be shown here', `${where} is too large to render: ${megabytes(stat.size)}, the viewer renders markdown files up to ${megabytes(MAX_MARKDOWN_BYTES)}.`);
       }
-      const text = (await readStart(handle, stat.size)).toString('utf8');
+      const text = (await readBytes(handle, 0, stat.size)).toString('utf8');
       return response(200, 'text/html; charset=utf-8', csp, Buffer.from(renderMarkdown(text, theme, name)));
     }
-    const head = await readStart(handle, Math.min(stat.size, SNIFF_BYTES));
+    const head = await readBytes(handle, 0, Math.min(stat.size, SNIFF_BYTES));
     const type = viewerContentType(name, head, head.length >= stat.size);
     if (type === null) return helper(415, theme, 'Cannot be shown here', `${where} is neither a page, a picture nor text.`);
     const range = byteRange(options.range, stat.size);

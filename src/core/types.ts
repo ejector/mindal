@@ -127,8 +127,9 @@ export interface Session {
 /**
  * What a viewer shows: a markdown file (rendered), an HTML file, an http(s) URL, or another file
  * whose path was clicked in a terminal (text, a picture, sound, video; `mindal view open` refuses those).
+ * `text` is a text file in the viewer's text page; nothing opens as one yet.
  */
-export const VIEWER_KINDS = ['markdown', 'html', 'url', 'file'] as const;
+export const VIEWER_KINDS = ['markdown', 'html', 'text', 'url', 'file'] as const;
 export type ViewerKind = (typeof VIEWER_KINDS)[number];
 
 /**

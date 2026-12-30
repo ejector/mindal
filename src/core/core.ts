@@ -36,6 +36,7 @@ import type { PathKind } from './terminal-links';
 import { findTerminalPath, terminalPathContext, type TerminalPathContext } from './terminal-paths';
 import { clickedFileKind, followedFileLimit, scopedPath, viewerFileUrl, viewerResponse, viewerScope, viewerUrlToken, type ViewerEntry, type ViewerResponse } from './viewer';
 import { viewerKind, viewerKindError } from './viewer-target';
+import { stopCounting } from './viewer-text';
 
 /** History snapshots of sessions with new output are saved this often. */
 export const SNAPSHOT_INTERVAL_MS = 30_000;
@@ -214,9 +215,9 @@ export interface Core {
   viewerFrameUrl(session: SessionId): string | null;
   /**
    * The answer to a request of the viewer's scheme (main's protocol handler): `viewerResponse` with
-   * the open viewer whose token is the URL's host, the active terminal theme and the core's home
-   * folder (a scope that resolves to it serves only the opened file); `range` is the request's
-   * `Range` header.
+   * the open viewer whose token is the URL's host and its position, the terminal's theme and font
+   * and the core's home folder (a scope that resolves to it serves only the opened file); `range`
+   * is the request's `Range` header.
    */
   viewerResponse(url: string, range?: string | null): Promise<ViewerResponse>;
   /**
@@ -822,6 +823,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     const record = viewerRecords.get(id);
     if (!record) return;
     record.stop();
+    stopCounting(record.entry.token);
     viewerRecords.delete(id);
     viewerTokens.delete(record.entry.token);
   };
@@ -844,25 +846,29 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
   /**
    * A session's viewer changed (`session.viewer`): a file viewer that shows the same file with the
-   * same `js` keeps its token and watcher (a revision bump); any other file viewer gets a new token,
-   * scope and watcher; a URL viewer or none has neither.
+   * same kind and `js` keeps its token and watcher (a revision bump); any other file viewer gets a
+   * new token, scope and watcher; a URL viewer or none has neither.
    */
   const syncViewer = (session: Session): void => {
     const viewer = session.viewer;
     const record = viewerRecords.get(session.id);
-    if (viewer && viewer.kind !== 'url' && record && record.entry.file === viewer.target && record.entry.js === viewer.js) return;
+    if (viewer && viewer.kind !== 'url' && record && record.entry.kind === viewer.kind && record.entry.file === viewer.target && record.entry.js === viewer.js) return;
     forgetViewer(session.id);
     if (!viewer || viewer.kind === 'url') return;
     const token = randomBytes(16).toString('hex');
-    const entry: ViewerEntry = { token, file: viewer.target, scope: viewerScope(viewer.target, home), js: viewer.js };
+    const scope = viewer.kind === 'text' ? null : viewerScope(viewer.target, home);
+    const entry: ViewerEntry = { token, kind: viewer.kind, file: viewer.target, scope, js: viewer.js };
     viewerRecords.set(session.id, { entry, stop: watchViewerFile(session.id, viewer.kind, viewer.target) });
     viewerTokens.set(token, session.id);
   };
-  /** The open file viewer whose token is a viewer URL's host. */
-  const viewerEntryOf = (url: string): ViewerEntry | undefined => {
+  /** The session of the open file viewer whose token is a viewer URL's host. */
+  const viewerSessionOf = (url: string): SessionId | null => {
     const token = viewerUrlToken(url);
-    const id = token === null ? undefined : viewerTokens.get(token);
-    return id === undefined ? undefined : viewerRecords.get(id)?.entry;
+    return (token === null ? undefined : viewerTokens.get(token)) ?? null;
+  };
+  const viewerEntryOf = (url: string): ViewerEntry | undefined => {
+    const id = viewerSessionOf(url);
+    return id === null ? undefined : viewerRecords.get(id)?.entry;
   };
   /**
    * `view.open {session, workspace?, target, js?}`: the target is checked again (the CLI checks it
@@ -1311,18 +1317,19 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       const record = viewerRecords.get(id);
       return record ? viewerFileUrl(record.entry.token, record.entry.file) : null;
     },
-    viewerResponse: (url, range) => viewerResponse(viewerEntryOf(url), url, terminalTheme, { home, range }),
+    viewerResponse: (url, range) => {
+      const id = viewerSessionOf(url);
+      const position = id === null ? undefined : (model.getSession(id)?.viewer ?? undefined);
+      const { 'font-family': family, 'font-size': size } = model.getSettings().values.terminal;
+      return viewerResponse(viewerEntryOf(url), url, terminalTheme, { home, range, position, font: { family, size } });
+    },
     viewerPath: async (url) => {
       const entry = viewerEntryOf(url);
       if (!entry) return null;
       const found = await scopedPath(entry.scope, entry.file, new URL(url).pathname, { home });
       return 'path' in found ? found.path : null;
     },
-    viewerSession: (url) => {
-      const token = viewerUrlToken(url);
-      const id = token === null ? undefined : viewerTokens.get(token);
-      return id !== undefined && viewerRecords.has(id) ? id : null;
-    },
+    viewerSession: viewerSessionOf,
     openViewers: () => model.openViewers(),
     findPaths,
     openPath,

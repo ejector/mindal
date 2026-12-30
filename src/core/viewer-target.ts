@@ -3,6 +3,9 @@
 // before it connects, does not bundle the markdown renderer. No Node APIs.
 import type { ViewerKind } from './types';
 
+/** The scheme of the viewer's file URLs: `mindal-view://<token>/<absolute path>` (`viewerFileUrl`). */
+export const VIEWER_SCHEME = 'mindal-view';
+
 /** What the viewer shows, for messages. */
 export const VIEWER_KINDS_TEXT = 'markdown files (.md, .markdown), HTML files (.html, .htm) and http:// or https:// URLs';
 

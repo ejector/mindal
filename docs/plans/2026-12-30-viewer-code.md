@@ -105,10 +105,10 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - [x] `ARCHITECTURE.md`, `AGENTS.md` (source layout, tooling note, plan link)
 
 ### Task 2: Serve the text page
-- [ ] `src/core/viewer-text.ts`: the page, its CSP, the look, `?info`, `?from&to`, `?lineAt`, `?offsetOf`
-- [ ] Viewer kind `text` in `types.ts` and the Model (position kept), `ViewerEntry.kind`, `viewerResponse` for `text` entries; nothing opens as `text` yet
-- [ ] Unit tests: the CSP, the nonce new for each page, names and start data with `</script>` in them, only the opened file served (a neighbour, `..`, a symbolic link), ranges past the end and over the limit, counting with a small piece size (UTF-8, UTF-16), a missing file, a closed viewer, the look for dark and light themes
-- [ ] `ARCHITECTURE.md`
+- [x] `src/core/viewer-text.ts`: the page, its CSP, the look, `?info`, `?from&to`, `?lineAt`, `?offsetOf`
+- [x] Viewer kind `text` in `types.ts` and the Model (position kept), `ViewerEntry.kind`, `viewerResponse` for `text` entries; nothing opens as `text` yet
+- [x] Unit tests: the CSP, the nonce new for each page, names and start data with `</script>` in them, only the opened file served (a neighbour, `..`, a symbolic link), ranges past the end and over the limit, counting with a small piece size (UTF-8, UTF-16), a missing file, a closed viewer, the look for dark and light themes
+- [x] `ARCHITECTURE.md`
 
 ### Task 3: Open code by a click and from the CLI (user-facing)
 - [ ] `openedFileKind` for the click and `view.open`; the old limits removed; no watcher for `text`; the reasons for refused files
@@ -157,6 +157,11 @@ Only macOS is tried. On Linux and Windows these stay unverified until CI or a pe
 - The line a page is opened at stays, cut, when it alone is longer than the room left for it. Why: it is the line asked for.
 - A lone `\r` breaks no line, and a line break at the file's end starts no empty line. Why: line numbers match compilers and `wc -l`; an empty last line under a followed log says nothing.
 - The page's script carries highlight.js's licence text. Why: the licence asks for it in every copy, and the script is a copy.
+- A range over 8 MB is refused, not cut. Why: fewer bytes than asked tell the page that the file got shorter.
+- A viewer counts the lines of its file once at a time; a count that was stopped answers `null`, and the page asks again at its next poll. Why: a page loaded again leaves its old count behind, and reading a large file twice helps nobody.
+- The page is served also while its file is missing. Why: it shows the note and then the file once it is back, also after the window was loaded again.
+- Comments are drawn in the muted text colour of rendered markdown, not in bright black. Why: bright black is hard to read on many dark themes.
+- The font list reaches the page as data, and its script sets it; the colours stand in the style. Why: a font list is free text and could break the style, while colours are checked hex values.
 - Not done: search in rendered markdown, HTML and web pages. Why: Mindal runs no script in them; the README says so.
 - Not done: rendered markdown is not scrolled to a clicked line. Why: beyond the task.
 - Not done: terminal colour codes in logs are shown as characters. Why: beyond the task.
