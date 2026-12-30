@@ -72,6 +72,12 @@ describe('windowsJobOf', () => {
     expect(windowsJobOf(lines([101, 100, 'bash.exe']), 100, real)).toBe('bash');
   });
 
+  it('names what runs under a copy of the shell, which is there for its jobs', () => {
+    expect(windowsJobOf(lines([101, 100, 'bash.exe'], [102, 101, 'node.exe']), 100, 'C:\\Program Files\\Git\\usr\\bin\\bash.exe')).toBe('node');
+    expect(windowsJobOf(lines([101, 100, 'pwsh.exe'], [102, 101, 'node.exe']), 100, 'C:\\pwsh.exe')).toBe('node');
+    expect(windowsJobOf(lines([101, 100, 'pwsh.exe']), 100, 'C:\\pwsh.exe')).toBe('pwsh');
+  });
+
   it('cannot tell what runs in WSL, nor without an answer', async () => {
     for (const shell of ['C:\\Windows\\System32\\wsl.exe', 'wsl', 'C:\\Windows\\System32\\bash.exe']) {
       expect(isWslShell(shell)).toBe(true);

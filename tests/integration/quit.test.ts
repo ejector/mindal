@@ -165,9 +165,11 @@ describe('a quit', () => {
       expect([...(await core.programsToLose())]).toEqual([]);
       const [first, second] = [newName(), newName()];
       await type(core, id, `Start-Job { Set-Content '${first}.pid' $PID; Start-Sleep 600 } | Out-Null`);
+      await pidOf(first);
+      expect([...(await core.programsToLose())]).toEqual([[id, 'pwsh']]);
       await type(core, id, `& { ${command(second)} } &`);
       const pids = [await pidOf(first), await pidOf(second)];
-      expect([...(await core.programsToLose())]).toEqual([[id, 'pwsh']]);
+      expect([...(await core.programsToLose())]).toEqual([[id, 'node']]);
       await expectStopped(core, pids);
     }, 120_000);
 

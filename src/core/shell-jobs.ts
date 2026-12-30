@@ -74,18 +74,22 @@ export const isWslShell = (shell: string): boolean => /(^|[\\/])wsl(\.exe)?$/i.t
 /**
  * The program that would be lost with the shell `shellPid`, whose file is `shell` (null: not
  * known), from the lines of `mindal-host --programs`: PID, parent's PID and name of each program
- * besides the shell. Null when there is none.
+ * besides the shell. Null when there is none. A copy of the shell gives the name only when nothing
+ * else does: PowerShell and Git Bash run their jobs under one.
  */
 export function windowsJobOf(output: string, shellPid: number, shell: string | null): string | null {
+  const own = shell?.split(/[\\/]/).pop()?.replace(/\.exe$/i, '').toLowerCase();
+  let copy: string | null = null;
   for (const line of output.split(/\r?\n/)) {
     const [, ppid, file] = line.split('\t');
     if (!file) continue;
     const name = file.replace(/\.exe$/i, '');
     if (PROMPT_HELPER.test(name) || /^(conhost|openconsole)$/i.test(name)) continue;
     if (shell !== null && isGitBashStarter(shell) && Number(ppid) === shellPid && /^bash$/i.test(name)) continue;
-    return name;
+    if (name.toLowerCase() !== own) return name;
+    copy ??= name;
   }
-  return null;
+  return copy;
 }
 
 /** `windowsJobOf` now; undefined when it cannot be told. `program`: a `mindal-host`. */
