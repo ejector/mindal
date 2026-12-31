@@ -347,7 +347,8 @@ src/
                         (the languages in the bundle, a file's language), changes.ts (the runs of
                         changed lines, `ChangeSteps`: the reader's way through them), diff-copy.ts
                         (the text between two places, a word, the whole diff); with DOM:
-                        diff-page.ts (the entry), diff-selection.ts (the selection as places in the
+                        diff-page.ts (the entry), library-rows.ts (the library's rows of a long file made
+                        as drawn and dropped again), diff-selection.ts (the selection as places in the
                         diff, by the mouse and Select All, shown on the drawn rows, copied from the diff),
                         diff-bar.ts (the bar at the top), file-list.ts (the list of files),
                         file-line.ts (a file in one line, for its header and the list); and page.ts (Node,
@@ -425,7 +426,14 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `scripts/page-script.mjs`: WebAssembly, bundled themes, Shiki's list of languages); the build fails
   when one of them is no longer imported. On an upgrade keep `@shikijs/langs` at the version `shiki`
   has, and check the page and the script's size (`page-script.test.ts`: under 5 MB). A new language
-  is an entry of `bundledLanguages` in `src/diff-view/languages.ts`. The texts in
+  is an entry of `bundledLanguages` in `src/diff-view/languages.ts`. The page also uses private parts
+  of the library: of `DiffHunksRenderer` the methods `renderDiffWithHighlighter` and `layoutResult` and
+  the fields `layout` and `rowSource` (`library-rows.ts`: few rows held in memory; E2E "lets go of the
+  rows of a long file …" and "shows a diff of over 100,000 lines in one file …"), of `CodeView`'s
+  `search` `closeInPlace`, `revealCurrentMatch` and `state.pendingNavigation` (`diff-page.ts`; E2E
+  "leaves the view at the match …" and "finds text over the whole diff …"). `tsc` sees none of them:
+  the page throws at its start when one is missing, so every diff E2E fails then; when one is there
+  but works in another way, only the E2E named here see it. The texts in
   `diff-files.test.ts` are written as git writes them: take new ones from a real `git diff` in a
   scratch repository.
 - Core-level tests call `startCore()` with a temp data folder, a temp `home`, the shell override
@@ -716,7 +724,9 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   Playwright's mouse reaches a frame only while it is over it, whatever the frame has captured: a drag
   beyond the text's edge goes up to the page's bar, never out of the frame. The tests of a diff of over
   100,000 lines measure on the running computer: 2 s from the command to the first line and, on macOS
-  only, 500 MB of the page's process.
+  only, 500 MB of the page's process, for one file also 420 MB while PageDown is held for 12 s. That the
+  page lets go of the rows scrolled away does not depend on time: the script's live heap, read through
+  a CDP session of the frame after a collection, grows by less than 10 MB over 20,000 rows.
 - The command for showing changes stands in `skill.md`, in `view diff --help` and in the README, word
   for word: change all three. `tests/integration/skill-diff.test.ts` takes it from there and runs it in
   bash and zsh over a scratch repository with git settings of its own (`GIT_CONFIG_GLOBAL`,

@@ -14,7 +14,8 @@
 // collapsed file and after the command's next run (screenshots of both). A line by a triple click, a
 // cut line with its end, wrapped lines; a click selects nothing, and a drag scrolls from inside the edges.
 // A diff of over 100,000 lines, in many files and in one: the time until it shows and the page's memory,
-// also while PageDown is held.
+// also while PageDown is held; the rows of one long file, which the page lets go of. A diff that is
+// slow to come, asked for once.
 import { expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import { ansiColor, DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
@@ -1158,7 +1159,9 @@ for (const [where, files, changes] of [['800 files', 800, 11], ['one file', 1, 8
     if (mac) await expect.poll(() => pageMemory(app), { timeout: 30_000 }).toBeLessThan(500);
     if (!mac || files > 1) return;
 
-    // Also with PageDown held for 12 seconds, when the browser collects less than is scrolled away.
+    // Also with PageDown held for 12 seconds, when the browser collects less than is scrolled away: from
+    // a level that the steps before have no part in.
+    await expect.poll(() => pageMemory(app), { timeout: 30_000 }).toBeLessThan(350);
     await window.keyboard.press('Home');
     await expect.poll(() => at(frame)).toBe('8,800 changes');
     let most = 0;
@@ -1169,16 +1172,82 @@ for (const [where, files, changes] of [['800 files', 800, 11], ['one file', 1, 8
         await window.waitForTimeout(100);
       }
     })();
-    const pressed = Date.now();
-    while (Date.now() - pressed < 12_000) {
-      await window.keyboard.down('PageDown');
-      await window.waitForTimeout(33);
-    }
-    await window.keyboard.up('PageDown');
-    holding = false;
-    await watching;
+    const holdPageDown = async (): Promise<void> => {
+      try {
+        const pressed = Date.now();
+        while (Date.now() - pressed < 12_000) {
+          await window.keyboard.down('PageDown');
+          await window.waitForTimeout(33);
+        }
+        await window.keyboard.up('PageDown');
+      } finally {
+        holding = false;
+      }
+    };
+    await Promise.all([holdPageDown(), watching]);
     await expect.poll(() => at(frame)).toMatch(/^[\d,]+ of 8,800$/);
     // About 320 MB; with the rows of all lines made at once, the library's own way, 517 MB.
     expect(most).toBeLessThan(420);
   });
 }
+
+test('lets go of the rows of a long file once the view has moved on, and leaves those in view as they are', async () => {
+  const { window, dataDir, id } = await start();
+  const frame = await open(window, dataDir, id, changedFile('src/long.ts', every20(8800)));
+  const cdp = await window.context().newCDPSession(frame);
+  /** What the page's script holds, in MB. */
+  const held = async (): Promise<number> => {
+    await cdp.send('HeapProfiler.collectGarbage');
+    return (await cdp.send('Runtime.getHeapUsage')).usedSize / 1024 / 1024;
+  };
+  const before = await held();
+  const passed = await frame.evaluate(
+    () =>
+      new Promise<{ rows: number; written: number }>((resolve) => {
+        const area = document.querySelector('#diff')!;
+        const root = document.querySelector('diffs-container')!.shadowRoot!;
+        // Rows come and go in the columns; a change inside a row would take the selection and the marks from it.
+        let written = 0;
+        const changes = new MutationObserver((records) => {
+          written += records.filter(({ target }) => !(target as Element).matches('[data-content], [data-gutter]')).length;
+        });
+        changes.observe(root, { childList: true, subtree: true });
+        const seen = new Set<string>();
+        // Less than a screen in each frame: some rows stay in view whenever the others are let go of.
+        const scroll = (): void => {
+          for (const row of root.querySelectorAll('[data-content] > [data-line]')) seen.add(row.getAttribute('data-line-index')!);
+          if (seen.size >= 20_000) resolve({ rows: seen.size, written });
+          else {
+            area.scrollTop += area.clientHeight * 0.8;
+            requestAnimationFrame(scroll);
+          }
+        };
+        scroll();
+      }),
+  );
+  expect(passed.rows).toBeGreaterThanOrEqual(20_000);
+  expect(passed.written).toBe(0);
+  // By 3 to 4 MB; with every row kept, the library's own way, by 20 MB.
+  expect((await held()) - before).toBeLessThan(10);
+});
+
+test('asks once for a diff that is slow to come', async () => {
+  const { window, dataDir, id } = await start();
+  // The page's first question for the diff waits for longer than three of its polls.
+  await window.context().addInitScript(() => {
+    const asked = globalThis.fetch;
+    const state = Object.assign(globalThis, { diffs: 0, infos: 0 });
+    globalThis.fetch = async (...request: Parameters<typeof fetch>) => {
+      if (request[0] === '?info') state.infos++;
+      if (request[0] === '?diff' && state.diffs++ === 0) await new Promise((resolve) => setTimeout(resolve, 1700));
+      return asked(...request);
+    };
+  });
+  const frame = await open(window, dataDir, id, SMALL);
+  const count = (what: 'diffs' | 'infos'): Promise<number> => frame.evaluate((name) => (globalThis as unknown as Record<typeof name, number>)[name], what);
+  expect(await count('diffs')).toBe(1);
+  // Nor by the polls after it.
+  const before = await count('infos');
+  await expect.poll(() => count('infos')).toBeGreaterThan(before + 2);
+  expect(await count('diffs')).toBe(1);
+});
