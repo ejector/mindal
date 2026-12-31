@@ -14,9 +14,9 @@ import { startCore, type Core, type ProgramsAtShutdown } from '../core/core';
 import { MindalError } from '../core/protocol';
 import { HostBackend, programForShim } from '../core/session-backend';
 import { DARK_THEME } from '../core/terminal-theme';
-import type { SessionId } from '../core/types';
+import type { SessionId, UserCommand } from '../core/types';
 import { COMMAND_CHANNEL, type AppCommand } from '../preload/commands';
-import { BADGE_CHANNEL, SELECT_CHANNEL, TITLE_BAR_COLOR, type BadgeMessage, type PageMenu, type SelectMessage } from '../preload/messages';
+import { BADGE_CHANNEL, MENU_CHANNEL, SELECT_CHANNEL, TITLE_BAR_COLOR, type BadgeMessage, type PageMenu, type SelectMessage } from '../preload/messages';
 import { appPage, permissionGranted } from './app-page';
 import { AttentionWatch, badgeDescription, badgeText, type LookState, type Notice, type ViewState } from './attention';
 import { fileGate, type AppNotice } from './bridge';
@@ -102,6 +102,7 @@ function openWindow(): BrowserWindow {
     viewerSession: (url) => core?.viewerSession(url) ?? null,
     // Called only once the window exists (its key handler).
     splitShown: () => !window.isDestroyed() && (splitShownIn.get(window.webContents) ?? false),
+    commands: () => core?.settings().commands ?? [],
   });
   // Whether the page can receive a selection: not while it loads (at start, a reload after a
   // crash, View → Reload) or after its renderer is gone. Once loaded (its listener is set by then:
@@ -295,6 +296,20 @@ function sendCommand(command: AppCommand): void {
   target.webContents.send(COMMAND_CHANNEL, command);
 }
 
+/**
+ * Installs the app menu with the user's own commands, again when they change. Off macOS Electron
+ * gives it to every open window: the main window's menu bar stays hidden, the settings window has none.
+ */
+function installMenu(commands: readonly UserCommand[]): void {
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate({ platform: process.platform, commands, send: sendCommand, openSettings })));
+  if (process.platform !== 'darwin') {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setMenuBarVisibility(false);
+    if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.removeMenu();
+  }
+  // Its page draws the menu off macOS.
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(MENU_CHANNEL);
+}
+
 /** The app menu as the page draws it: off macOS (or with `MINDAL_TEST_PAGE_MENU=1`), else null. */
 function appMenu(): PageMenu | null {
   return pageDrawsMenu(process.platform, process.env) ? pageMenu(Menu.getApplicationMenu()?.items ?? []) : null;
@@ -474,7 +489,15 @@ async function start(): Promise<void> {
       maxPendingChars: testLimit('MINDAL_TEST_MAX_PENDING_CHARS'),
       maxUnackedChars: testLimit('MINDAL_TEST_MAX_UNACKED_CHARS'),
     });
-    Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate({ platform: process.platform, send: sendCommand, openSettings })));
+    let menuCommands = JSON.stringify(core.settings().commands);
+    installMenu(core.settings().commands);
+    core.model.subscribe((message) => {
+      if (message.event !== 'settings.changed') return;
+      const { commands } = message.data;
+      if (JSON.stringify(commands) === menuCommands) return;
+      menuCommands = JSON.stringify(commands);
+      installMenu(commands);
+    });
     // The unpackaged app has Electron's dock icon otherwise. `icon-mac.png` follows Apple's icon
     // grid (padding and shadow), so the icon is as large as the other apps' icons.
     if (process.platform === 'darwin' && !app.isPackaged) app.dock?.setIcon(resourcePath('icon-mac.png'));

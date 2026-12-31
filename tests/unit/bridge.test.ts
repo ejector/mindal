@@ -668,6 +668,26 @@ describe('WindowBridge', () => {
       return { ...s, shell: s.program, open, ...(await open()) };
     }
 
+    it("opens with one of the user's commands (app.runCommand): its command line and wait from the settings in use, in the session's folder", async () => {
+      const { core, backend, bridge, session, root } = await setup();
+      const command = { name: 'Tests', key: null, run: 'npm test', wait: true };
+      core.model.setSettings({ ...core.settings(), commands: [command] });
+      core.model.setCwd(session.id, root);
+      expect(await bridge.invoke('app.runCommand', { name: 'Tests', session: session.id })).toMatchObject({
+        id: session.id,
+        overlay: { command: 'npm test', name: 'Tests', wait: true, state: 'running' },
+      });
+      const { id } = core.model.getSession(session.id)!.overlay!;
+      await core.host.get(id)!.whenSpawned();
+      expect(backend.last().start.cwd).toBe(root);
+      // Its program still runs.
+      await expect(bridge.invoke('app.runCommand', { name: 'Tests', session: session.id })).rejects.toMatchObject({ code: 'busy', message: expect.stringContaining('Tests') });
+      await expect(bridge.invoke('app.runCommand', { name: 'Gone', session: session.id })).rejects.toMatchObject({ code: 'not_found', message: 'No command "Gone" in settings.yaml' });
+      await expect(bridge.invoke('app.runCommand', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params' });
+      await expect(bridge.invoke('app.runCommand', { name: 'Tests' })).rejects.toMatchObject({ code: 'invalid_params' });
+      expect(core.model.getSession(session.id)!.overlay!.id).toBe(id);
+    });
+
     it('is attached, resized and typed into by its own ID, and the session under it hears nothing of that', async () => {
       const { core, bridge, output, session, shell, id, program } = await covered();
       await program.output('status');

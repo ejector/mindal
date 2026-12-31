@@ -7,7 +7,7 @@
 // `window.ts` applies the rules, `bridge.ts` finds a viewer's frames. No Electron values here
 // (unit-tested).
 import { VIEWER_SCHEME, viewerUrlToken } from '../core/viewer';
-import type { ViewerKind } from '../core/types';
+import type { UserCommand, ViewerKind } from '../core/types';
 import { commandFor, type AppCommand, type KeyLike } from '../preload/commands';
 import { sessionOfFrameName } from '../preload/messages';
 
@@ -218,11 +218,11 @@ export interface InputLike {
 
 /**
  * The app command of a key pressed while a viewer frame has the keyboard focus, or null: a key
- * down that is in the shortcut table (`commandFor`, the pane keys off macOS only while a split is
- * shown). Copy, paste, reload, developer tools and quit are no commands: the menu's roles act on
+ * down that is in the shortcut table or a key of the user's own `commands` (`commandFor`, the pane
+ * keys off macOS only while a split is shown). Copy, paste, reload, developer tools and quit are no commands: the menu's roles act on
  * the focused frame (copy copies the viewer's selection).
  */
-export function shortcutForInput(input: InputLike, platform: string, splitShown: boolean): AppCommand | null {
+export function shortcutForInput(input: InputLike, platform: string, splitShown: boolean, commands: readonly UserCommand[] = []): AppCommand | null {
   if (input.type !== 'keyDown' && input.type !== 'rawKeyDown') return null;
   if (input.isComposing === true) return null;
   const key: KeyLike = {
@@ -233,7 +233,7 @@ export function shortcutForInput(input: InputLike, platform: string, splitShown:
     altKey: input.alt,
     metaKey: input.meta,
   };
-  return commandFor(key, platform, splitShown);
+  return commandFor(key, platform, splitShown, commands);
 }
 
 /**

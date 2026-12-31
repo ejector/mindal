@@ -3,10 +3,11 @@
 // the menu from it, `viewer-protocol.ts` matches a viewer frame's keys) and the renderer
 // (`shortcuts.ts` lets these keys through xterm.js to the menu). The keys of the user's own commands
 // are checked against the same table (`takenAccelerators`, `canonicalAccelerator`; the core and the
-// CLI do it in `user-commands.ts`). No Electron or DOM here.
+// CLI do it in `user-commands.ts`) and matched after it. No Electron or DOM here.
 //
 // Accelerators use Electron's syntax. macOS uses ⌘; Windows and Linux use Ctrl+Shift, Ctrl+Tab and
 // Alt+N, because programs in the terminal need Ctrl+<letter> (like VS Code and Windows Terminal).
+import type { UserCommand } from '../core/types';
 
 /** The command channel: main → renderer, one `AppCommand` per menu click. */
 export const COMMAND_CHANNEL = 'mindal:command';
@@ -28,13 +29,19 @@ export type CommandName =
   | 'view.zoomReset'
   | 'settings.open';
 
-/** A menu command; `number` (1–9) is the session's position in the selected workspace. */
-export interface AppCommand {
+/** A command of the shortcut table; `number` (1–9) is the session's position in the selected workspace. */
+export interface TableCommand {
   command: CommandName;
   number?: number;
 }
 
-export interface Shortcut extends AppCommand {
+/**
+ * What the menu and the keys send to the window's page: a command of the table, one of the user's own
+ * by its name, or the settings file to add one (`commands.add`, the menu's item without any).
+ */
+export type AppCommand = TableCommand | { command: 'command.run'; name: string } | { command: 'commands.add' };
+
+export interface Shortcut extends TableCommand {
   /** The menu item's label. */
   label: string;
   /** Accelerator on macOS. */
@@ -155,7 +162,9 @@ export function takenAccelerators(platform: string): string[] {
 /** Checks a value received over IPC. */
 export function isAppCommand(value: unknown): value is AppCommand {
   if (!value || typeof value !== 'object') return false;
-  const { command, number } = value as Record<string, unknown>;
+  const { command, number, name } = value as Record<string, unknown>;
+  if (command === 'command.run') return typeof name === 'string';
+  if (command === 'commands.add') return true;
   if (!SHORTCUTS.some((s) => s.command === command)) return false;
   if (command === 'session.number') return typeof number === 'number' && Number.isInteger(number) && number >= 1 && number <= 9;
   return number === undefined;
@@ -169,6 +178,8 @@ export interface KeyLike {
   shiftKey: boolean;
   altKey: boolean;
   metaKey: boolean;
+  /** An input method composes a text: its keys (F7 for katakana) are its own. */
+  isComposing?: boolean;
 }
 
 interface ParsedAccelerator {
@@ -349,14 +360,25 @@ export function fittingAccelerator(event: KeyLike, accelerators: readonly string
   return accelerators.find((accelerator) => parseAccelerator(accelerator).char === key && matchesAccelerator(unshifted, accelerator, platform)) ?? null;
 }
 
+/** The user's own command that a key runs, or null; Mindal's own keys are asked for before. */
+export function userCommandFor(event: KeyLike, commands: readonly UserCommand[], platform: string): UserCommand | null {
+  if (event.isComposing === true) return null;
+  const key = fittingAccelerator(event, commands.flatMap((command) => command.key ?? []), platform);
+  return key === null ? null : (commands.find((command) => command.key === key) ?? null);
+}
+
 /**
- * The menu command of a key (the design doc's shortcut table), or null. Off macOS the pane keys
- * (Alt+Left/Right) are commands only while the window shows a split (`splitShown`).
+ * The menu command of a key (the design doc's shortcut table, then the user's own `commands`), or
+ * null. Off macOS the pane keys (Alt+Left/Right) are commands only while the window shows a split
+ * (`splitShown`).
  */
-export function commandFor(event: KeyLike, platform: string, splitShown = false): AppCommand | null {
+export function commandFor(event: KeyLike, platform: string, splitShown = false, commands: readonly UserCommand[] = []): AppCommand | null {
   const shortcut = SHORTCUTS.find(
     (s) => shortcutTaken(s, platform, splitShown) && shortcutAccelerators(s, platform).some((accelerator) => matchesAccelerator(event, accelerator, platform)),
   );
-  if (!shortcut) return null;
+  if (!shortcut) {
+    const own = userCommandFor(event, commands, platform);
+    return own && { command: 'command.run', name: own.name };
+  }
   return shortcut.number === undefined ? { command: shortcut.command } : { command: shortcut.command, number: shortcut.number };
 }

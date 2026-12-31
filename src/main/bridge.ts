@@ -6,8 +6,8 @@
 //   `session.resize`, `session.input`, `workspace.new` (folder picker), `app.claudeSessions`
 //   (the folder's recent Claude sessions and where each is open), `app.resumeClaude` (switch,
 //   or type `claude --resume` / `claude attach` in the background after the session is chosen),
-//   `app.newClaude` (type `claude` the same way) and `app.splitSession` (a shell session beside a
-//   session, in a split with it). `session.input` honours the agent lock: a locked session drops
+//   `app.newClaude` (type `claude` the same way), `app.splitSession` (a shell session beside a
+//   session, in a split with it) and `app.runCommand` (one of the user's own `commands` over a session). `session.input` honours the agent lock: a locked session drops
 //   the user's input (focus reports aside), and Enter unlocks it. These three take an overlay's
 //   ID (`ov_…`) in place of a session's: its own terminal, which no lock concerns. `app.state` carries the app's
 //   notice (a corrupted state was reset) until the user dismisses it in any window, and the app
@@ -350,6 +350,8 @@ export class WindowBridge {
         return this.newClaude(params);
       case 'app.splitSession':
         return this.splitSession(params);
+      case 'app.runCommand':
+        return this.runCommand(params);
       case 'session.snapshot':
         return this.snapshot(params);
       case 'session.resize':
@@ -843,6 +845,18 @@ export class WindowBridge {
     if (!workspace) throw new MindalError('not_found', `Workspace not found: ${session.workspace}`);
     const cwd = session.cwd || workspace.cwd;
     return this.core.model.createSession({ workspace: workspace.id, cwd, after: session.id, splitOf: session.id });
+  }
+
+  /**
+   * `app.runCommand {name, session}`: one of the user's own commands, as the settings in use have it,
+   * opens as an overlay over the session, in its current folder. The answer is the session.
+   */
+  private runCommand(params: Params): Promise<unknown> {
+    const name = params?.name;
+    if (typeof name !== 'string') throw new MindalError('invalid_params', 'name must be a string');
+    const command = this.core.model.getSettings().commands.find((own) => own.name === name);
+    if (!command) throw new MindalError('not_found', `No command ${JSON.stringify(name)} in settings.yaml`);
+    return this.core.dispatch('overlay.open', { session: params?.session, command: command.run, wait: command.wait, name });
   }
 
   /** Folder picker → a workspace named after the folder, with one shell session. Null when cancelled. */

@@ -515,6 +515,10 @@ commands:
     wait: true
 ```
 
+The program gets the keyboard, wherever that was in the window. While a program runs over the session already, a
+message at the bottom of the window says so and nothing opens. With no commands in the file the menu has one item,
+`Add Commands in settings.yaml…`, which opens the file.
+
 - `name` is the item in the menu. Two commands cannot have the same one.
 - `run` is the command line, which runs as that of `mindal overlay open` does: `&&`, pipes and
   variables work, the aliases of your shell do not. Put it in quotes when it has a `: ` or a ` #`

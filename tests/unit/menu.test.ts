@@ -3,9 +3,11 @@
 import type { MenuItem, MenuItemConstructorOptions } from 'electron';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { applyRoleAction, findMenuItem, menuTemplate, pageMenu, roleAction, type MenuLike } from '../../src/main/menu';
+import type { UserCommand } from '../../src/core/types';
+import type { AppCommand } from '../../src/preload/commands';
 import type { PageMenu } from '../../src/preload/messages';
 
-const template = (platform: string): MenuItemConstructorOptions[] => menuTemplate({ platform, send: () => {}, openSettings: () => {} });
+const template = (platform: string, commands: readonly UserCommand[] = []): MenuItemConstructorOptions[] => menuTemplate({ platform, commands, send: () => {}, openSettings: () => {} });
 
 const submenuOf = (item: MenuItemConstructorOptions): MenuItemConstructorOptions[] =>
   Array.isArray(item.submenu) ? item.submenu : [];
@@ -35,6 +37,8 @@ const go = (other: boolean): Shape[] => [
   sep,
   ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ label: `Session ${n}`, accelerator: other ? `Alt+${n}` : `Cmd+${n}` })),
 ];
+
+const NO_COMMANDS = { label: 'Commands', submenu: [{ label: 'Add Commands in settings.yaml…' }] };
 
 /** The template before the ids: unchanged but for F11 on Toggle Full Screen off macOS. */
 const EXPECTED_MAC: Shape[] = [
@@ -94,6 +98,7 @@ const EXPECTED_MAC: Shape[] = [
     ],
   },
   { label: 'Go', submenu: go(false) },
+  NO_COMMANDS,
   { role: 'windowMenu' },
 ];
 
@@ -131,6 +136,7 @@ const EXPECTED_OTHER: Shape[] = [
     ],
   },
   { label: 'Go', submenu: go(true) },
+  NO_COMMANDS,
   { label: 'Window', submenu: [{ label: 'Minimize' }] },
 ];
 
@@ -241,7 +247,7 @@ describe('menuTemplate ids and accelerators', () => {
     ] as const) {
       const sent: unknown[] = [];
       let opened = 0;
-      const items = everyItem(menuTemplate({ platform, send: (command) => sent.push(command), openSettings: () => opened++ }));
+      const items = everyItem(menuTemplate({ platform, commands: [], send: (command) => sent.push(command), openSettings: () => opened++ }));
       const settings = items.find((item) => item.id === 'settings.open')!;
       expect(settings.label).toBe('Settings…');
       expect(settings.accelerator).toBe(accelerator);
@@ -268,6 +274,50 @@ describe('menuTemplate ids and accelerators', () => {
     expect(fullScreen('linux')?.accelerator).toBe('F11');
     expect(fullScreen('win32')?.accelerator).toBe('F11');
     expect(fullScreen('darwin')?.accelerator).toBeUndefined();
+  });
+});
+
+describe('the Commands menu', () => {
+  const commands: UserCommand[] = [
+    { name: 'Log & Diff', key: 'Ctrl+Shift+G', run: 'git log', wait: false },
+    { name: 'Tests', key: null, run: 'npm test', wait: true },
+  ];
+
+  it("has the user's commands in their order, with the key of those that have one, before Window", () => {
+    for (const platform of ['darwin', 'linux', 'win32']) {
+      const sent: AppCommand[] = [];
+      const tops = menuTemplate({ platform, commands, send: (command) => sent.push(command), openSettings: () => {} });
+      expect(tops.slice(-3).map((top) => top.id)).toEqual(['go', 'commands', 'window']);
+      const items = submenuOf(tops.at(-2)!);
+      expect(items).toMatchObject([
+        // `&&` is how Electron's labels write an `&`.
+        { id: 'commands.run:Log & Diff', label: 'Log && Diff', accelerator: 'Ctrl+Shift+G' },
+        { id: 'commands.run:Tests', label: 'Tests' },
+      ]);
+      expect(items[1]).not.toHaveProperty('accelerator');
+      for (const item of items) (item.click as () => void)();
+      expect(sent).toEqual([
+        { command: 'command.run', name: 'Log & Diff' },
+        { command: 'command.run', name: 'Tests' },
+      ]);
+    }
+  });
+
+  it('shows the names as they are on the page, which finds the items by their ids', () => {
+    const menu = installed(template('linux', commands), 'linux');
+    const { items } = pageMenu(menu).find((top) => top.label === 'Commands')!;
+    expect(items).toEqual([
+      { kind: 'item', id: 'commands.run:Log & Diff', label: 'Log & Diff', accelerator: 'Ctrl+Shift+G', enabled: true },
+      { kind: 'item', id: 'commands.run:Tests', label: 'Tests', accelerator: null, enabled: true },
+    ]);
+    expect(findMenuItem(menu, 'commands.run:Log & Diff')?.label).toBe('Log && Diff');
+  });
+
+  it('without a command has the item that opens the settings file', () => {
+    const sent: AppCommand[] = [];
+    const items = everyItem(menuTemplate({ platform: 'linux', commands: [], send: (command) => sent.push(command), openSettings: () => {} }));
+    (items.find((item) => item.id === 'commands.add')!.click as () => void)();
+    expect(sent).toEqual([{ command: 'commands.add' }]);
   });
 });
 
@@ -320,6 +370,7 @@ describe('pageMenu', () => {
             ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => item(`session.number.${n}`, `Session ${n}`, `Alt+${n}`)),
           ],
         },
+        { label: 'Commands', items: [item('commands.add', 'Add Commands in settings.yaml…', null)] },
         { label: 'Window', items: [item('window.minimize', 'Minimize', null)] },
       ] as PageMenu;
       expect(pageMenu(installed(template(platform), platform))).toEqual(expected);
@@ -330,7 +381,7 @@ describe('pageMenu', () => {
     const menu = installed(template('darwin'), 'darwin');
     const described = pageMenu(menu);
     // The Window menu's items come from Electron's `windowMenu` role once installed (E2E checks it).
-    expect(described.map((top) => top.label)).toEqual(['File', 'Edit', 'View', 'Go']);
+    expect(described.map((top) => top.label)).toEqual(['File', 'Edit', 'View', 'Go', 'Commands']);
     const ids = described.flatMap((top) => top.items.flatMap((item) => (item.kind === 'item' ? [item.id] : [])));
     expect(ids).not.toContain('settings.open');
     expect(ids.some((id) => id.startsWith('app.'))).toBe(false);

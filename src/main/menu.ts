@@ -11,12 +11,15 @@
 // for a confirmation while sessions are running (`index.ts`).
 // Settings… (the app menu on macOS, File elsewhere) opens the settings window itself: it is not a
 // command for the main window's page.
+// The Commands menu holds the user's own commands (`commands` in the settings file), or without any an
+// item that opens that file; `index.ts` installs the menu again when they change.
 //
 // The page's title bar draws the same menu on Windows and Linux: `pageMenu()` describes the
 // installed menu for it, `findMenuItem()` resolves the item it runs, `roleAction()` says how to
 // run a role item and `applyRoleAction()` runs it (on macOS, Electron's `MenuItem.click()` does
 // not run most roles).
 import type { MenuItemConstructorOptions } from 'electron';
+import type { UserCommand } from '../core/types';
 import {
   acceleratorFor,
   COPY_ACCELERATOR,
@@ -34,6 +37,8 @@ import type { PageMenu, PageMenuItem } from '../preload/messages';
 export interface MenuOptions {
   /** `process.platform`. */
   platform: string;
+  /** The user's own commands, in the order of the file. */
+  commands: readonly UserCommand[];
   /** Sends a command to the window. */
   send: (command: AppCommand) => void;
   /** Opens the settings window, or brings it forward (Settings…). */
@@ -41,7 +46,7 @@ export interface MenuOptions {
 }
 
 /** Every item but separators has an `id`: the page menu runs items by id. */
-export function menuTemplate({ platform, send, openSettings }: MenuOptions): MenuItemConstructorOptions[] {
+export function menuTemplate({ platform, commands, send, openSettings }: MenuOptions): MenuItemConstructorOptions[] {
   const mac = platform === 'darwin';
   const item = (command: CommandName, number?: number): MenuItemConstructorOptions => {
     const shortcut = SHORTCUTS.find((s) => s.command === command && s.number === number);
@@ -72,6 +77,15 @@ export function menuTemplate({ platform, send, openSettings }: MenuOptions): Men
         { id: 'edit.copy', role: 'copy', accelerator: COPY_ACCELERATOR.other, registerAccelerator: true },
         { id: 'edit.paste', role: 'paste', accelerator: PASTE_ACCELERATOR.other, registerAccelerator: true },
       ];
+
+  const own: MenuItemConstructorOptions[] = commands.map(({ name, key }) => ({
+    id: `commands.run:${name}`,
+    // A single `&` would mark a mnemonic.
+    label: name.replaceAll('&', '&&'),
+    ...(key === null ? {} : { accelerator: key }),
+    click: () => send({ command: 'command.run', name }),
+  }));
+  if (own.length === 0) own.push({ id: 'commands.add', label: 'Add Commands in settings.yaml…', click: () => send({ command: 'commands.add' }) });
 
   // No `&` mnemonics on Windows/Linux: Alt+F, Alt+E… belong to readline and TUIs (VS Code's
   // terminal leaves them to the shell too).
@@ -156,6 +170,7 @@ export function menuTemplate({ platform, send, openSettings }: MenuOptions): Men
         ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => item('session.number', n)),
       ],
     },
+    { id: 'commands', label: 'Commands', submenu: own },
     mac
       ? { id: 'window', role: 'windowMenu' }
       : // Not the `windowMenu` role, whose Minimize and Close take Ctrl+M and Ctrl+W.
@@ -210,7 +225,8 @@ export function pageMenu(items: readonly MenuLike[]): PageMenu {
         entries.push({
           kind: 'item',
           id: pageId(item, topIndex, index),
-          label: item.label,
+          // The page draws the text itself: no mnemonics, `&&` is an `&`.
+          label: item.label.replace(/&(&?)/g, '$1'),
           accelerator: item.accelerator ?? null,
           enabled: item.enabled !== false,
         });

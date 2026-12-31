@@ -123,6 +123,9 @@ export const TRAFFIC_LIGHT_GAP = TRAFFIC_LIGHT_X + 52 + 14;
  */
 export type PageMenu = PageMenuTop[];
 
+/** Main → renderer, without data: another app menu was installed (the user's commands changed); the page asks for `app.menu` again. */
+export const MENU_CHANNEL = 'mindal:menu';
+
 /** A top-level menu: `File`, `Edit`… */
 export interface PageMenuTop {
   label: string;

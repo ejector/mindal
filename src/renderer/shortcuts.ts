@@ -5,7 +5,8 @@
 // program nor cancels them, so the rest (copy, paste, ⌘Q…) reach the menu. No DOM here
 // (unit-tested with plain objects). Also: the bytes of keys the terminal sends itself
 // (Shift+Enter), and which input flashes the lock line.
-import { acceleratorFor, appAccelerators, FULL_SCREEN_ACCELERATOR, matchesAccelerator, RENAME_KEY, type KeyLike } from '../preload/commands';
+import type { UserCommand } from '../core/types';
+import { acceleratorFor, appAccelerators, FULL_SCREEN_ACCELERATOR, matchesAccelerator, RENAME_KEY, userCommandFor, type KeyLike } from '../preload/commands';
 import { isReport, UNLOCK_KEY } from '../preload/messages';
 
 // The key matcher lives in `commands.ts` (main matches a viewer frame's keys with it too).
@@ -15,11 +16,12 @@ export { commandFor, matchesAccelerator, parseAccelerator, type KeyLike } from '
  * True when the key belongs to the app, not the program in the terminal: on macOS every ⌘ key
  * (the menu's shortcuts, copy/paste, Quit, Hide…; programs never get ⌘), elsewhere exactly the
  * app's accelerators; the pane keys (Alt+Left/Right) only while the window shows a split
- * (`splitShown`).
+ * (`splitShown`). The keys of the user's own `commands` are the app's too.
  */
-export function isAppShortcut(event: KeyLike, platform: string, splitShown = false): boolean {
+export function isAppShortcut(event: KeyLike, platform: string, splitShown = false, commands: readonly UserCommand[] = []): boolean {
   if (platform === 'darwin' && event.metaKey) return true;
-  return appAccelerators(platform, splitShown).some((accelerator) => matchesAccelerator(event, accelerator, platform));
+  if (appAccelerators(platform, splitShown).some((accelerator) => matchesAccelerator(event, accelerator, platform))) return true;
+  return userCommandFor(event, commands, platform) !== null;
 }
 
 /**
@@ -48,7 +50,6 @@ export const SHIFT_ENTER_INPUT = '\x1b\r';
 /** The parts of a key event `keyInput` reads. */
 export interface KeyInputEvent extends KeyLike {
   type: string;
-  isComposing?: boolean;
   keyCode?: number;
 }
 

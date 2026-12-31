@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { menuTemplate } from '../../src/main/menu';
 import type { MenuItemConstructorOptions } from 'electron';
+import type { UserCommand } from '../../src/core/types';
 import { appAccelerators, canonicalAccelerator, fittingAccelerator, isAppCommand, RENAME_KEY, SHORTCUTS, takenAccelerators, type AppCommand } from '../../src/preload/commands';
 import {
   commandFor,
@@ -392,6 +393,36 @@ describe('isAppShortcut', () => {
   });
 });
 
+describe("the keys of the user's own commands", () => {
+  const own = (name: string, accelerator: string | null): UserCommand => ({ name, key: accelerator, run: 'x', wait: false });
+
+  it("run the command by its name, after Mindal's own keys, and are the app's, not the program's", () => {
+    const commands = [own('No key', null), own('Git', 'Ctrl+Shift+G'), own('Top', 'F6'), own('Never', 'Ctrl+Shift+W')];
+    const git = key('KeyG', { ctrlKey: true, shiftKey: true }, 'G');
+    for (const platform of ['linux', 'win32']) {
+      expect(commandFor(git, platform, false, commands)).toEqual({ command: 'command.run', name: 'Git' });
+      expect(commandFor(key('F6'), platform, false, commands)).toEqual({ command: 'command.run', name: 'Top' });
+      expect(commandFor(key('KeyW', { ctrlKey: true, shiftKey: true }, 'W'), platform, false, commands)).toEqual({ command: 'session.close' });
+      expect(commandFor(key('KeyG', { ctrlKey: true }), platform, false, commands)).toBeNull();
+      expect(commandFor(git, platform)).toBeNull();
+      expect(isAppShortcut(git, platform, false, commands)).toBe(true);
+      expect(isAppShortcut(git, platform)).toBe(false);
+      expect(isAppShortcut(key('F7'), platform, false, commands)).toBe(false);
+    }
+    // Not only with Cmd on macOS.
+    expect(commandFor(key('KeyG', { altKey: true }, '©'), 'darwin', false, [own('Git', 'Alt+G')])).toEqual({ command: 'command.run', name: 'Git' });
+    expect(isAppShortcut(key('F6'), 'darwin', false, commands)).toBe(true);
+    // German Shift+7 types the slash.
+    expect(commandFor(key('Digit7', { ctrlKey: true, shiftKey: true }, '/'), 'linux', false, [own('Slash', 'Ctrl+/')])).toEqual({ command: 'command.run', name: 'Slash' });
+  });
+
+  it("stay an input method's while it composes", () => {
+    const composing = { ...key('F7'), isComposing: true };
+    expect(commandFor(composing, 'darwin', false, [own('Top', 'F7')])).toBeNull();
+    expect(isAppShortcut(composing, 'darwin', false, [own('Top', 'F7')])).toBe(false);
+  });
+});
+
 describe('isTypingKey', () => {
   it('is every key a program gets but F11 of Toggle Full Screen off macOS', () => {
     const f11 = key('F11');
@@ -429,6 +460,9 @@ describe('isAppCommand', () => {
     expect(isAppCommand({ command: 'view.zoomReset', number: 1 })).toBe(false);
     expect(isAppCommand({ command: 'session.number', number: 10 })).toBe(false);
     expect(isAppCommand({ command: 'session.new', number: 1 })).toBe(false);
+    expect(isAppCommand({ command: 'command.run', name: 'Git' })).toBe(true);
+    expect(isAppCommand({ command: 'command.run' })).toBe(false);
+    expect(isAppCommand({ command: 'commands.add' })).toBe(true);
     expect(isAppCommand({ command: 'app.quit' })).toBe(false);
     expect(isAppCommand('session.new')).toBe(false);
     expect(isAppCommand(null)).toBe(false);
@@ -503,7 +537,7 @@ describe('menuTemplate', () => {
     it(`has an item per shortcut with the ${platform} accelerator, which sends its command`, () => {
       const sent: AppCommand[] = [];
       const opened: string[] = [];
-      const items = flatten(menuTemplate({ platform, send: (c) => sent.push(c), openSettings: () => opened.push('settings') }));
+      const items = flatten(menuTemplate({ platform, commands: [], send: (c) => sent.push(c), openSettings: () => opened.push('settings') }));
       for (const shortcut of SHORTCUTS) {
         const id = shortcut.number === undefined ? shortcut.command : `${shortcut.command}.${shortcut.number}`;
         const item = items.find((i) => i.id === id);
@@ -535,7 +569,7 @@ describe('menuTemplate', () => {
 
   for (const platform of ['linux', 'win32']) {
     it(`takes no Ctrl+<letter> from the programs on ${platform}, role defaults included`, () => {
-      const accelerators = effectiveAccelerators(flatten(menuTemplate({ platform, send: () => {}, openSettings: () => {} })));
+      const accelerators = effectiveAccelerators(flatten(menuTemplate({ platform, commands: [], send: () => {}, openSettings: () => {} })));
       expect(accelerators).toContain('Ctrl+Shift+Q');
       expect(accelerators.filter((a) => /^(Ctrl|Control|CommandOrControl|CmdOrCtrl)\+[A-Z]$/i.test(a))).toEqual([]);
       // Every accelerator is one the terminal lets through to the menu (or a function key).
@@ -546,7 +580,7 @@ describe('menuTemplate', () => {
 
   it('has no key on macOS that takenAccelerators does not list, and takenAccelerators none that is not there', () => {
     // Every item with a key, as Electron makes it: a role without a known key here fails the test.
-    const keys = flatten(menuTemplate({ platform: 'darwin', send: () => {}, openSettings: () => {} })).flatMap((item) => {
+    const keys = flatten(menuTemplate({ platform: 'darwin', commands: [], send: () => {}, openSettings: () => {} })).flatMap((item) => {
       if (item.accelerator) return [String(item.accelerator)];
       if (!item.role) return [];
       const role = item.role.toLowerCase();
@@ -562,7 +596,7 @@ describe('menuTemplate', () => {
 
   it("has no key on Windows and Linux that takenAccelerators does not list, which adds the sidebar's Rename key", () => {
     for (const platform of ['linux', 'win32']) {
-      const keys = effectiveAccelerators(flatten(menuTemplate({ platform, send: () => {}, openSettings: () => {} })));
+      const keys = effectiveAccelerators(flatten(menuTemplate({ platform, commands: [], send: () => {}, openSettings: () => {} })));
       const alternates = SHORTCUTS.flatMap((s) => [...(s.alternates?.other ?? [])]);
       expect([...new Set([...keys, ...alternates, RENAME_KEY.other])].sort()).toEqual([...new Set(takenAccelerators(platform))].sort());
     }

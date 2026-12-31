@@ -24,7 +24,7 @@ import { useCharWidths } from '../core/char-width';
 import { DEFAULT_TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE } from '../core/settings-table';
 import { swallowQueries } from '../core/terminal-queries';
 import { DARK_THEME } from '../core/terminal-theme';
-import type { BarItem, Overlay, OverlayId, SessionId, Split, SplitId, Viewer } from '../core/types';
+import type { BarItem, Overlay, OverlayId, SessionId, Split, SplitId, UserCommand, Viewer } from '../core/types';
 import type { OutputMessage, SnapshotResult } from '../preload/messages';
 import type { TerminalLook } from './app-settings';
 import { ColumnPacer } from './column-pacer';
@@ -47,6 +47,8 @@ export interface TerminalOptions {
   isLocked(session: SessionId | OverlayId): boolean;
   /** Whether the window shows a split: off macOS the pane keys (Alt+Left/Right) are the app's only then. */
   splitShown(): boolean;
+  /** The user's own commands: their keys are the app's. */
+  commands(): readonly UserCommand[];
 }
 
 export interface AreaOptions extends TerminalOptions, ViewerActions {
@@ -181,7 +183,7 @@ export class TerminalView {
     // scrolls to the bottom and flashes the lock line like any key); xterm.js gets neither the
     // keydown nor the keypress, so it sends no `\r`.
     this.terminal.attachCustomKeyEventHandler((event) => {
-      if (isAppShortcut(event, window.mindal.platform, this.options.splitShown())) return false;
+      if (isAppShortcut(event, window.mindal.platform, this.options.splitShown(), this.options.commands())) return false;
       const data = keyInput(event);
       if (data === null) return true;
       if (event.type === 'keydown') {

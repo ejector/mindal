@@ -3,7 +3,7 @@
 // only the sidebar's width (in `localStorage`).
 import '@xterm/xterm/css/xterm.css';
 import './styles.css';
-import type { ClaudeSessionOffer, Overlay, OverlayId, Session, SessionId, SettingsState, Viewer, Workspace, WorkspaceId } from '../core/types';
+import type { ClaudeSessionOffer, Overlay, OverlayId, Session, SessionId, SettingsState, UserCommand, Viewer, Workspace, WorkspaceId } from '../core/types';
 import type { AppCommand } from '../preload/commands';
 import {
   TITLE_BAR_COLOR,
@@ -45,6 +45,8 @@ if (api.terminalBackground !== null) document.documentElement.style.setProperty(
 const titleBar = new TitleBar(document.getElementById('titlebar')!, api.platform);
 
 const state = new AppState();
+/** The user's own commands (`commands` in the settings file): their keys. */
+let userCommands: readonly UserCommand[] = [];
 titleBar.setTitle(barTitle(state));
 const terminals = new TerminalArea(terminalElement, {
   isLocked: (session) => state.session(session)?.userInput === 'locked',
@@ -56,6 +58,7 @@ const terminals = new TerminalArea(terminalElement, {
   splitOf: (session) => state.splitOf(session),
   resizeSplit: (split, sizes) => run('split.resize', { split, sizes }),
   splitShown,
+  commands: () => userCommands,
   viewerOf: (session) => state.session(session)?.viewer ?? null,
   overlayOf: (session) => state.session(session)?.overlay ?? null,
   closeOverlay: (session, overlay) => void closeOverlay(session, overlay),
@@ -127,6 +130,7 @@ function applyLook(): void {
  */
 function applySettings(settings: SettingsState): void {
   settingsKnown = true;
+  userCommands = settings.commands;
   for (const [name, value] of settingsProperties(settings)) document.documentElement.style.setProperty(name, value);
   zoom.setBase(settings.values.terminal['font-size']);
   look = { fontFamily: settings.values.terminal['font-family'], fontSize: zoom.size, theme: settings.terminalTheme };
@@ -290,6 +294,16 @@ const actions = {
     state.upsertSession(session);
     state.select(session.id);
     terminals.focus();
+  },
+  /**
+   * One of the user's own commands over the selected session, with the keyboard, wherever that was.
+   * A failure (another program runs there) shows in the message bar.
+   */
+  async runCommand(name: string): Promise<void> {
+    const id = state.selected;
+    if (id === null) return;
+    const session = await run<Session>('app.runCommand', { name, session: id });
+    if (session && state.selected === id) terminals.focus();
   },
   /** Takes a session out of its split: it is shown alone when it is the selected one. */
   unsplitSession(id: SessionId): void {
@@ -539,6 +553,12 @@ function runCommand(command: AppCommand): void {
       // Opens the settings window, or brings it forward (the menu item does the same in main).
       void run('app.openSettings');
       break;
+    case 'command.run':
+      void actions.runCommand(command.name);
+      break;
+    case 'commands.add':
+      void run('app.openSettingsFile');
+      break;
   }
 }
 
@@ -589,7 +609,7 @@ void run<WindowStateMessage>('app.windowState').then((message) => {
   setWindowFocused(message.focused === true);
 });
 // The page menu's items run with the terminal focused, so Copy and Paste act on it.
-void pageMenuAnswer.then((menu) => {
+function showPageMenu(menu: PageMenu | null | undefined): void {
   if (!menu) return;
   titleBar.setMenu(menu, {
     run: (id) => {
@@ -598,16 +618,20 @@ void pageMenuAnswer.then((menu) => {
     },
     closed: () => terminals.focus(),
   });
-});
+}
+void pageMenuAnswer.then(showPageMenu);
+api.onMenu(() => void run<PageMenu | null>('app.menu').then(showPageMenu));
 // The shortcuts are handled here, before the terminal or a text field sees them; cancelling the
 // key keeps the menu's accelerator from running the command a second time.
 window.addEventListener(
   'keydown',
   (event) => {
-    const command = commandFor(event, api.platform, splitShown());
+    const command = commandFor(event, api.platform, splitShown(), userCommands);
     if (!command) return;
     event.preventDefault();
     event.stopPropagation();
+    // A held key runs a command of the user's once: its repeats would only find the program running.
+    if (command.command === 'command.run' && event.repeat) return;
     runCommand(command);
   },
   true,

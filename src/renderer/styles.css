@@ -230,6 +230,7 @@ body {
 /* The page menu's open list, below its top-level item. */
 .titlebar-dropdown {
   min-width: 220px;
+  max-width: calc(100vw - 8px);
   max-height: calc(100vh - var(--titlebar-height) - 8px);
 }
 
@@ -271,6 +272,8 @@ body {
 
 .menu-label {
   flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .menu-accelerator {

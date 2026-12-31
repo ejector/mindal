@@ -251,7 +251,7 @@ src/
                         tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
                         values), attention.ts (when a notification shows, its text, the
                         badge's number; `AttentionWatch`, no Electron values),
-                        menu.ts (app menu template, the page menu's description,
+                        menu.ts (app menu template with the user's commands, the page menu's description,
                         item lookup, role actions, no Electron values), title-bar.ts
                         (window frame per OS, whether the page draws the menu, no Electron
                         values), cli-shim.ts (the app's shim: Electron as Node),
@@ -596,6 +596,12 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   show (wait for it before checking that a hidden pane shows none); with that `id`, `terminalText()` and `terminalSize()` read the overlay's terminal. While a viewer's
   frame has the keyboard, Playwright's keys do not reach the window: `sendKey(app, CLOSE_SESSION)` does,
   once `frameFocused(app)`.
+- Commands E2E (`tests/e2e/commands.spec.ts`): `settings.yaml` with `commands` is written into a data folder of the test's own; the
+  programs are Node scripts that note each start with its folder in a file, so "once per press" is counted. That no second run was
+  tried is seen by the message bar being hidden at that moment (`isVisible()`, never a waiting `toBeHidden()`, which outlasts the
+  5 s message). A held key is a repeated `keyboard.down`, in a viewer's frame `sendKey` with the modifier `isautorepeat`. The native menu is
+  read and its items are clicked in main (`getMenuItemById('commands.run:<name>')`); no test covers a real key press on
+  macOS, which could reach the native menu's accelerator too.
 - Lifecycle E2E (`tests/e2e/lifecycle.spec.ts`): after `forcefullyCrashRenderer()` Playwright's page stays
   "Target crashed", so the reloaded window is driven from main (`executeJavaScript`,
   `sendInputEvent`, `capturePage`).

@@ -62,6 +62,7 @@ export class TitleBar {
   private readonly title: HTMLElement;
   private readonly splitButton: HTMLButtonElement;
   private splitHandler: (() => void) | null = null;
+  private menu: MenuView | null = null;
 
   constructor(
     private readonly element: HTMLElement,
@@ -113,11 +114,13 @@ export class TitleBar {
   }
 
   /**
-   * Draws the page menu in the menu slot. Called once, when main describes a menu (on macOS it
-   * does not: the app menu stays in the macOS menu bar).
+   * Draws the page menu in the menu slot, in place of an earlier one (the user's commands changed),
+   * whose open list closes. Called when main describes a menu (on macOS it does not: the app menu
+   * stays in the macOS menu bar).
    */
   setMenu(menu: PageMenu, handlers: MenuHandlers): void {
-    new MenuView(this.element, this.menuSlot, menu, handlers);
+    this.menu?.dispose();
+    this.menu = new MenuView(this.element, this.menuSlot, menu, handlers);
   }
 
   /** The text in the middle of the bar. */
@@ -153,6 +156,8 @@ class MenuView {
   private list: HTMLElement | null = null;
   /** The open list's rows, by item index (separators included). */
   private rows: HTMLElement[] = [];
+  /** Aborted with the view: its listeners outside its own elements go. */
+  private readonly disposed = new AbortController();
 
   constructor(
     private readonly bar: HTMLElement,
@@ -190,11 +195,18 @@ class MenuView {
     // A press anywhere but the open list and the top-level items closes the list. What the press
     // lands on takes the focus as any press does (the terminal, a sidebar row); a press on the bar
     // itself (its empty part, the title, the icon) takes none and gives it back to the terminal.
-    window.addEventListener('pointerdown', (event) => this.pressed(event), true);
-    bar.addEventListener('mousedown', (event) => event.preventDefault());
+    const { signal } = this.disposed;
+    window.addEventListener('pointerdown', (event) => this.pressed(event), { capture: true, signal });
+    bar.addEventListener('mousedown', (event) => event.preventDefault(), { signal });
     // The window losing the focus, or a resize (the list would stay where it was drawn).
-    window.addEventListener('blur', () => this.closeWithoutRun());
-    window.addEventListener('resize', () => this.closeWithoutRun());
+    window.addEventListener('blur', () => this.closeWithoutRun(), { signal });
+    window.addEventListener('resize', () => this.closeWithoutRun(), { signal });
+  }
+
+  /** Another menu takes its place. */
+  dispose(): void {
+    this.closeWithoutRun();
+    this.disposed.abort();
   }
 
   private pressed(event: PointerEvent): void {
@@ -248,6 +260,8 @@ class MenuView {
     }
     if (this.list?.dataset.menu !== String(open)) this.drawList(open);
     if (this.list) showActiveRow(this.list, this.rows, this.model.activeItem);
+    // A long list (the user's commands) scrolls.
+    if (this.model.activeItem !== null) this.rows[this.model.activeItem]?.scrollIntoView({ block: 'nearest' });
   }
 
   /** Draws the open menu's list below its top-level item and gives it the keyboard focus. */

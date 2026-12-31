@@ -144,11 +144,11 @@ After this task the branch is pushed and a draft pull request into `live-session
 - [x] README about the format of `commands` and its keys, ARCHITECTURE.md and AGENTS.md about this task's changes
 
 ### Task 5: The Commands menu and keys (user-facing)
-- [ ] `app.runCommand`; keys in the page, in the terminals, in viewer frames and in the native menu, one run per press
-- [ ] The Commands menu, native and page-drawn, rebuilt when the commands change; the item for a file without commands; the menu bar stays hidden off macOS and the settings window stays without a menu
-- [ ] A failure in the message bar
-- [ ] E2E `commands.spec.ts` with screenshots: criteria 10 and 11
-- [ ] README, ARCHITECTURE.md and AGENTS.md about commands
+- [x] `app.runCommand`; keys in the page, in the terminals, in viewer frames and in the native menu, one run per press
+- [x] The Commands menu, native and page-drawn, rebuilt when the commands change; the item for a file without commands; the menu bar stays hidden off macOS and the settings window stays without a menu
+- [x] A failure in the message bar
+- [x] E2E `commands.spec.ts` with screenshots: criteria 10 and 11
+- [x] README, ARCHITECTURE.md and AGENTS.md about commands
 
 ### Task 6: The whole check
 - [ ] The newer commits of `origin/live-sessions` are merged
@@ -201,3 +201,8 @@ Then the branch is pushed, CI is green on macOS, Linux and Windows, and the pull
 - Which of the user's keys a press is, is asked of the whole list (`fittingAccelerator`), after Mindal's own: an exact match first, else without a Shift that the layout needs to type a punctuation key. Why: `Ctrl+/` could never be pressed on a German layout (Shift+7), and one press must not mean two commands or take `Ctrl+Shift+7` from who has it. `Ctrl+Shift+;` on AZERTY stays out of reach.
 - F2 off macOS, Rename in the sidebar, counts as a key of Mindal itself; programs in the terminal still get it. Why: a command with it would take Rename's key.
 - Control characters in a command's `run` are allowed, and `mindal settings` shows them as spaces. Why: a command line may hold a tab or several lines, but the listing must not act on the terminal.
+- A held key runs a command once; its repeats are dropped. Why: each would only report the program that the first one opened.
+- While an input method composes a text, a command's key is the input method's. Why: `F7` makes katakana of the text there, and `F6` hiragana.
+- `Add Commands in settings.yaml…` opens the file through the window, as "Open settings.yaml" of the settings window does. Why: a failure then shows in the message bar, and the file is shown in its folder when no app opens it.
+- A command's overlay takes the keyboard from the sidebar too. Why: the key or the menu item was the user's own, as for a new session or a split; an overlay that an agent opens does not.
+- The Commands menu stands after Go, before Window. Why: Window comes last on macOS.
