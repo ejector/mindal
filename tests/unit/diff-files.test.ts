@@ -1,6 +1,6 @@
 // The diff page's files, from texts as git 2.50 writes them.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { diffFiles, fileMarks } from '../../src/diff-view/diff-files';
+import { diffFiles, fileMarks, MAX_HIGHLIGHT_LENGTH } from '../../src/diff-view/diff-files';
 import { bundledLanguages, languageOf } from '../../src/diff-view/languages';
 import { BY_EXTENSION, BY_NAME } from '../../src/viewer-page/text-names';
 
@@ -183,6 +183,12 @@ describe('languages', () => {
       'a.sol': 'text', 'a.txt': 'text', LICENSE: 'text', constructor: 'text',
     };
     expect(Object.fromEntries(Object.keys(cases).map((name) => [name, languageOf(name)]))).toEqual(cases);
+  });
+
+  it('leaves a file with a very long part of the diff plain, and only that one', () => {
+    const file = (name: string, line: string): string => `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-a\n+${line}\n`;
+    const files = diffFiles(file('a.ts', 'b') + file('b.ts', 'b'.repeat(MAX_HIGHLIGHT_LENGTH)) + file('c.ts', 'b'));
+    expect(files.map(({ diff }) => diff.lang)).toEqual(['typescript', 'text', 'typescript']);
   });
 
   it('highlights every name that the text page highlights, in the same language', () => {

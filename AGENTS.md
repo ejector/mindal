@@ -64,7 +64,7 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
   following a log, search, wrapping) plan and decisions:
   [`docs/plans/2026-12-30-viewer-code.md`](docs/plans/2026-12-30-viewer-code.md)
 - Diff view (a git diff that an agent passes in shown as a page over its session: the module
-  `src/diff-view/` over `@pierre/diffs`; `mindal view diff`; being built) plan and decisions:
+  `src/diff-view/` over `@pierre/diffs`; `mindal view diff`; the skill's "Showing changes") plan and decisions:
   [`docs/plans/2026-12-31-diff-view.md`](docs/plans/2026-12-31-diff-view.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
@@ -710,7 +710,13 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   user's clipboard back) against `codeOf(diff)`, and by `highlighted(frame)`, the drawn part alone.
   Its `open()` waits until a focused pane's page has the keyboard: a key pressed before is lost.
   Playwright's mouse reaches a frame only while it is over it, whatever the frame has captured: a drag
-  beyond the text's edge goes up to the page's bar, never out of the frame.
+  beyond the text's edge goes up to the page's bar, never out of the frame. The tests of a diff of over
+  100,000 lines measure on the running computer: 2 s from the command to the first line, 500 MB of the
+  page's process.
+- The command for showing changes stands in `skill.md`, in `view diff --help` and in the README, word
+  for word: change all three. `tests/integration/skill-diff.test.ts` takes it from there and runs it in
+  bash and zsh over a scratch repository with git settings of its own (`GIT_CONFIG_GLOBAL`,
+  `GIT_CONFIG_NOSYSTEM`), never the user's.
 - Terminal links E2E (`tests/e2e/terminal-links.spec.ts`): `start()` replaces
   `shell.openExternal`, `openPath` and `showItemInFolder` in main before anything is clicked (a
   real call opens a browser tab or a file manager window on the desktop) and puts the session into

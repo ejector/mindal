@@ -3,8 +3,8 @@
 You are running inside Mindal, a terminal whose sidebar lists workspaces and their sessions
 (terminal tabs). The `mindal` CLI lets you create workspaces and sessions, type into them, press
 keys, read their output, start other Claude Code (or Codex) agents in them and wait for their
-status, and show the user a page (a markdown or HTML file, code, a log, a dev server's page) over a
-session's terminal. The user sees every session and its status in the sidebar.
+status, and show the user a page (a markdown or HTML file, the changes you made, code, a log, a dev
+server's page) over a session's terminal. The user sees every session and its status in the sidebar.
 
 Inside a Mindal session `mindal` is on PATH, and `MINDAL_SESSION_ID` is your own session's ID.
 `MINDAL_WORKSPACE_ID` is only the workspace your session started in: when your session is moved to
@@ -276,9 +276,10 @@ S=$(mindal session new --split-of "$MINDAL_SESSION_ID" --name tester)
 
 The window can show a page over a session's terminal: a markdown file (rendered), an HTML file,
 source code or a log, or a web page (e.g. your dev server). Use it when the user should read or
-look at something: a report, a plan or a summary of findings you wrote, a diff to review, the line
-of code a question is about, the log of a failed run, the page of a dev server you started. Not for
-every file you touch: the page covers the terminal until it is closed.
+look at something: a report, a plan or a summary of findings you wrote, the line of code a question
+is about, the log of a failed run, the page of a dev server you started. Not for every file you
+touch: the page covers the terminal until it is closed. For the changes you made see
+[Showing changes](#showing-changes).
 
 ```sh
 mindal view open "$MINDAL_SESSION_ID" report.md      # a relative path is taken from your folder
@@ -295,9 +296,8 @@ mindal view close "$MINDAL_SESSION_ID"
   anything but an HTML file are refused with exit code 2; an unknown session gives 3.
 - A text file shows as it is, read-only, with line numbers, highlighted by its name. `--line
   <n>[:<column>]` (from 1; text files only) scrolls to a line and marks it. Give the line there,
-  not in the path: `src/main.ts:42` names no file. To show several places, or a diff with your
-  words around it, write a markdown file; a ```` ```diff ```` block colours its added and removed
-  lines.
+  not in the path: `src/main.ts:42` names no file. To show several places with your words around
+  them, write a markdown file.
 - A log opens at its end and follows the file while it grows, until the user scrolls up: open it
   once, while the program writes it. A log is a file named `*.log`, `*.out`, `*.output`
   or `*.err` (rotated ones too), `syslog`, `*_log` or `*-log`; name the output you want followed so.
@@ -317,8 +317,8 @@ mindal view close "$MINDAL_SESSION_ID"
   files, absolute ones to be safe (a relative one is looked up in the session's current folder,
   its git root and the workspace's folder), with the line if it matters: `/repo/src/main.ts:42`.
   Such a click opens a viewer too, code at its line. The viewer's `kind` is `markdown`, `html`,
-  `text`, `url`, or `file` for a clicked picture, sound or video; `line` and `column` are the
-  position it was opened at (null without one).
+  `text`, `url`, `diff` for changes, or `file` for a clicked picture, sound or video; `line` and
+  `column` are the position it was opened at (null without one).
 - A file page loads and links the files in its own folder and below (pictures, CSS, other
   pages; a linked text file shows as plain text), never a local file outside that folder. When
   the folder is the file system's root, a drive's root or the home folder, only the file itself
@@ -342,6 +342,50 @@ mindal view close "$MINDAL_SESSION_ID"
   Linux), which closes the page, not the session. Close it yourself with `mindal view close`
   when it is no longer needed; it succeeds also when the user already closed it.
 - Viewers are not kept across a restart of Mindal and go away when their session closes.
+
+### Showing changes
+
+When the user asks to see what you changed, or to review it, show them the diff itself:
+`mindal view diff` reads a git diff from stdin and shows it over the session's terminal, file by
+file, with steps between the changes, a search, and one or two columns. You write no file for it, and
+Mindal runs no git: what you pipe in is what the user sees. All changes of your branch, committed or
+not, with the new files (in bash or zsh, from any folder of the repository):
+
+```sh
+(
+  cd "$(git rev-parse --show-toplevel)" &&
+    git diff --no-color --no-ext-diff --submodule=short --src-prefix=a/ --dst-prefix=b/ --merge-base main &&
+    git ls-files -z --others --exclude-standard | while IFS= read -r -d '' file; do
+      git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-index -- /dev/null "$file"
+    done
+) | mindal view diff "$MINDAL_SESSION_ID" --title "What changed"
+```
+
+- In place of `main` name the branch yours started from (`master`, `origin/main`). `--merge-base`
+  leaves out what others have committed there since: without it their work shows as undone.
+- For the uncommitted changes alone write `HEAD` in place of `--merge-base main`.
+- Keep the options: they keep the user's git settings (colours, prefixes, a diff program) from
+  changing the input. `git diff` leaves out the files that git does not track yet. The second part
+  adds them without touching the index: never `git add` files only to show them. It takes every
+  such file that is not ignored; when some are not a part of your change, name paths.
+- To show a part, or when the diff is too large (over 16 MB), name paths from the repository's root,
+  the same after `--merge-base main` and after `--exclude-standard`: `-- src docs`, or
+  `-- . ':!package-lock.json'` for everything but a generated file.
+- During an unfinished merge write `HEAD` in place of `--merge-base main`: it shows what the merge
+  changes, conflicts included. A merge commit is shown against one parent: `<merge>^1 <merge>` in
+  place of `--merge-base main`, without the `git ls-files` part. The combined diff that git makes of
+  a merge by itself is refused.
+- `--title` is the page's name: say in a few words what the change does.
+- The page does not follow your files. After a fix run the same command again: the open page shows
+  the new diff and keeps the user's place, folded files and columns.
+- An empty diff, a text that is no diff (`--stat`, `--name-only`) and a cut or edited one are refused
+  with exit code 2 and the reason, and a page that is already open stays as it is. The reason
+  `the diff is empty` also comes when git itself failed: read what git printed.
+- The page has no place for your words. To explain a change, piece by piece, write a markdown file
+  with the pieces in ```` ```diff ```` blocks, which colour the added and removed lines, and open it
+  with `mindal view open`. For a plain "show me the changes" use `view diff`, not such a file.
+- All else is as for `view open`: one viewer in a session, `mindal view close`, and telling the user
+  that the page is open and how to close it.
 
 ## After a restart of Mindal
 

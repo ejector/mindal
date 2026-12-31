@@ -257,10 +257,9 @@ not found or ambiguous, `4` Mindal is not running.
 ## Showing pages over a session
 
 An agent can show you a page over a session's terminal with `mindal view open <s> <file|url>`: a
-report, a plan or a diff it wrote for you, code or a log at a line (`--line 42`), or the page of a
-dev server it started. A click on a
-file's path in the terminal opens it here too (see
-[Links in the terminal](#links-in-the-terminal)).
+report or a plan it wrote for you, code or a log at a line (`--line 42`), or the page of a dev server
+it started; and the changes it made (see [Showing changes](#showing-changes)). A click on a file's
+path in the terminal opens it here too (see [Links in the terminal](#links-in-the-terminal)).
 
 - What shows: a markdown file (`.md`, `.markdown`) rendered in the terminal theme's colours
   (tables, code blocks, pictures; raw HTML in the file shows as text, and a fenced `diff` block
@@ -328,31 +327,30 @@ file's path in the terminal opens it here too (see
   session.
 
 Agents learn the command from the skill (`mindal skill show`). After upgrading from a Mindal
-without the viewer, or with one that showed no code and logs, run `mindal setup claude` again: the
-installed skill's description then names them, so Claude Code loads the skill when you ask it to show
-you a report, a plan, a page, a line of code or a log.
+without the viewer, or with one that showed no code, logs or changes, run `mindal setup claude`
+again: the installed skill's description then names them, so Claude Code loads the skill when you ask
+it to show you a report, a plan, a page, a line of code, a log or what it changed.
 
 ### Showing changes
 
 `mindal view diff <s>` shows a git diff over a session's terminal, so that an agent can show you the
-changes it made. All changes of a branch, committed or not:
+changes it made: ask it to "show me the changes". What it runs (you can too, in bash or zsh, from any
+folder of the repository) shows all changes of a branch, committed or not, with its new files:
 
 ```bash
-git diff --no-color --no-ext-diff --submodule=short --src-prefix=a/ --dst-prefix=b/ \
-  --merge-base main | mindal view diff "$MINDAL_SESSION_ID" --title "What changed"
+(
+  cd "$(git rev-parse --show-toplevel)" &&
+    git diff --no-color --no-ext-diff --submodule=short --src-prefix=a/ --dst-prefix=b/ --merge-base main &&
+    git ls-files -z --others --exclude-standard | while IFS= read -r -d '' file; do
+      git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-index -- /dev/null "$file"
+    done
+) | mindal view diff "$MINDAL_SESSION_ID" --title "What changed"
 ```
 
 `HEAD` in place of `--merge-base main` shows the uncommitted changes alone. The options keep your git
-settings from changing what git writes. `git diff` leaves out new files that git does not track. Add
-each with a `git diff --no-index` of its own, in one group with the first command (joined by `&&`
-they would stop after the first new file, as `--no-index` ends with exit code 1):
-
-```bash
-{ git diff --no-color --no-ext-diff --submodule=short --src-prefix=a/ --dst-prefix=b/ --merge-base main
-  git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-index /dev/null src/new.ts
-  git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-index /dev/null src/other.ts
-} | mindal view diff "$MINDAL_SESSION_ID" --title "What changed"
-```
+settings from changing what git writes. The second part adds the files that git does not track yet,
+which `git diff` leaves out, and does not touch the index. To show a part, name paths from the
+repository's root after `--merge-base main` and after `--exclude-standard`, e.g. `-- src docs`.
 
 - The files stand under each other, each under its name, which stays at the top while you read the
   file: `New`, `Deleted`, `Renamed`, `Binary` and the like beside it, the added and removed lines
@@ -362,8 +360,11 @@ they would stop after the first new file, as `--no-index` ends with exit code 1)
   click go to one, Esc closes the list. `]` and `[` go to the next and the previous change, and pass
   the changes of folded files by. `s` shows the old and the new file side by side and back, `w`
   wraps long lines.
+- Code is highlighted by the file's name, except in a file with over 500 KB of changes. A line over
+  1,000 characters is cut, with a button at its end that shows the rest.
 - The search (⌘F / Ctrl+F) works as in a text file, over the whole diff; going to a match in a
-  folded file unfolds it. After Esc the page stays at the match.
+  folded file unfolds it, and what matches in a cut line's hidden end counts as one match, marked on
+  the button. After Esc the page stays at the match.
 - Select with the mouse over any distance: by dragging, which scrolls the page at its edges, or by a
   click at one end and Shift+click at the other; a double click selects a word, a triple click a line,
   and Select All (⌘A / Ctrl+A) the whole diff, folded files too. What is copied is the code alone,

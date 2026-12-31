@@ -33,6 +33,12 @@ export function fileMarks({ kind, binary, mode, diff }: DiffFile): string[] {
   return marks;
 }
 
+/**
+ * How long a file's part of the diff may be, in characters, to be highlighted: the library highlights
+ * all of a file's lines at once when the file comes into view, and the page stands still for that time.
+ */
+export const MAX_HIGHLIGHT_LENGTH = 500_000;
+
 /** A file's part of the diff: its header lines and its hunks' text. */
 interface FilePart {
   readonly header: string[];
@@ -46,12 +52,13 @@ export function diffFiles(text: string): DiffFile[] {
     const header = readHeader(part.header);
     const { path, oldPath, kind, mode } = header;
     // The library reads its own header, so that it finds the names nowhere and reports nothing.
-    const diff = processFile(`diff --git a/x b/x\n${part.hunks.join('')}`, { isGitDiff: true })!;
+    const hunks = part.hunks.join('');
+    const diff = processFile(`diff --git a/x b/x\n${hunks}`, { isGitDiff: true })!;
     const moved = kind === 'renamed' || kind === 'copied';
     diff.name = path;
     diff.prevName = moved ? (oldPath ?? undefined) : undefined;
     diff.type = moved ? (diff.hunks.length > 0 ? 'rename-changed' : 'rename-pure') : kind === 'changed' ? 'change' : kind;
-    diff.lang = languageOf(path);
+    diff.lang = hunks.length > MAX_HIGHLIGHT_LENGTH ? 'text' : languageOf(path);
     diff.prevMode = mode?.from;
     diff.mode = mode?.to;
     const times = (seen.get(path) ?? 0) + 1;

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { EXIT, exitCodeFor, parseArgs, runCli } from '../../src/cli/main';
 import { viewerKind } from '../../src/core/viewer-target';
+import { MAX_LINE_BYTES } from '../../src/core/protocol';
 import type { Viewer } from '../../src/core/types';
 import { SHORTCUTS } from '../../src/preload/commands';
 
@@ -72,7 +73,6 @@ describe("the skill's viewer section", () => {
     expect(flat).toContain(`an unknown session gives ${exitCodeFor('not_found')}`);
     expect(flat).toContain('any other text file (source code, config, a log, a `.diff`)');
     expect(flat).toContain('A picture, sound, video or another binary file');
-    expect(flat).toContain('a ```` ```diff ```` block colours its added and removed lines');
   });
 
   it("names the viewer's fields as --json prints them", () => {
@@ -97,5 +97,32 @@ describe("the skill's viewer section", () => {
     expect(flat).toContain('Close Session (⌘W on macOS, Ctrl+Shift+W on Windows and Linux), which closes the page, not the session');
     expect(flat).toContain('it succeeds also when the user already closed it');
     expect(flat).toContain('`mindal session select`');
+  });
+});
+
+// The commands themselves are run by tests/integration/skill-diff.test.ts.
+describe("the skill's part on showing changes", () => {
+  const part = section.slice(section.indexOf('### Showing changes')).replace(/\s+/g, ' ');
+
+  it('shows the diff with a title, from the branch’s start, with the options that keep the user’s git settings out', () => {
+    expect(commands().filter((command) => command.startsWith('view diff'))).toEqual(['view diff "$MINDAL_SESSION_ID" --title "What changed"']);
+    expect(part).toContain('git diff --no-color --no-ext-diff --submodule=short --src-prefix=a/ --dst-prefix=b/ --merge-base main');
+    expect(part).toContain('When the user asks to see what you changed');
+  });
+
+  it('says what to do about new files, a part, a merge and a fix, and when a markdown file is the way', () => {
+    expect(part).toContain('without touching the index');
+    expect(part).toContain(`too large (over ${MAX_LINE_BYTES / 1024 / 1024} MB), name paths`);
+    expect(part).toContain('During an unfinished merge write `HEAD` in place of `--merge-base main`');
+    expect(part).toContain('After a fix run the same command again');
+    expect(part).toContain('markdown file with the pieces in ```` ```diff ```` blocks');
+  });
+
+  it('names the exit code of a refusal, and the reason that also a failed git gives', async () => {
+    const said: string[] = [];
+    const code = await runCli(['view', 'diff', 's_ab12'], { stdout: () => undefined, stderr: (text) => said.push(text), env: {}, cwd: '/', stdin: async () => '', stdinIsTerminal: false });
+    expect(part).toContain(`refused with exit code ${code}`);
+    const reason = /The reason `([^`]+)` also comes when git itself failed/.exec(part)![1]!;
+    expect(said.join('')).toContain(reason);
   });
 });

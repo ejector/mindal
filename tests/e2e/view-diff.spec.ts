@@ -11,7 +11,8 @@
 // in one and two columns: the code alone is copied, also once its rows are out of view, over a
 // collapsed file and after the command's next run (screenshots of both). A line by a triple click, a
 // cut line with its end, wrapped lines; a click selects nothing, and a drag scrolls from inside the edges.
-import { expect, test, type Frame, type Page } from '@playwright/test';
+// A diff of over 100,000 lines, in many files and in one: the time until it shows and the page's memory.
+import { expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import { ansiColor, DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
 import {
@@ -903,3 +904,37 @@ test('scrolls a drag from a little inside the edges on, and selects nothing by a
   await expect.poll(() => highlighted(frame)).toBe('');
   expect(await copied(app)).toBe('nothing copied');
 });
+
+/** The resident memory of the diff page's process, in MB. */
+function pageMemory(app: ElectronApplication): Promise<number> {
+  return app.evaluate(({ app: electronApp, webContents }) => {
+    const frames = webContents.getAllWebContents().flatMap((contents) => contents.mainFrame.framesInSubtree);
+    const page = frames.find((frame) => frame.url.startsWith('mindal-view:'))!;
+    return electronApp.getAppMetrics().find(({ pid }) => pid === page.osProcessId)!.memory.workingSetSize / 1024;
+  });
+}
+
+for (const [where, files, changes] of [['800 files', 800, 11], ['one file', 1, 8800]] as const) {
+  test(`shows a diff of over 100,000 lines in ${where} within 2 seconds, in under 500 MB`, async () => {
+    const { app, window, dataDir, id } = await start();
+    const diff = Array.from({ length: files }, (_, i) => changedFile(`src/part${i}.ts`, every20(changes))).join('');
+    expect(diff.split('\n').length).toBeGreaterThan(100_000);
+    const started = Date.now();
+    expect((await viewDiff(dataDir, id, diff)).code).toBe(0);
+    await expect(viewerFrame(window, id).locator('[data-content] [data-line]').first()).toBeVisible();
+    expect(Date.now() - started).toBeLessThan(2000);
+    const handle = await window.locator('.viewer-frame').elementHandle();
+    const frame = (await handle!.contentFrame())!;
+    await expect.poll(() => at(frame)).toBe('8,800 changes');
+
+    // Also after some scrolling, and at the diff's end.
+    const area = (await window.locator('.viewer-frame').boundingBox())!;
+    await window.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+    for (let i = 0; i < 60; i++) await window.mouse.wheel(0, 200);
+    await expect.poll(() => at(frame)).toMatch(/^\d+ of 8,800$/);
+    await window.keyboard.press('End');
+    await expect.poll(() => at(frame)).toBe('8,800 of 8,800');
+    await expect.poll(async () => (await view(frame)).lines.at(-1)).toMatch(/^ ?const value/);
+    expect(await pageMemory(app)).toBeLessThan(500);
+  });
+}
