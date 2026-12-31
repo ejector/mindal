@@ -80,19 +80,29 @@ function writeCommands(entries: Entry[]): void {
 /** The message bar. That nothing went wrong is asked at once: a wait would outlast the message. */
 const errorBar = (window: Page) => window.locator('.error-bar');
 const list = (window: Page) => window.locator('.titlebar-dropdown');
+const commandsTop = (window: Page) => window.locator('.titlebar-menu-top', { hasText: /^Commands$/ });
 /** Opens the page-drawn Commands menu and gives its rows: the names and the keys. */
 async function openMenu(window: Page): Promise<Array<[string, string]>> {
-  await window.locator('.titlebar-menu-top', { hasText: /^Commands$/ }).click();
-  await expect(list(window)).toHaveAttribute('aria-label', 'Commands');
-  return list(window).evaluate((menu) =>
-    [...menu.children].map((row) => [row.querySelector('.menu-label')!.textContent!, row.querySelector('.menu-accelerator')!.textContent!] as [string, string]),
+  await commandsTop(window).click();
+  await expect(list(window)).toHaveAttribute('aria-label', 'Commands', { timeout: 2000 });
+  return list(window).evaluate(
+    (menu) =>
+      [...menu.children].map((row) => [row.querySelector('.menu-label')!.textContent!, row.querySelector('.menu-accelerator')!.textContent!] as [string, string]),
+    undefined,
+    { timeout: 2000 },
   );
 }
-async function menuRows(window: Page): Promise<Array<[string, string]>> {
-  const rows = await openMenu(window);
+/** Waits until the page draws the Commands menu with these rows (main's menu changes first), and closes it. */
+async function expectMenu(window: Page, rows: Array<[string, string]>): Promise<void> {
+  await expect(async () => {
+    // A new menu closes the list of the old one, also while it is read. A list left open closes by a
+    // click: Escape would go to the terminal if the page closed it first.
+    if ((await list(window).count()) > 0) await commandsTop(window).click();
+    await expect(list(window)).toHaveCount(0, { timeout: 1000 });
+    expect(await openMenu(window)).toEqual(rows);
+  }).toPass({ timeout: 10_000 });
   await window.keyboard.press('Escape');
   await expect(list(window)).toHaveCount(0);
-  return rows;
 }
 /** The items of the installed Commands menu: id, label and key. */
 const nativeItems = (app: ElectronApplication): Promise<Array<[string, string, string | null]>> =>
@@ -242,6 +252,8 @@ test('the menu and the keys follow the file; without commands the one item opens
   await screenshot(window, 'commands-menu-empty');
   await window.locator('[data-id="commands.add"]').click();
   await expect.poll(opened).toEqual([settings]);
+  // The answer to a later request comes after the one that would have shown an error.
+  await window.evaluate(() => (globalThis as unknown as { mindal: { invoke(method: string): Promise<unknown> } }).mindal.invoke('app.menu'));
   expect(await errorBar(window).isVisible()).toBe(false);
   await app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('commands.add')!.click());
   await expect(errorBar(window)).toHaveText('No application opens it; the file is shown in its folder instead');
@@ -253,7 +265,7 @@ test('the menu and the keys follow the file; without commands the one item opens
   await expect(list(window)).toHaveCount(0);
   await typeCommand(launched, 'echo closed-list');
   await expectTerminalText(window, id, /^closed-list *$/m);
-  expect(await menuRows(window)).toEqual([['Git', GIT]]);
+  await expectMenu(window, [['Git', GIT]]);
   await pressGit(window);
   const overlay = await running(window, id);
 
@@ -280,7 +292,7 @@ test('the menu and the keys follow the file; without commands the one item opens
   await window.locator(`.pane[data-session="${id}"] .overlay .xterm-screen`).click();
   await echo(launched, overlay, 'still-there');
   await quitProgram(launched, id);
-  expect(await menuRows(window)).toEqual([['Git', OTHER], ['Taken', '']]);
+  await expectMenu(window, [['Git', OTHER], ['Taken', '']]);
 
   // The old key does nothing any more, the new one opens it.
   await pressGit(window);
@@ -294,9 +306,67 @@ test('the menu and the keys follow the file; without commands the one item opens
 
   writeCommands([]);
   await expect.poll(() => nativeItems(app)).toEqual([['commands.add', 'Add Commands in settings.yaml…', null]]);
-  expect(await menuRows(window)).toEqual([['Add Commands in settings.yaml…', '']]);
+  await expectMenu(window, [['Add Commands in settings.yaml…', '']]);
   await pressShortcut(window, 'Meta+Shift+G', 'Control+Alt+G');
   await typeCommand(launched, 'echo no-key');
   await expectTerminalText(window, id, /no-key *$/m);
   expect(starts()).toHaveLength(2);
+});
+
+test('in a list that scrolls the keys and the wheel move on under a pointer that rests on it', async () => {
+  const names = Array.from({ length: 60 }, (_, index) => `Command ${index}`);
+  writeCommands(names.map((name) => ({ name, run: node('program.cjs') })));
+  launched = await launchApp({ dataDir, env: { MINDAL_TEST_PAGE_MENU: '1' } });
+  const { window } = launched;
+  const id = await readySelectedSession(launched);
+  expect(await openMenu(window)).toEqual(names.map((name) => [name, '']));
+  const active = () => list(window).locator('.menu-entry.active .menu-label').allTextContents();
+  const scrolled = () => list(window).evaluate((menu) => menu.scrollTop);
+  /** Two frames: a list that scrolled tells the row that came under the pointer in the next one. */
+  const frames = () => window.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const row = (await list(window).locator('.menu-entry').nth(2).boundingBox())!;
+  const pointer = { x: row.x + row.width / 2, y: row.y + row.height / 2 };
+  await window.mouse.move(pointer.x, pointer.y, { steps: 3 });
+  // Within the row too: where it comes to rest counts, not where it came in.
+  await window.mouse.move(pointer.x + 5, pointer.y);
+  await window.mouse.move(pointer.x, pointer.y + 1);
+  expect(await active()).toEqual(['Command 2']);
+
+  for (let index = 3; index < names.length; index++) {
+    await window.keyboard.press('ArrowDown');
+    await frames();
+    expect(await active()).toEqual([`Command ${index}`]);
+  }
+  expect(await scrolled()).toBeGreaterThan(0);
+  await screenshot(window, 'commands-menu-scrolled');
+  // Moved within the row that has come under it, the pointer takes that row.
+  await window.mouse.move(pointer.x + 1, pointer.y);
+  /** The row under the pointer. */
+  const under = () =>
+    window.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('.menu-entry')?.querySelector('.menu-label')?.textContent, pointer);
+  const pointed = (await under())!;
+  expect(pointed).not.toBe('Command 59');
+  expect(await active()).toEqual([pointed]);
+
+  // The wheel moves other rows under the pointer: the one there is the active one, after a key too.
+  await window.keyboard.press('ArrowDown');
+  expect(await active()).not.toEqual([pointed]);
+  const before = await scrolled();
+  await window.mouse.wheel(0, -200);
+  await expect.poll(scrolled).toBeLessThan(before);
+  await expect.poll(async () => (await active())[0] === (await under())).toBe(true);
+  expect(await active()).not.toEqual([pointed]);
+
+  // Up past the first command to the last one, which Enter runs.
+  await window.keyboard.press('ArrowLeft');
+  await window.keyboard.press('ArrowRight');
+  await expect(list(window)).toHaveAttribute('aria-label', 'Commands');
+  await window.keyboard.press('ArrowUp');
+  await frames();
+  expect(await active()).toEqual(['Command 59']);
+  await window.keyboard.press('Enter');
+  await running(window, id);
+  await expect(errorBar(window)).toBeHidden();
+  expect((await mindalJson<Session[]>(dataDir, ['session', 'list']))[0]!.overlay).toMatchObject({ name: 'Command 59' });
+  await quitProgram(launched, id);
 });

@@ -510,6 +510,20 @@ test('a long list is as tall as ten rows, scrolls by the wheel, and keys bring t
       return row.y >= list.y - 1 && row.y + row.height <= list.y + list.height + 1;
     })
     .toBe(true);
+
+  // The pointer rests on a row while the keys go on past the visible ones: the list scrolls under it.
+  const rowBox = (await submenu(window).locator('.menu-entry').nth(2).boundingBox())!;
+  await window.mouse.move(rowBox.x + rowBox.width / 2, rowBox.y + rowBox.height / 2, { steps: 3 });
+  await window.mouse.move(rowBox.x + rowBox.width / 2 + 5, rowBox.y + rowBox.height / 2);
+  const entries = submenu(window).locator('.menu-entry');
+  await expect(entries.nth(2)).toHaveClass(/active/);
+  for (let n = 3; n <= total; n++) {
+    await window.keyboard.press('ArrowDown');
+    // Two frames: the row that came under the pointer hears of it in the next one.
+    await window.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    expect(await entries.evaluateAll((rows) => rows.findIndex((row) => row.classList.contains('active')))).toBe(n);
+  }
+  expect((await metrics()).scrollTop).toBeGreaterThan(0);
   await window.keyboard.press('Escape');
 });
 

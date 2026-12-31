@@ -260,8 +260,6 @@ class MenuView {
     }
     if (this.list?.dataset.menu !== String(open)) this.drawList(open);
     if (this.list) showActiveRow(this.list, this.rows, this.model.activeItem);
-    // A long list (the user's commands) scrolls.
-    if (this.model.activeItem !== null) this.rows[this.model.activeItem]?.scrollIntoView({ block: 'nearest' });
   }
 
   /** Draws the open menu's list below its top-level item and gives it the keyboard focus. */
@@ -288,7 +286,11 @@ class MenuView {
     const list = createMenuList(
       'titlebar-dropdown',
       LIST_KEYS,
-      (key) => this.apply(this.model.key(key)),
+      (key) => {
+        this.apply(this.model.key(key));
+        // A long list (the user's commands) scrolls to the row that a key made active.
+        if (this.model.activeItem !== null) this.rows[this.model.activeItem]?.scrollIntoView({ block: 'nearest' });
+      },
       // The keyboard focus moved elsewhere in the page (a shortcut's command focused a terminal):
       // the list closes and the focus stays where it went.
       () => {

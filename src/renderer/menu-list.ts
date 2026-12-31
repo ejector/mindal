@@ -20,6 +20,22 @@ export interface MenuListView {
   apply(action: MenuAction): void;
 }
 
+/** Whether a key was the last input to the open lists: a row that comes under the resting pointer is not pointed at. */
+let keyed = false;
+/** Where the pointer was on the screen when it last moved in a list. */
+let pointerAt: { x: number; y: number } | null = null;
+
+/**
+ * Whether the pointer itself did what `event` tells. After a key it may be the list that moved: it
+ * scrolled to the active row, or a submenu opened, and Chromium tells the rows under the pointer.
+ */
+function pointerMoved(event: PointerEvent): boolean {
+  if (keyed && pointerAt?.x === event.screenX && pointerAt.y === event.screenY) return false;
+  keyed = false;
+  pointerAt = { x: event.screenX, y: event.screenY };
+  return true;
+}
+
 /**
  * A list element (`role="menu"`, focusable by script): presses inside it keep the focus in it,
  * `keys` go to `key` (cancelled and stopped there), and `focusLeft` runs when the keyboard focus
@@ -40,8 +56,14 @@ export function createMenuList(
     if (!keys.has(event.key)) return;
     event.preventDefault();
     event.stopPropagation();
+    keyed = true;
     key(event.key);
   });
+  // A list that opens takes the focus; the wheel brings rows under the pointer on purpose.
+  list.addEventListener('focus', () => (keyed = false));
+  list.addEventListener('wheel', () => (keyed = false), { passive: true });
+  // After the row under the pointer has heard of the move.
+  list.addEventListener('pointermove', pointerMoved);
   list.addEventListener('focusout', (event) => {
     const next = event.relatedTarget instanceof Node ? event.relatedTarget : null;
     if (next !== null && !list.contains(next)) focusLeft();
@@ -53,7 +75,8 @@ export function createMenuList(
  * The rows of `items`, by item index (separators included), with the shared `menu-*` classes and
  * the view's own (`<classPrefix>-entry`, `-separator`, `-label`, `-accelerator`; a submenu row also
  * `menu-submenu` and a `\u25B8` in place of the accelerator); an entry's id is
- * `<idPrefix>-<index>`. The pointer makes an entry active, a click activates it.
+ * `<idPrefix>-<index>`. The pointer makes an entry active, a click activates it; an entry that a key
+ * brought under the resting pointer becomes active once the pointer moves.
  */
 export function drawMenuRows(
   items: readonly PageMenuItem[],
@@ -91,12 +114,20 @@ export function drawMenuRows(
     accelerator.className = `${classPrefix}-accelerator menu-accelerator`;
     accelerator.textContent = item.kind === 'submenu' ? '\u25B8' : (item.accelerator ?? '');
     row.append(label, accelerator);
-    row.addEventListener('pointerenter', () => {
+    // Under a pointer that has not moved since the last key.
+    let resting = false;
+    const point = (event: PointerEvent): void => {
+      resting = !pointerMoved(event);
+      if (resting) return;
       model.point(index);
       view.render();
+    };
+    row.addEventListener('pointerenter', point);
+    row.addEventListener('pointermove', (event) => {
+      if (resting) point(event);
     });
-    row.addEventListener('pointerleave', () => {
-      if (model.activeItem !== index) return;
+    row.addEventListener('pointerleave', (event) => {
+      if (model.activeItem !== index || !pointerMoved(event)) return;
       model.point(null);
       view.render();
     });

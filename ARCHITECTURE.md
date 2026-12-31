@@ -1870,6 +1870,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down, leaves the programs running and exits
     a press outside the focus stays where the press put it, or goes back when the press landed on
     nothing focusable (a right-click on another row hands that focus to its new popup). Its list
     and rows come from `menu-list.ts`, shared with the page menu's open list (`title-bar.ts`).
+    A row that a key brings under the resting pointer (the list scrolled) becomes active only once
+    the pointer moves.
     A submenu row is drawn with a `▸` (`aria-haspopup`, `aria-expanded`); the main list gets
     `aria-owns` of the submenu's list and keeps focus, with `aria-activedescendant` following the
     submenu's active row. The

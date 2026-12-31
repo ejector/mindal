@@ -206,3 +206,4 @@ Then the branch is pushed, CI is green on macOS, Linux and Windows, and the pull
 - `Add Commands in settings.yaml…` opens the file through the window, as "Open settings.yaml" of the settings window does. Why: a failure then shows in the message bar, and the file is shown in its folder when no app opens it.
 - A command's overlay takes the keyboard from the sidebar too. Why: the key or the menu item was the user's own, as for a new session or a split; an overlay that an agent opens does not.
 - The Commands menu stands after Go, before Window. Why: Window comes last on macOS.
+- Not done: the session's name instead of its ID in the window's message that an overlay is open already. Why: beyond the task.
