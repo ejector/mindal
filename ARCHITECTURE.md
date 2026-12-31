@@ -115,7 +115,7 @@ session" and the skill's "Showing a page to the user".
 | ApiServer | `src/core/api-server.ts` | socket / named pipe, stale socket removal, method dispatch, event subscriptions, waits | **implemented** |
 | CLI shim | `src/core/cli-shim.ts`, `src/main/cli-shim.ts` | writes `<dataDir>/bin/mindal` and `mindal.cmd` (plain `node` for run-core, Electron as Node for the app); a status or bar report goes through `mindal-host keep` first (see "Reports while Mindal is closed"); without the app's program they end with 4 | **implemented** |
 | Reports | `src/core/reports.ts`, `src/core/report-target.ts`, `src/core/hook-guard.ts`, `src/core/claude-plan.ts`, `src/core/bar-template-file.ts`, `src/core/config-dirs.ts` | what `status set` and `bar report` do with a report (`reportStatus`, `reportBar`), for the CLI and for kept reports; host-free: where a hook or status line report goes (`report-target.ts`: background routing, stale run ids); the nested-agent guard of `status set --hook` (`hook-guard.ts`: a `claude` or `codex` run by another agent); `bar report`'s plan detection (`claude-plan.ts`) and template file (`bar-template-file.ts`: `<dataDir>/bar.txt` or the built-in `bar-default.txt`, which `bar customize` copies there); the data folder and Claude's config folder as the environment names them (`config-dirs.ts`) | **implemented** |
-| Kept reports | `host/src/keep.rs`, `src/core/kept-reports.ts` | the reports of agents while Mindal is closed: `mindal-host keep` writes them, `KeptReports` applies them at the next start (see "Reports while Mindal is closed") | **implemented** |
+| Kept reports | `host/src/keep.rs`, `src/core/kept-reports.ts` | the reports of agents while Mindal is closed: `mindal-host keep` writes them (and runs the CLI while Mindal is open), `KeptReports` applies them at the next start (see "Reports while Mindal is closed") | **implemented** |
 | Main | `src/main/index.ts`, `src/main/window.ts`, `src/main/settings-window.ts`, `src/main/app-page.ts`, `src/main/viewer-protocol.ts`, `src/main/viewer-scroll.ts` | the viewer scheme `mindal-view:` (registered as privileged before `ready`, answered from `core.viewerResponse`) and the viewer frames' navigation and popup rules (`viewer-protocol.ts`, no Electron values), a file viewer's scroll position kept over its reload (`viewer-scroll.ts`, no Electron values), data folder (`MINDAL_DATA_DIR`), single-instance lock, `startCore` with the API and the shim, the window (close hides it, a crash reloads it, it never leaves the app's page), the settings window (one at a time, closing destroys it), the quit confirmation, the close confirmation's message box and shutdown on quit | **implemented** |
 | IPC bridge | `src/main/bridge.ts`, `src/main/ipc.ts`, `src/preload/index.ts`, `src/preload/messages.ts`, `src/preload/api.d.ts` | renderer ⇄ core: the core's dispatch plus the window's methods (session closes that ask while a program runs, workspace closes that always ask, the Claude sessions of a folder), Model events, attach snapshots with sequence numbers, output batching, flow control and resync, the input lock; the same terminal requests for an overlay by its ID | **implemented** |
 | Menu and shortcuts | `src/main/menu.ts`, `src/preload/commands.ts` | the app menu with per-OS accelerators and an `id` on every item (Settings…, ⌘, / Ctrl+,, in the macOS app menu and in File elsewhere, opens the settings window from main; the window's page runs the key as `app.openSettings`); its description for the page menu (`pageMenu`), the lookup of a page item (`findMenuItem`) and how a role item runs (`roleAction`, `applyRoleAction`); the Commands menu (see "Commands" under Main); the shortcut table and its key matcher (`commandFor`) shared by main and the window, and by the core for the keys of the user's commands (see "User commands") | **implemented** |
@@ -752,12 +752,13 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   kind from the note, owned by the user); one that cannot be used is logged and left alone. When
   `find` rejects, every saved session is looked for, and the window says so (`core.leftoversError`).
   The process of an overlay (`ov_…`), which only a killed Mindal leaves, is ended; the start does not wait for that.
-- Reports while Mindal is closed: the shims run `mindal-host keep` before the CLI for `status set` and `bar
-  report` inside a session (`host/PROTOCOL.md`: exit codes, files, what is kept). It takes 2–3 ms while Mindal is open.
-  When Mindal goes between that and the CLI's request, the CLI runs `keep` itself (`CliIo.keep`, the
-  program in `MINDAL_KEEP`, which the shim sets) with the stdin that it has read. The Windows installer ends
-  the CLI together with the app (both are `Mindal.exe`), and the mounted image of an AppImage goes with the app, so the
-  shims run `keep` once more after a report whose CLI failed. Until a new version has written its shims, those of the
+- Reports while Mindal is closed: the shims run `mindal-host keep` in place of the CLI for `status set` and `bar
+  report` inside a session (`host/PROTOCOL.md`: exit codes, files, what is kept). While Mindal is open it runs the
+  CLI, which takes 2–3 ms more than the CLI alone. The Windows installer ends
+  the CLI together with the app (both are `Mindal.exe`), the mounted image of an AppImage goes with the app, and Mindal
+  may quit just before the CLI connects. `mindal-host` in the data folder survives all that, so it reads stdin itself, passes it on to the CLI,
+  holds the fields that a report uses, and keeps the report with them when the CLI could not make it. Nothing is written
+  before that. The shim runs the CLI itself only when `keep` cannot run or says so. Until a new version has written its shims, those of the
   one before may name a program that is gone; `keep` sees that (`MINDAL_RUNTIME`), keeps the report and tells the open Mindal. A shim that cannot be replaced because Git Bash has it open stays until the next start, together with
   the copy that it names. `mindal.cmd` may be replaced while it runs, and cmd.exe goes on reading at its old place in the new
   file: everything from the first program on is one block, which is read before it runs, and what differs between
@@ -770,11 +771,15 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
     `Model.setStatus(params, {keptAt})` sends `session.updated` before `session.status`, so nothing notifies; the
     badge counts the result.
   - `replayAllLate()`, once every session is found and the API accepts calls, and `replayLate(name)` when `keep` says that it wrote one
-    (`app.takeReports {name}`, internal): a hook that found Mindal closed may write after the first reading. A kept report is always older than
-    whatever was asked of this Mindal: it changes no status, and no bar, that was changed since the start by a report, `session.write`,
-    `session.press` or `session.markSeen`. The Model notes that itself, in the one place that changes them
-    (`changeStatus`, `setBar`; `Model.changedNow`), so it holds for a new command too. Not noted: kept reports, and the reset
+    (`app.takeReports {name}`, internal): a hook that found Mindal closed may write after the first reading, and one whose CLI
+    could not run writes while Mindal is open.
+  - A kept report never undoes something newer: it is dropped where the status, or the bar, was changed after it was made, by a report,
+    `session.write`, `session.press` or `session.markSeen`. The Model notes when (ms), in the one place that changes them
+    (`changeStatus`, `setBar`; `Model.isOutdated`), so it holds for a new command too. Not noted: the reset
     of a session whose `claude attach` ended (`ChangeCause`).
+  - One that was made since this Mindal is open (`KeptAt.isLive`) is as good as a live one: it notifies, it counts for sessions that this
+    Mindal has started, and its own time is noted, so of several each is compared with the one before. For an earlier one any change since the
+    start is newer, whatever the clock said, and so for one whose time is still to come (the clock was set back); those are applied in the order of their files.
   - A file is removed when the session's host has the note with the result (`HostedSession.keepNote`). Killed before that, the next start applies
     the rest again, with the same result.
   - The folder of a session that was closed, ended or restored without its process is removed; that of one whose process cannot

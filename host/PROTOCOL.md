@@ -130,20 +130,32 @@ SIGTERM and SIGINT write it once more, if no client is there, and end the host; 
 ## `mindal-host keep`
 
 `mindal-host keep <data folder> <arguments of the CLI>` holds no session: the `mindal` shims run it
-before the CLI for `status set` and `bar report` inside a session (and once more when the CLI
-failed), so that a report made while Mindal
-is closed waits for its next start. It prints nothing, and ends with
+in place of the CLI for `status set` and `bar report` inside a session, so that a report made while Mindal
+is closed waits for its next start. While Mindal is open it runs the CLI, whose program and script the shim
+names (`MINDAL_RUNTIME`, `MINDAL_SCRIPT`), and passes stdin on to it as it comes: an installer may end the
+CLI together with Mindal after it has read a hook's JSON, which is then still here. The report is kept after
+all when the CLI
+
+- ends without a word, or a signal ends it: somebody else ended it;
+- ends with 4: Mindal went before it took the report (`MINDAL_UNDER_KEEP`, which `keep` sets, makes the CLI end so also when the connection broke off);
+- fails in another way, and Mindal is closed or the CLI's program is gone by then.
+
+It ends with
 
 | Code | |
 | --- | --- |
-| 0 | the report is kept |
+| 0 | the CLI made the report, or it is kept |
 | 4 | Mindal is closed and the report cannot be kept: the session's host is gone, the folder cannot be written, a status line's stdin did not end, a hook of a background Claude session gave no JSON |
-| any other | Mindal is open and the CLI can run, or this is no report of the session itself (`MINDAL_SESSION_ID`): the CLI is to run. Stdin is unread, unless it is a status line's and held no JSON object: the CLI says so |
+| 100 + n | the CLI ran and refused the report with the exit code n (1 to 9; 1 for others): it must not run again |
+| any other | this is no report of the session itself (`MINDAL_SESSION_ID`), or nobody can tell whether Mindal is open: the shim is to run the CLI. Stdin is unread, unless Mindal is closed and a status line's stdin held no JSON object: the CLI says so |
+
+It prints only what the CLI printed, when the report is not kept: errors to descriptor 3, so that the shim can hide what the
+shell says of a program that was killed or cannot run, or to stderr when there is none, as on Windows.
 
 Mindal is open when something listens at `MINDAL_SOCKET` or at the address in `<data folder>/socket-path`;
 an error that does not say the opposite counts as open. When the program that runs the CLI
-(`MINDAL_RUNTIME`, which the shim sets) is not there, a report is kept all the same, and Mindal is told
-(`app.takeReports`): while a new version starts, the shim still names the program of the one before. Every step has a time limit: 2 seconds to find
+is not there, a report is kept although Mindal is open, and Mindal is told
+(`app.takeReports`): while a new version starts, the shim still names the program of the one before. Every step but the CLI has a time limit: 2 seconds to find
 that out, 5 to keep the report
 (half a second for a hook's stdin, 2 for
 the status line's). A hook whose JSON does not come is kept without it, unless it is of a background session:
@@ -154,7 +166,7 @@ folder 0700), written beside its place and renamed. The numbers give the order. 
 with `CLAUDE_JOB_DIR` belongs to a background Claude session, whichever session its environment names, and goes to
 `background.reports`. The file holds `{kind, session, at, state, msg, hook, input, env, cwd, parents}`:
 
-- `at` in ms since 1970; `input`: of the JSON on stdin only the fields that a report uses (`HOOK_FIELDS`, `BAR_FIELDS` in `src/keep.rs`).
+- `at`: when the call began, in ms since 1970; `input`: of the JSON on stdin only the fields that a report uses (`HOOK_FIELDS`, `BAR_FIELDS` in `src/keep.rs`).
   The JSON is read as it comes, at most 64 MiB, and the other fields are not held in memory. What `JSON.parse` takes in them (half a surrogate
   pair, any depth) does no harm.
 - `env`: only the variables named there. Of `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` it says `set` when they are, never the value.
@@ -164,7 +176,7 @@ with `CLAUDE_JOB_DIR` belongs to a background Claude session, whichever session 
   `status set`, and when `ps` failed.
 
 A status like the one before it takes its place, a bar those of the same Claude session. At most 200
-statuses and 20 bars are kept in a folder; the oldest go. When Mindal was opened while the report was being written, it is told
+statuses and 20 bars are kept in a folder; the oldest go. When Mindal is open once the report is written, it is told
 (`app.takeReports {name}` on its API socket, for at most a second).
 
 ## Changes

@@ -7,7 +7,6 @@
 // `{"error": {"code", "message"}}` to stdout with `--json`.
 // Exit codes: 0 success, 1 error or timeout, 2 invalid arguments, 3 target not found or
 // ambiguous, 4 Mindal not running; `overlay open --block` exits with the code of the program.
-import { spawnSync } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { customizeBar } from '../core/bar-template-file';
@@ -315,9 +314,6 @@ export function parseItemsOption(value: string, help = 'mindal bar set'): unknow
   if (!Array.isArray(items)) throw new UsageError('--items must be a JSON array of items, e.g. \'[{"type": "text", "text": "hi"}]\'', help);
   return items;
 }
-
-/** Longer than `mindal-host keep` takes at most. */
-const KEEP_TIMEOUT_MS = 10_000;
 
 /** How long every `status set --hook` waits for the hook's JSON on stdin (read for every state). */
 export const HOOK_INPUT_TIMEOUT_MS = 500;
@@ -1360,13 +1356,11 @@ export interface CliIo {
   stderr: (text: string) => void;
   /** All of stdin as text; empty when not given (with `timeoutMs`, what came in by then when stdin has not ended). */
   stdin?: (timeoutMs?: number) => Promise<string>;
-  /** Keeps a report, with the stdin that was read for it, for the Mindal that is opened next; whether it did. */
-  keep?: (argv: string[], stdin: string) => boolean;
   env: EnvVars;
   cwd: string;
 }
 
-/** Whether Mindal went before it could take a request: just before the CLI connected, or since. */
+/** Whether Mindal went before it could take a request: just before the CLI connected, or since. `mindal-host keep` keeps a report then. */
 function hasGone(error: unknown): boolean {
   if (error instanceof RemoteError) return error.payload.code === 'internal' && error.message === SHUTTING_DOWN;
   return error instanceof NotRunningError || error instanceof ConnectionLostError;
@@ -1385,7 +1379,6 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   let json = false;
   // Set by `connection()`; a holder, so the `finally` below sees the closure's assignment.
   const opened: { client: MindalClient | null } = { client: null };
-  let stdin = '';
   try {
     const parsed = parseArgs(argv);
     json = parsed.json;
@@ -1406,7 +1399,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       env: io.env,
       cwd: io.cwd,
       print: (line) => io.stdout(`${line}\n`),
-      readStdin: async (timeoutMs) => (stdin = (await io.stdin?.(timeoutMs)) ?? ''),
+      readStdin: async (timeoutMs) => (await io.stdin?.(timeoutMs)) ?? '',
       call: async (method, params) => (await connection()).call(method, params),
       connection,
     });
@@ -1417,8 +1410,6 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     }
     return output.exitCode ?? EXIT.ok;
   } catch (error) {
-    // The shim asked `mindal-host keep` already, but Mindal was still there then.
-    if (hasGone(error) && io.keep?.(argv, stdin)) return EXIT.ok;
     if (error instanceof UsageError && error.json) json = true;
     const payload = errorPayload(error);
     if (json) io.stdout(`${JSON.stringify({ error: payload })}\n`);
@@ -1426,7 +1417,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       io.stderr(`mindal: ${payload.message}\n`);
       if (error instanceof UsageError) io.stderr(`Run '${error.help} --help' for usage.\n`);
     }
-    return exitCodeFor(payload.code);
+    return io.env.MINDAL_UNDER_KEEP && hasGone(error) ? EXIT.notRunning : exitCodeFor(payload.code);
   } finally {
     opened.client?.close();
   }
@@ -1460,14 +1451,6 @@ function readStdin(timeoutMs?: number): Promise<string> {
   });
 }
 
-/** `CliIo.keep` with the `mindal-host` that the shim names (`MINDAL_KEEP`). It takes reports only. */
-function keepReport(argv: string[], stdin: string): boolean {
-  const { MINDAL_KEEP: host } = process.env;
-  if (!host) return false;
-  const args = ['keep', dataDirFrom(), ...argv];
-  return spawnSync(host, args, { input: stdin, stdio: ['pipe', 'ignore', 'ignore'], timeout: KEEP_TIMEOUT_MS, windowsHide: true }).status === 0;
-}
-
 async function main(): Promise<void> {
   // `mindal events | head -1`: a closed pipe ends the CLI quietly.
   process.stdout.on('error', (error: NodeJS.ErrnoException) => {
@@ -1478,7 +1461,6 @@ async function main(): Promise<void> {
     stdout: (text) => process.stdout.write(text),
     stderr: (text) => process.stderr.write(text),
     stdin: readStdin,
-    keep: keepReport,
     env: process.env,
     cwd: process.cwd(),
   });

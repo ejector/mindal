@@ -1,5 +1,5 @@
-// The status and bar reports that `mindal-host keep` (host/src/keep.rs) kept while Mindal was
-// closed: one file each in `hosts/<session id>.reports/`, named in the order in which they came, and
+// The status and bar reports that `mindal-host keep` (host/src/keep.rs) kept, while Mindal was
+// closed or its CLI could not run: one file each in `hosts/<session id>.reports/`, named in the order in which they came, and
 // in `hosts/background.reports/` those of Claude sessions under Claude's background supervisor. They
 // are applied as the CLI would have done it (`src/core/reports.ts`), with the environment, the time
 // and the parent processes of then.
@@ -11,6 +11,7 @@ import { basename, join } from 'node:path';
 import { hookShouldReport } from './hook-guard';
 import { reportBar, reportStatus } from './reports';
 import { hostsFolder } from './host-files';
+import type { KeptAt } from './model';
 import { isObject, MindalError, STATUS_STATES, type SessionId } from './protocol';
 
 /** The folder of the reports of background Claude sessions, in place of a session's ID. */
@@ -31,7 +32,7 @@ export interface KeptReport {
   path: string;
   kind: 'status' | 'bar';
   session: SessionId;
-  /** Unix seconds. */
+  /** When it was made, in ms since 1970. */
   at: number;
   state: string;
   msg: string | undefined;
@@ -60,7 +61,7 @@ export function parseKeptReport(path: string, text: string): KeptReport | null {
     path,
     kind,
     session,
-    at: Math.floor(at / 1000),
+    at,
     state,
     msg: typeof msg === 'string' ? msg : undefined,
     hook: hook === true,
@@ -112,15 +113,18 @@ function mayReport({ env, parents }: KeptReport): boolean {
 
 export interface KeptReportsOptions {
   dataDir: string;
-  /** Unix seconds. */
+  /** Ms since 1970. */
   now: () => number;
-  /** The operations that the CLI asks Mindal for; `at`: when the report was made (Unix seconds). */
-  call: (method: string, params: Record<string, unknown>, at: number) => unknown;
+  /** Since when this Mindal answers. A report from after that is applied as one that came the usual way. */
+  openedAt: number;
+  /** The operations that the CLI asks Mindal for. */
+  call: (method: string, params: Record<string, unknown>, kept: KeptAt) => unknown;
   /**
-   * What the reports of a session are worth: `apply` them, `leave` them for the next start (its
+   * What the reports of a session are worth: `apply` them, only the `live` ones, since this Mindal is
+   * open (it has started the session's process itself), `leave` them for the next start (its
    * process is there but cannot be used), or `drop` them.
    */
-  fate: (id: SessionId) => 'apply' | 'leave' | 'drop';
+  fate: (id: SessionId) => 'apply' | 'live' | 'leave' | 'drop';
   /** Resolves when the session's process has the note of now. */
   keepNote: (id: SessionId) => Promise<void>;
   isStopping: () => boolean;
@@ -160,14 +164,15 @@ export class KeptReports {
   }
 
   private async readAgain(name: string): Promise<void> {
-    if (name !== BACKGROUND) {
-      const fate = this.options.fate(name);
-      if (fate === 'drop') await this.drop(name);
-      if (fate !== 'apply') return;
-    }
+    const fate = name === BACKGROUND ? 'apply' : this.options.fate(name);
+    if (fate === 'drop') await this.drop(name);
+    if (fate === 'drop' || fate === 'leave') return;
     const reports = await readReports(reportsFolder(this.options.dataDir, name));
     const changed = new Set<SessionId>();
-    for (const report of reports) for (const id of await this.apply(report)) changed.add(id);
+    for (const report of reports) {
+      if (fate === 'live' && !this.keptAt(report).isLive) continue;
+      for (const id of await this.apply(report)) changed.add(id);
+    }
     if (reports.length > 0) await this.finish(reports, changed);
   }
 
@@ -182,27 +187,33 @@ export class KeptReports {
     await rm(reportsFolder(this.options.dataDir, id), { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
   }
 
+  /** When a report was made. One of a time that is still to come is from before the clock was set back. */
+  private keptAt({ at }: KeptReport): KeptAt {
+    const now = this.options.now();
+    return { at: Math.min(at, now), isLive: at > this.options.openedAt && at <= now };
+  }
+
   /** Applies a report to its sessions, or to `only` one of them, unless that was done before. Returns those that it changed. */
   private async apply(report: KeptReport, only?: SessionId): Promise<SessionId[]> {
-    const { dataDir, now, call, isStopping } = this.options;
+    const { dataDir, call, isStopping } = this.options;
     if (isStopping()) return [];
-    const at = Math.min(report.at, now());
+    const kept = this.keptAt(report);
     const changed: SessionId[] = [];
     const ctx = {
       env: { ...report.env, MINDAL_DATA_DIR: dataDir },
       cwd: report.cwd ?? dataDir,
-      at,
+      at: Math.floor(kept.at / 1000),
       guard: () => mayReport(report),
       call: async (method: string, params: Record<string, unknown> = {}): Promise<unknown> => {
         if (method === 'session.route') {
-          const result = await call(method, params, at);
+          const result = await call(method, params, kept);
           const sessions = isObject(result) && Array.isArray(result.sessions) ? (result.sessions as SessionId[]) : [];
           return { sessions: sessions.filter((id) => (only === undefined || id === only) && !this.applied.has(`${report.path} ${id}`)) };
         }
         // Those of a background report were chosen by the route.
         if (params.background !== true && this.applied.has(`${report.path} ${report.session}`)) return { skipped: true };
         changed.push(params.session as SessionId);
-        return call(method, params, at);
+        return call(method, params, kept);
       },
     };
     try {

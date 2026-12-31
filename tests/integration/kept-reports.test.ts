@@ -180,15 +180,96 @@ describe.each(shims)('a report through %s', (_name, shell) => {
     expect(reportFolders(dataDir)).toEqual([]);
   }, 120_000);
 
+  it('and the JSON on stdin are kept when the CLI is ended together with Mindal', async () => {
+    const { id, env } = await open();
+    const script = join(at, 'ended.js');
+    // An installer ends it without a word, after it has read its input.
+    writeFileSync(
+      script,
+      `const fs = require('fs');
+const [, , ...args] = process.argv;
+if (args[0] === 'bar' || args.includes('--hook')) fs.readFileSync(0);
+fs.writeFileSync(${JSON.stringify(join(at, 'read-'))} + process.pid, '');
+setInterval(() => fs.existsSync(${JSON.stringify(join(at, 'go'))}) && process.kill(process.pid, 'SIGKILL'), 10);
+`,
+    );
+    const ended = await writeCliShim({ binDir: join(dataDir, 'ended'), dataDir, runtime: process.execPath, script, host: await programForShim(hostBackend(dataDir)) });
+    const send = (line: string, input: object = {}, extra: Record<string, string> = {}): Promise<ProcessResult> =>
+      shell.run(`"${ended}${shell.extension}" ${line}`, { ...env, ...extra }, JSON.stringify({ session_id: UUID, transcript_path: '/t', prompt: SECRET, ...input }));
+    const hook = (state: string): string => `status set ${id} ${state} --hook`;
+    /** Makes these reports; Mindal goes when each CLI has its input. */
+    const makeAndLeave = async (...reports: Array<() => Promise<ProcessResult>>): Promise<void> => {
+      const results = Promise.all(reports.map((report) => report()));
+      const names = (): string[] => readdirSync(at).filter((name) => name.startsWith('read-'));
+      await until('the CLIs have read it', () => names().length === reports.length);
+      await leave();
+      writeFileSync(join(at, 'go'), '');
+      for (const result of await results) expect(result).toMatchObject(SILENT);
+      for (const name of ['go', ...names()]) rmSync(join(at, name));
+      for (const file of filesIn(dataDir)) expect(readFileSync(file).includes(SECRET), file).toBe(false);
+    };
+    const shown = (): unknown[] => {
+      const { status, bar } = core!.model.getSession(id)!;
+      return [status.state, status.msg, barText(bar, Date.now() / 1000).includes('$0.50')];
+    };
+    core!.model.setStatus({ session: id, state: 'working', msg: 'of the last turn' });
+    await makeAndLeave(
+      () => send(hook('working'), { hook_event_name: 'UserPromptSubmit' }),
+      () => send('bar report', { cost: { total_cost_usd: 0.5 } }),
+      // An internal thread of Codex, which reports nothing.
+      () => send(hook('done'), { hook_event_name: 'Stop', transcript_path: null }),
+      () => send(hook('done'), { hook_event_name: 'Stop' }, { CLAUDE_JOB_DIR: '/c/jobs/9cb27d19' }),
+    );
+    expect(reportFolders(dataDir).sort()).toEqual(['background.reports', `${id}.reports`]);
+    const [background] = filesIn(join(dataDir, 'hosts', 'background.reports'));
+    expect(JSON.parse(readFileSync(background!, 'utf8'))).toMatchObject({ state: 'done', input: { session_id: UUID, hook_event_name: 'Stop' } });
+    await start();
+    expect(shown()).toEqual(['working', null, true]);
+
+    // Claude goes on after a /clear, and so does its line.
+    await makeAndLeave(() => send(hook('idle'), { hook_event_name: 'SessionEnd', reason: 'clear' }));
+    await start();
+    expect(shown()).toEqual(['idle', null, true]);
+    await makeAndLeave(() => send(`status set ${id} blocked --msg plain`));
+    await start();
+    expect(shown()).toEqual(['blocked', 'plain', true]);
+
+    // Something else ended only the CLI: Mindal is told.
+    writeFileSync(join(at, 'go'), '');
+    expect(await send(hook('done'), { transcript_path: null })).toMatchObject(SILENT);
+    expect(shown()).toEqual(['blocked', 'plain', true]);
+    expect(await send(hook('working'), { hook_event_name: 'UserPromptSubmit' })).toMatchObject(SILENT);
+    expect(shown()).toEqual(['working', null, true]);
+    await core!.whenRestored();
+    expect(reportFolders(dataDir)).toEqual([]);
+  }, 120_000);
+
+  it.runIf(shell.separator === '\\' || !windows)('that the CLI refuses says why, also in a terminal', async () => {
+    const { id, env } = await open();
+    const no = "mindal: stdin is not JSON: bar report reads Claude Code's status line JSON";
+    const result = await shell.run(`"${shim}${shell.extension}" bar report`, env, 'no json');
+    expect(result).toMatchObject({ code: 2, stdout: '' });
+    expect(result.stderr).toContain(no);
+    await core!.dispatch('session.write', { session: id, text: `echo no json| "${shim}${shell.extension}" bar report` });
+    await core!.dispatch('session.press', { session: id, key: 'enter' });
+    await until('it is shown', async () => ((await core!.dispatch('session.read', { session: id })) as { text: string }).text.replace(/\s+/g, ' ').includes(no));
+  }, 60_000);
+
   it('reaches a Mindal that has just started, while the shim still names the program of the one before', async () => {
     const { id, env } = await open();
     await leave();
     await start();
+    // It has heard of the session since.
+    expect(await shell.run(`"${shim}${shell.extension}" status set ${id} working --msg live`, env)).toMatchObject(SILENT);
+    expect(await shell.run(`"${shim}${shell.extension}" bar report`, env, JSON.stringify({ session_id: UUID, cost: { total_cost_usd: 0.25 } }))).toMatchObject(SILENT);
+    expect(core!.model.getSession(id)!.status.msg).toBe('live');
     const host = await programForShim(hostBackend(dataDir));
     const before = await writeCliShim({ binDir: join(dataDir, 'before'), dataDir, runtime: join(at, 'gone', 'Mindal'), script: CLI, host });
     const send = (line: string, input?: string): Promise<ProcessResult> => shell.run(`"${before}${shell.extension}" ${line}`, env, input);
-    expect(await send(`status set ${id} working --msg one`)).toMatchObject(SILENT);
-    expect(core!.model.getSession(id)!.status).toMatchObject({ state: 'working', msg: 'one' });
+    for (const [state, msg] of [['done', 'one'], ['working', 'two']] as const) {
+      expect(await send(`status set ${id} ${state} --msg ${msg}`)).toMatchObject(SILENT);
+      expect(core!.model.getSession(id)!.status).toMatchObject({ state, msg });
+    }
     expect(await send('bar report', JSON.stringify({ session_id: UUID, cost: { total_cost_usd: 0.5 } }))).toMatchObject(SILENT);
     expect(barText(core!.model.getSession(id)!.bar, Date.now() / 1000)).toContain('$0.50');
     expect(reportFolders(dataDir)).toEqual([]);
@@ -207,7 +288,7 @@ describe.each(shims)('a report through %s', (_name, shell) => {
     }
     const host = await programForShim(hostBackend(dataDir));
     await leave();
-    // The CLI would keep what `mindal-host keep` did not understand: here it is none.
+    // No CLI is there to do what `mindal-host keep` did not understand.
     const alone = await writeCliShim({ binDir: join(dataDir, 'alone'), dataDir, runtime: process.execPath, script: join(at, 'none.js'), host });
     for (const message of messages) {
       expect(await send(message, 'working', alone), message).toMatchObject(SILENT);
@@ -268,6 +349,7 @@ describe.each(shims)('%s', (_name, shell) => {
     [0, { code: 0, stdout: '', stderr: '' }],
     [4, { code: 4, stdout: '', stderr: expect.stringMatching(/^mindal: Mindal is not running\s*$/) }],
     [1, { code: 3, stdout: expect.stringMatching(/^cli status set s_1 working --msg a \(b\) c\s*$/), stderr: '' }],
+    [102, { code: 2, stdout: '', stderr: '' }],
   ])('goes on as it began when another version replaces it while it runs (%i)', async (keepCode, expected) => {
     await prepare(keepCode);
     const result = call('status set s_1 working --msg "a (b) c"');
@@ -304,14 +386,6 @@ describe.each(shims)('%s', (_name, shell) => {
     }
     await prepare(0, join(root, 'gone', 'Mindal'));
     writeFileSync(join(at, 'go'), '');
-    expect(await call('status set s_1 working')).toMatchObject(SILENT);
-  });
-
-  // By the installer on Windows, which knows no signals, or with the mounted image of an AppImage.
-  it('keeps a report whose CLI was ended together with Mindal', async () => {
-    await prepare(1);
-    writeFileSync(join(at, 'go'), '');
-    writeFileSync(join(at, 'cli.js'), "require('fs').writeFileSync('keep.js', 'process.exitCode = 0');\nif (process.platform === 'win32') process.kill(process.pid);\nprocess.exit(1);\n");
     expect(await call('status set s_1 working')).toMatchObject(SILENT);
   });
 });
@@ -567,17 +641,27 @@ describe.runIf(!windows)('the hooks of agents while Mindal is closed', () => {
     await until('no file is left', () => reportFolders(join(at, 'data')).length === 0);
   }, 120_000);
 
-  it('are reported live by a Mindal that has quit meanwhile: the CLI keeps what it could not deliver', async () => {
+  it('are kept, and nothing is said, when Mindal quits before their CLI has reached it', async () => {
     const { at, id, env } = await open();
     const host = /^MINDAL_KEEP='(.*)'$/m.exec(readFileSync(core!.shim, 'utf8'))![1]!;
+    const script = join(at, 'late.js');
+    writeFileSync(
+      script,
+      `const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(join(at, 'began'))}, 'x');
+while (!fs.existsSync(${JSON.stringify(join(at, 'go'))})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+process.exitCode = require('child_process').spawnSync(process.execPath, [${JSON.stringify(CLI)}, ...process.argv.slice(2)], { stdio: 'inherit' }).status;
+`,
+    );
+    const late = await writeCliShim({ binDir: join(at, 'late'), dataDir: join(at, 'data'), runtime: process.execPath, script, host });
+    const results = Promise.all([
+      run(late, ['status', 'set', id, 'blocked', '--hook'], env, JSON.stringify({ session_id: UUID })),
+      run(late, ['bar', 'report'], env, JSON.stringify({ session_id: UUID, cost: { total_cost_usd: 0.5 } })),
+    ]);
+    await until('the CLIs have begun', () => existsSync(join(at, 'began')) && readFileSync(join(at, 'began'), 'utf8') === 'xx');
     await core!.leave();
-    // As after the shim's own `keep` had found Mindal open.
-    const late = (args: string[], input: string, extra: Record<string, string> = {}): Promise<ProcessResult> =>
-      run(process.execPath, [CLI, ...args], { ...env, MINDAL_DATA_DIR: join(at, 'data'), MINDAL_KEEP: host, ...extra }, input);
-    expect(await late(['status', 'set', id, 'blocked', '--hook'], JSON.stringify({ session_id: UUID }))).toMatchObject(SILENT);
-    expect(await late(['bar', 'report'], JSON.stringify({ session_id: UUID, cost: { total_cost_usd: 0.5 } }))).toMatchObject(SILENT);
-    expect(await late(['session', 'list'], '')).toMatchObject(CLOSED);
-    expect(await late(['status', 'set', id, 'done'], '', { MINDAL_KEEP: '' })).toMatchObject(CLOSED);
+    writeFileSync(join(at, 'go'), '');
+    for (const result of await results) expect(result).toMatchObject(SILENT);
     await start(at);
     expect((await shown(id))[0]).toBe('blocked');
     expect(await barOf(id)).toContain('$0.50');
