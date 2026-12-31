@@ -7,7 +7,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { endHosts } from './leftovers';
-import { sanitizedEnv } from './test-env';
+import { homeEnv } from './test-env';
 
 const repoRoot = join(import.meta.dirname, '..');
 export const CLI = join(repoRoot, 'out', 'cli', 'mindal.js');
@@ -75,12 +75,8 @@ export interface RunCoreOptions {
 export async function startRunCore(root: string, options: RunCoreOptions = {}): Promise<RunCore> {
   const home = options.home ?? join(root, 'home');
   const dataDir = join(root, 'data');
-  if (options.home === undefined) mkdirSync(home, { recursive: true });
   mkdirSync(dataDir, { recursive: true });
-  const env: Record<string, string> = { ...sanitizedEnv(), HOME: home, SHELL: '/bin/bash', MINDAL_DATA_DIR: dataDir };
-  delete env.ZDOTDIR;
-  delete env.BASH_ENV;
-  delete env.ENV;
+  const env = homeEnv(home, { SHELL: '/bin/bash', MINDAL_DATA_DIR: dataDir });
   for (const name of Object.keys(env)) if (options.unset?.(name)) delete env[name];
   Object.assign(env, options.env);
   const child: ChildProcess = spawn(process.execPath, [RUN_CORE], { env: { ...env, MINDAL_TEST_SHELL: '/bin/bash --noprofile --norc', PS1: '$ ' }, stdio: ['ignore', 'pipe', 'pipe'] });

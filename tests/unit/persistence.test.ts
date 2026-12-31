@@ -366,6 +366,12 @@ describe('Persistence splits', () => {
     expect(state.retiredSplitIds).toEqual(['sp_dddd']);
     expect(parseSavedState(file('not an array')).workspaces[0]!.splits).toEqual([]);
   });
+
+  it('reads which processes closed sessions had, and drops what makes no sense', () => {
+    const runs = (closedRuns: unknown): unknown => parseSavedState(file([], { closedRuns })).closedRuns;
+    expect(runs({ s_zzzz: 'digest', s_yyyy: 7, other: 'digest' })).toEqual({ s_zzzz: 'digest' });
+    for (const nonsense of [{}, { s_yyyy: null }, ['digest'], 'digest', undefined]) expect(runs(nonsense)).toBeUndefined();
+  });
 });
 
 describe('Persistence restore lines', () => {

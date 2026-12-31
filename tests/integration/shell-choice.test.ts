@@ -11,7 +11,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
 import type { Session } from '../../src/core/protocol';
 import { hostBackend } from '../host-process';
-import { sanitizedEnv } from '../test-env';
+import { homeEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
 /** The full path of a program on PATH, or null. */
@@ -48,9 +48,7 @@ async function start(shell: string): Promise<{ core: Core; id: string }> {
   mkdirSync(dataDir);
   writeFileSync(join(dataDir, 'settings.yaml'), `terminal:\n  shell: '${shell}'\n`);
   // No user startup files: a temp HOME and ZDOTDIR, no global compinit (Ubuntu's /etc/zsh/zshrc).
-  const env = { ...sanitizedEnv(), HOME: home, ZDOTDIR: zdot, PS1: '$ ', skip_global_compinit: '1' };
-  // Nor the user's fish config (`XDG_CONFIG_HOME`) or bash/sh startup files (`BASH_ENV`, `ENV`).
-  for (const key of ['BASH_ENV', 'ENV', 'XDG_CONFIG_HOME']) delete (env as Record<string, string | undefined>)[key];
+  const env = homeEnv(home, { ZDOTDIR: zdot, PS1: '$ ', skip_global_compinit: '1' });
   const core = await startCore({
     backend: hostBackend(dataDir),
     dataDir,

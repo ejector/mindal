@@ -3,6 +3,7 @@
 // (`hosts/<session id>.json`).
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { access, lstat, mkdir, open, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomicWriteAsync } from './atomic-write';
@@ -17,12 +18,15 @@ const programsFolder = (dataDir: string): string => join(dataDir, 'host');
 export const hostsFolder = (dataDir: string): string => join(dataDir, 'hosts');
 export const hostFilePath = (dataDir: string, id: string): string => join(hostsFolder(dataDir), `${id}.json`);
 
+/** Whether an operation on a path failed because there is nothing at the path. */
+const isMissing = (error: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
+
 /** What an operation on a path gives, or null when there is nothing at the path. */
 async function ifThere<T>(result: Promise<T>): Promise<T | null> {
   try {
     return await result;
   } catch (error) {
-    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return null;
+    if (isMissing(error)) return null;
     throw error;
   }
 }
@@ -98,6 +102,16 @@ export async function readHostFile(dataDir: string, id: string): Promise<HostFil
     return text === null ? null : (parseHostFile(text.toString()) ?? 'unreadable');
   } catch {
     return 'unreadable';
+  }
+}
+
+/** `SessionBackend.runOf`: a digest of the token, which each host makes anew and which is in no other file. */
+export function hostRun(dataDir: string, id: string): string | null | undefined {
+  try {
+    const file = parseHostFile(readFileSync(hostFilePath(dataDir, id), 'utf8'));
+    return file ? createHash('sha256').update(file.token).digest('hex').slice(0, 32) : undefined;
+  } catch (error) {
+    return isMissing(error) ? null : undefined;
   }
 }
 

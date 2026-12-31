@@ -20,6 +20,7 @@ import {
   type Osc,
   type ProgramExit,
   type SessionBackend,
+  type SessionNow,
   type SessionProcess,
   type SessionScreen,
   type SessionStart,
@@ -236,6 +237,8 @@ type Phase = 'preparing' | 'starting' | 'connected' | 'lost' | 'none';
 export class HostedSession {
   readonly id: SessionId;
   private phase: Phase = 'preparing';
+  /** The process that an earlier Mindal left of it is being looked for (set by `SessionHost.lookUp`). */
+  isLookedFor = false;
   private process: SessionProcess | null = null;
   /** The process is there and cannot be used (`goWithout`): only a close touches it. */
   private unreachable: UnreachableSession | null = null;
@@ -523,7 +526,11 @@ export class HostedSession {
       this.startFailed(launch.name, known.shell?.file ?? '', failed);
     } else if (!isOver) {
       // Its first prompt is long past, unless it was started just now.
-      if (!watching && marks.some(isPromptMark)) this.promptSeen = this._promptReady = this._ready = true;
+      if (!watching && marks.some(isPromptMark)) {
+        this.promptSeen = this._promptReady = this._ready = true;
+        // Somebody may wait since before the process was found.
+        this.resolveWaiters();
+      }
       this.runs(launch.readiness);
       this.catchUp(process);
     }
@@ -534,12 +541,17 @@ export class HostedSession {
 
   /** Reports what happened while nobody was connected to the process. */
   private catchUp(process: SessionProcess): void {
-    const { title, folder, marks, exit } = process.facts;
+    this.takeNow(process.facts);
+    if (process.facts.exit) this.programExited(process.facts.exit);
+  }
+
+  /** Reports what is new in how things are now. */
+  private takeNow({ title, folder, marks, modes }: SessionNow): void {
+    this.modes = modes;
     if (title) this.onOsc(title);
     if (folder !== null) this.onOsc({ osc: 7, data: folder });
     this.commandsChanged(catchUp(this.commands, marks, this.nonce));
     if (marks.some(isPromptMark)) this.promptShown();
-    if (exit) this.programExited(exit);
   }
 
   /** Resolves when the process has the note of now, and what its program printed until now was reported. */
@@ -572,7 +584,10 @@ export class HostedSession {
       onOsc: (osc) => this.onOsc(osc),
       onModes: (modes) => (this.modes = modes),
       onDirty: () => this.report('onUnsaved'),
-      onResync: () => this.outputDropped(),
+      onResync: (now) => {
+        if (now) this.takeNow(now);
+        this.outputDropped();
+      },
       onExit: (exit) => this.programExited(exit),
       onClosed: () => this.connectionLost(process),
     });
@@ -679,6 +694,19 @@ export class HostedSession {
   private whenProcess(): Promise<SessionProcess | null> {
     if (this.process || this.phase === 'none') return Promise.resolve(this.process);
     return new Promise((resolve) => this.processWaiters.push(resolve));
+  }
+
+  /**
+   * Its process is still looked for, or its connection is being made again: nobody can tell what runs
+   * in it. Not a session that was reopened meanwhile: nothing of it runs before the old process is gone.
+   */
+  get isUnknown(): boolean {
+    return !this.process && (this.phase === 'lost' || (this.phase === 'preparing' && this.isLookedFor));
+  }
+
+  /** Resolves when it is known what runs in it (see `isUnknown`). */
+  async whenKnown(): Promise<void> {
+    if (this.isUnknown) await this.whenProcess();
   }
 
   /** Does something with the process, now or once it is there. */
@@ -934,10 +962,11 @@ export class HostedSession {
    * shell's foreground (`''` when a program runs but its name is unknown), or `null` when the
    * shell is idle, the session has exited or its process has not started. Where nobody can tell
    * the foreground (Windows, `ps` failed), a command line between OSC 133 C and the next
-   * D or A counts as a running program.
+   * D or A counts as a running program. Undefined while the session is unknown (`isUnknown`).
    */
-  async runningProgram(): Promise<string | null> {
+  async runningProgram(): Promise<string | null | undefined> {
     const { process } = this;
+    if (this.isUnknown) return undefined;
     if (this._state !== 'running' || !process) return null;
     const name = await process.foreground().catch(() => undefined);
     if (this._state !== 'running') return null;
@@ -958,7 +987,7 @@ export class HostedSession {
     if (this._state === 'exited') return null;
     const { process } = this;
     // One that is only being started has run nothing yet.
-    if (!process) return this.phase === 'lost' || this.host.isLookedFor(this.id) ? undefined : null;
+    if (!process) return this.isUnknown ? undefined : null;
     const name = await process.job(this._shell?.file ?? null, this.isExec).catch(() => undefined);
     // It may have exited meanwhile.
     if ((this.state as string) === 'exited') return null;
@@ -973,10 +1002,11 @@ export class HostedSession {
    * are decided by the foreground. False once the session has exited; null when nobody can tell: its
    * foreground is not known (Windows, `ps` failed) and no OSC 133 C is pending (a shell without the
    * marks, cmd.exe, PowerShell without PSReadLine sends no C). The caller then decides from a fresh
-   * process table.
+   * process table, but not while the session is unknown (`isUnknown`): that table cannot name it.
    */
   async commandActivity(): Promise<boolean | null> {
     const { process } = this;
+    if (this.isUnknown) return null;
     if (this._state !== 'running' || !process) return false;
     if (this.isExec) return true;
     const name = await process.foreground({ cached: true }).catch(() => undefined);
@@ -1318,11 +1348,13 @@ export class SessionHost {
    * Looks for the process that an earlier Mindal left for a session, and calls `decide` with what
    * there is (null: it is certainly gone), also when Mindal goes meanwhile. One that does not
    * answer takes 5 seconds. The session is found (`whenFound`) when what `decide` returns is
-   * settled; a new process of it need not wait for that.
+   * settled; a new process of it need not wait for that. `session`: the one that waits for it.
    */
-  lookUp(id: SessionId, decide: (found: FoundSession | null) => void | Promise<void>): void {
+  lookUp(id: SessionId, decide: (found: FoundSession | null) => void | Promise<void>, session?: HostedSession): void {
+    if (session) session.isLookedFor = true;
     const lookUp = this.look(id).then((found) => {
       this.lookUps.delete(id);
+      if (session) session.isLookedFor = false;
       return decide(found);
     });
     const done = lookUp.catch((error: unknown) => console.error(`SessionHost: taking session ${id} on failed:`, error));
@@ -1366,9 +1398,12 @@ export class SessionHost {
     await this.takeOvers.get(id);
   }
 
-  /** Ends a process that an earlier Mindal left; a session with its ID starts when it is gone. `isClosed`: the session was closed. */
-  endLeftover(id: SessionId, found: FoundSession, isClosed: boolean): void {
-    const gone = this.endFound(id, found, isClosed ? endingNote(true) : this.noteBeside(id))
+  /**
+   * Ends a process that an earlier Mindal left; a session with its ID starts when it is gone.
+   * `isClosed`: the session was closed. `keep` gets its history, which is waited for, but not for long.
+   */
+  endLeftover(id: SessionId, found: FoundSession, isClosed: boolean, keep?: (history: Promise<string>) => void): void {
+    const gone = this.endFound(id, found, isClosed ? endingNote(true) : this.noteBeside(id), keep)
       .catch((error: unknown) => console.error(`SessionHost: ending the process left by session ${id} failed:`, error))
       .finally(() => this.leftovers.delete(id));
     this.leftovers.set(id, { found, gone });
@@ -1392,13 +1427,18 @@ export class SessionHost {
     if (leftover) setEndingNote(leftover, note);
   }
 
-  private async endFound(id: SessionId, found: FoundSession, note: unknown): Promise<void> {
+  private async endFound(id: SessionId, found: FoundSession, note: unknown, keep?: (history: Promise<string>) => void): Promise<void> {
     if (!found.process) return found.kill();
     const { process } = found;
     setEndingNote(process, note);
     const { programPid, exit } = process.facts;
     try {
       const exited = new Promise<void>((onExit) => process.listen({ onExit: () => onExit() }));
+      if (keep) {
+        const history = process.history();
+        keep(history);
+        await inTime(history, HISTORY_WAIT_MS);
+      }
       if (programPid !== null && exit === null) await endProgram(process, id, this.killGraceMs, exited);
     } finally {
       await process.end();

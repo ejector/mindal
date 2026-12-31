@@ -320,6 +320,29 @@ describe('a routed session after its attach client ends (R9)', () => {
     expect(status(core, first.id)).toBe('idle');
   });
 
+  it('keeps its status while the connection to its process is being made again', async () => {
+    const { core, backend, table, first, firstProgram } = await setup(20);
+    table.rows = [
+      { pid: firstProgram.programPid!, ppid: 1, commandLine: '/bin/sh' },
+      { pid: 5001, ppid: firstProgram.programPid!, commandLine: `claude attach ${JOB}` },
+    ];
+    firstProgram.foreground = 'claude';
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'blocked', msg: 'a question', background: true, jobId: JOB });
+    let answer!: () => void;
+    backend.slow.set(first.id, new Promise((resolve) => (answer = resolve)));
+    await firstProgram.loseConnection();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(core.model.getSession(first.id)?.status).toMatchObject({ state: 'blocked', msg: 'a question' });
+    // It is checked again afterwards.
+    answer();
+    const asked = firstProgram.foregroundAsked.length;
+    await expect.poll(() => firstProgram.foregroundAsked.length).toBeGreaterThanOrEqual(asked + 2);
+    expect(status(core, first.id)).toBe('blocked');
+    firstProgram.foreground = null;
+    await expect.poll(() => status(core, first.id)).toBe('idle');
+  });
+
   it('goes back to idle when another program follows the attach client in a shell without OSC 133 marks', async () => {
     const { core, table, first, firstProgram } = await setup(20);
     const shell = { pid: firstProgram.programPid!, ppid: 1, commandLine: '/bin/sh' };

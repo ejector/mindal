@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { captureLoginEnv } from '../../src/core/shell-env';
 import { readPid } from '../host-process';
 import { TestProcesses } from '../processes';
-import { sanitizedEnv } from '../test-env';
+import { homeEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
 const roots: string[] = [];
@@ -27,7 +27,7 @@ describe.runIf(posix)('captureLoginEnv', () => {
     const home = homeWithProfile(
       ['export LOGIN_PROBE="from profile"', 'export MULTI="a', 'b"', 'export CLAUDECODE=1', 'export MINDAL_LEAK=1', 'echo noise from profile'].join('\n'),
     );
-    const env = await captureLoginEnv({ shell: '/bin/bash', env: { ...sanitizedEnv(), HOME: home, CLAUDE_CODE_X: '1' } });
+    const env = await captureLoginEnv({ shell: '/bin/bash', env: homeEnv(home, { CLAUDE_CODE_X: '1' }) });
     expect(env.LOGIN_PROBE).toBe('from profile');
     expect(env.MULTI).toBe('a\nb');
     expect(env.HOME).toBe(home);
@@ -50,7 +50,7 @@ describe.runIf(posix)('captureLoginEnv', () => {
     roots.push(join(pidFile, '..'));
     const home = homeWithProfile(`export LOGIN_PROBE=bg\nsleep 30 &\necho $! > '${pidFile}'\n`);
     const started = Date.now();
-    const env = await captureLoginEnv({ shell: '/bin/bash', env: { ...sanitizedEnv(), HOME: home }, timeoutMs: 5000 });
+    const env = await captureLoginEnv({ shell: '/bin/bash', env: homeEnv(home), timeoutMs: 5000 });
     expect(Date.now() - started).toBeLessThan(3000);
     expect(env.LOGIN_PROBE).toBe('bg');
     // The user's background process is left alone.

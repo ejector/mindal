@@ -10,12 +10,11 @@ name: Release
 on:
   push:
     tags: ['v*']
-    # live-sessions: until that branch is ready for a pull request. Only a tag publishes.
-    branches: [live-sessions]
   pull_request:
     paths:
       - electron-builder.yml
       - .github/workflows/release.yml
+      - .github/actions/**
       - package.json
       - package-lock.json
       - tests/packaged/**

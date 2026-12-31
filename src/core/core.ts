@@ -84,8 +84,8 @@ export const ADOPT_WAIT_MS = 1_000;
 const WATCH_BEGIN_MS = 250;
 /** How often a file viewer's file is checked for a change (`fs.watchFile`'s interval). */
 export const VIEWER_WATCH_INTERVAL_MS = 500;
-/** How long the quit question waits to learn what runs in the sessions. */
-export const QUIT_CHECK_MS = 3_000;
+/** How long the question before a close or a quit waits to learn what runs in the sessions. */
+export const PROGRAM_CHECK_MS = 3_000;
 
 export interface CoreOptions {
   /** The data folder (absolute): state, history, the CLI shim, shell integration, the socket. */
@@ -181,15 +181,17 @@ export interface Core {
    * The programs that closing these sessions would stop (the window asks before closing them; not
    * part of the agent API): a running exec session's program, the program in a shell's
    * foreground (`''` when its name is unknown). Sessions with nothing running, exited or unknown
-   * ones are left out. The sessions are checked in parallel.
+   * ones are left out. Null where nobody can tell: the session's process is still looked for, or its
+   * connection is being made again, and that or the answer takes longer than `timeoutMs` (default
+   * `PROGRAM_CHECK_MS`). The sessions are checked in parallel.
    */
-  runningPrograms(ids: Iterable<SessionId>): Promise<Map<SessionId, string>>;
+  runningPrograms(ids: Iterable<SessionId>, timeoutMs?: number): Promise<Map<SessionId, string | null>>;
   /**
    * The programs of all sessions that would be lost if Mindal quit and ended them (the quit question
    * names them; not part of the agent API): as `runningPrograms`, and also jobs of an idle shell, in
    * the background or stopped, and commands that only the shell itself works on. Null where nobody
    * can tell whether something runs, also when the answer takes longer than `timeoutMs` (default
-   * `QUIT_CHECK_MS`). In the order of `session list`; last, with null, the sessions that the saved
+   * `PROGRAM_CHECK_MS`). In the order of `session list`; last, with null, the sessions that the saved
    * state does not know and whose process has not answered by then: the Model does not have them
    * yet. `shutdown('stop')` ends those only when this named them. Never rejects.
    */
@@ -386,9 +388,20 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     },
     reopenLine: (id) => reopenLine(id),
   });
+  /** The processes of closed sessions, until they are certainly gone (`ModelState.closedRuns`). */
+  const closedRuns = new Map<SessionId, string>();
+  /** Whether the process of a session is one that was closed. When that cannot be told it is not: in doubt a program goes on. */
+  const isClosedRun = (id: SessionId): boolean => closedRuns.has(id) && backend.runOf(id) === closedRuns.get(id);
+  const stateNow = (): ModelState => {
+    for (const [id, run] of closedRuns) {
+      const present = backend.runOf(id);
+      if (present !== undefined && present !== run) closedRuns.delete(id);
+    }
+    return { ...model.exportState(), ...(closedRuns.size > 0 && { closedRuns: Object.fromEntries(closedRuns) }) };
+  };
   const persistence = new Persistence({
     dataDir,
-    getState: () => model.exportState(),
+    getState: stateNow,
     debounceMs: options.saveDebounceMs,
     now,
   });
@@ -1025,6 +1038,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         break;
       case 'session.closed': {
         const id = message.data.id;
+        const run = backend.runOf(id);
+        if (run) closedRuns.set(id, run);
         forgetViewer(id);
         overlays.sessionClosed(id);
         // A session the Model lists for a reopen keeps its history, as it was at the close.
@@ -1128,6 +1143,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     const { id } = session;
     const { programPid, exit, failed, title } = process.facts;
     const hadProgram = programPid !== null || exit !== null || failed !== null;
+    // It could not be told that it was closed, and is in use again: the next start must not end it.
+    closedRuns.delete(id);
     if (hadProgram) tracked.add(id);
     unknownNotes.set(id, note.rest);
     const isRunning = hadProgram && note.exited === null;
@@ -1189,7 +1206,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
   /** The processes that are about to become sessions which the state does not know (`session.created`). */
   const foundSessions = new Map<SessionId, { process: SessionProcess; note: SessionNote }>();
-  /** The sessions of processes that the saved state does not know. */
+  /** The sessions of processes that the saved state does not know, or knows as closed although the process is a later one. */
   const unknownSessions: SessionId[] = [];
   /** Those of them that were still being looked for when the quit question was asked: it named them. */
   let askedUnknown: ReadonlySet<SessionId> = new Set();
@@ -1203,33 +1220,46 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     if (!endingPrograms || !isAsked) return found.process.leave();
     host.endLeftover(id, found, false);
   };
+  /**
+   * Ends the process that an earlier Mindal left of a session which was closed, and maybe reopened.
+   * What it still knows of the history is kept while the session can be reopened.
+   */
+  const endClosed = (id: SessionId, found: FoundSession | null): void => {
+    if (!found) return;
+    const isListed = model.isListedClosed(id);
+    host.endLeftover(id, found, !model.getSession(id), isListed ? (history) => keepHistory(id, history) : undefined);
+  };
+  // What becomes of a process that an earlier Mindal left is decided in `decide` and `decideUnknown`
+  // alone; `tests/unit/left-processes.test.ts` has every case. It is ended only when the state
+  // (`wasClosed`, see `isClosedRun`), a close in this run or its own note says so.
   /** What becomes of a session of the saved state, once it is known what an earlier Mindal left of it. */
-  const decide = (saved: SavedSession, hosted: HostedSession, found: FoundSession | null): void | Promise<void> => {
+  const decide = (saved: SavedSession, hosted: HostedSession, found: FoundSession | null, wasClosed: boolean): void | Promise<void> => {
     const { id } = saved;
-    if (!model.getSession(id) || hosted.isClosed) {
-      // Closed meanwhile, and maybe reopened: that session starts when this process is gone.
-      if (found) host.endLeftover(id, found, !model.getSession(id));
-      return;
-    }
-    if (stopping) return foundTooLate(id, found, true);
+    // Closed meanwhile, and maybe reopened: that session starts when this process is gone.
+    if (!model.getSession(id) || hosted.isClosed) return endClosed(id, found);
+    if (stopping) return wasClosed ? endClosed(id, found) : foundTooLate(id, found, true);
     if (!found) return restoreSession(saved, hosted);
-    if (!found.process) {
+    if (!found.process && !wasClosed) {
       if (restoreOff) model.setRestoreLine(id, null);
       letAlone.add(id);
       return host.letAlone(hosted, found, persistence.loadSnapshot(id) ?? '');
     }
-    const note = parseNote(found.process.facts.note);
-    if (!note.closing) return takeOn(saved, hosted, found.process, note);
-    // The last Mindal was killed while it ended the process: for a close that is not in the state
-    // yet, for one after which the session was reopened, or for a quit.
-    if (!note.closed && note.reopenLine) reopenLines.set(id, note.reopenLine);
-    host.endLeftover(id, found, note.closed);
-    if (note.closed) return void model.closeSession({ session: id });
+    const note = parseNote(found.process?.facts.note);
+    if (found.process && !note.closing && !wasClosed) return takeOn(saved, hosted, found.process, note);
+    // The last Mindal was killed before the process was gone: after a close that is not in the state
+    // yet, after one that was followed by a reopen (`wasClosed`: the process may not know of either), or in a quit.
+    if (note.closing && !note.closed && note.reopenLine) reopenLines.set(id, note.reopenLine);
+    if (note.closed) {
+      model.closeSession({ session: id });
+      return endClosed(id, found);
+    }
+    host.endLeftover(id, found, false);
     restoreSession(saved, hosted);
     typeReopened([id]);
   };
-  /** What becomes of a process whose session the saved state does not know. */
-  const decideUnknown = (id: SessionId, found: FoundSession | null): void | Promise<void> => {
+  /** What becomes of a process whose session is not in the list of the saved state. */
+  const decideUnknown = (id: SessionId, found: FoundSession | null, wasClosed: boolean): void | Promise<void> => {
+    if (wasClosed) return endClosed(id, found);
     if (stopping) return foundTooLate(id, found, askedUnknown.has(id));
     if (!found) return;
     if (!found.process) {
@@ -1249,21 +1279,22 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
   /**
    * The sessions and overlays that an earlier Mindal may have left a process for. When nobody can
-   * tell, each of the saved sessions: a program that still runs must not be taken for ended.
+   * tell, each of the sessions that the state names: a program that still runs must not be taken for ended.
    */
-  const findLeft = async (saved: readonly SessionId[]): Promise<string[]> => {
+  const findLeft = async (named: readonly SessionId[]): Promise<string[]> => {
     try {
       return await backend.find();
     } catch (error) {
       console.error('Mindal: looking for programs left running failed:', error);
       leftoversError = messageOf(error);
-      return [...saved];
+      return [...named];
     }
   };
   try {
     const state = loaded.kind === 'loaded' ? loaded.state : null;
     const savedIds = (state?.sessions ?? []).map((s) => s.id);
-    const left = await findLeft(savedIds);
+    for (const [id, run] of Object.entries(state?.closedRuns ?? {})) closedRuns.set(id, run);
+    const left = await findLeft([...savedIds, ...closedRuns.keys()]);
     const found = new Set(left.filter((id) => isId('s', id)));
     if (state) {
       // The user turned restore off: the closed sessions' lines lose their `VAR=value` words too
@@ -1278,12 +1309,20 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     for (const saved of state?.sessions ?? []) {
       if (!found.has(saved.id)) restoreSession(saved);
       else {
+        const { id } = saved;
         const hosted = host.prepare(saved);
-        host.lookUp(saved.id, (process) => decide(saved, hosted, process));
+        // Then it was reopened: a new shell, which only waits until the process is gone.
+        const wasClosed = isClosedRun(id);
+        host.lookUp(id, (process) => decide(saved, hosted, process, wasClosed || isClosedRun(id)), wasClosed ? undefined : hosted);
       }
     }
-    unknownSessions.push(...[...found].filter((id) => !savedIds.includes(id)));
-    for (const id of unknownSessions) host.lookUp(id, (process) => decideUnknown(id, process));
+    for (const id of found) {
+      if (savedIds.includes(id)) continue;
+      // That the state calls the session closed is not enough: it may have been reopened, and that not be saved.
+      const wasClosed = isClosedRun(id);
+      if (!wasClosed) unknownSessions.push(id);
+      host.lookUp(id, (process) => decideUnknown(id, process, wasClosed || isClosedRun(id)));
+    }
     await inTime(host.whenAllFound(), ADOPT_WAIT_MS);
     // Overlays of a Mindal that was killed: they end, and nobody waits for that.
     for (const id of left.filter((name) => isId('ov', name))) {
@@ -1363,6 +1402,14 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     if (stopping) throw new MindalError('internal', SHUTTING_DOWN);
     const first = model.closedEntry(params);
     const target = optionalText(params, 'session') ?? first.sessions[0]!.id;
+    // The state called them closed, and a process that nobody closed is there: they come back with it.
+    const returning = first.sessions.map((s) => s.id).filter((id) => unknownSessions.includes(id));
+    await Promise.all(returning.map((id) => host.whenFound(id)));
+    if (stopping) throw new MindalError('internal', SHUTTING_DOWN);
+    const returned = model.getSession(target);
+    if (returned) return returned;
+    const unusable = returning.find((id) => letAlone.has(id));
+    if (unusable) throw new MindalError('internal', `The process of session ${unusable} is still there and cannot be used; start Mindal again to try once more`);
     // Not for long: other reopens wait behind this one. Without it the history saved last is shown.
     await inTime(Promise.all(first.sessions.map((s) => historyWrites.get(s.id)?.catch(() => undefined))), HISTORY_WAIT_MS);
     if (stopping) throw new MindalError('internal', SHUTTING_DOWN);
@@ -1422,6 +1469,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         const ends = commandEnds.get(id) ?? 0;
         const hosted = host.get(id);
         const activity = hosted ? await hosted.commandActivity() : false;
+        // It is checked when its process is there again.
+        if (hosted?.isUnknown) return;
         // Without command marks a running foreground program may be another one (`vim` after the
         // attach client ended): the fresh table must still name an attach client under the session.
         const unmarked = activity === true && hosted !== undefined && !hosted.marksCommands;
@@ -1448,15 +1497,32 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   }, options.routedCheckMs ?? ROUTED_CHECK_MS);
   routedTimer.unref();
 
-  const runningPrograms = async (ids: Iterable<SessionId>): Promise<Map<SessionId, string>> => {
-    const checks = [...new Set(ids)].map(async (id): Promise<[SessionId, string | null]> => {
+  /** The answer about a session's program once the session is known (`HostedSession.isUnknown`), or null when that takes too long. */
+  const whenKnown = async <T>(id: SessionId, late: Promise<null>, answer: () => Promise<T>): Promise<T | null> =>
+    Promise.race([(host.get(id)?.whenKnown() ?? Promise.resolve()).then(answer), late]);
+  const runningPrograms = async (ids: Iterable<SessionId>, timeoutMs = PROGRAM_CHECK_MS): Promise<Map<SessionId, string | null>> => {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), timeoutMs)));
+    /** Null when nobody can tell, undefined when nothing runs. */
+    const programIn = async (id: SessionId): Promise<string | null | undefined> => {
       const session = model.getSession(id);
-      if (!session || session.state !== 'running') return [id, null];
-      if (session.mode === 'exec' && session.exec !== null) return [id, programName(session.exec)];
-      return [id, (await host.get(id)?.runningProgram()) ?? null];
+      if (session?.state !== 'running') return undefined;
+      if (session.mode === 'exec' && session.exec !== null) return programName(session.exec);
+      return whenKnown(id, late, async () => {
+        const hosted = host.get(id);
+        const program = hosted ? await hosted.runningProgram() : null;
+        return program === null ? undefined : (program ?? null);
+      });
+    };
+    const checked = [...new Set(ids)];
+    const programs = await Promise.all(checked.map(programIn));
+    clearTimeout(timer);
+    const running = new Map<SessionId, string | null>();
+    checked.forEach((id, i) => {
+      const program = programs[i];
+      // It may have ended or been closed meanwhile.
+      if (program !== undefined && model.getSession(id)?.state === 'running') running.set(id, program);
     });
-    const running = new Map<SessionId, string>();
-    for (const [id, program] of await Promise.all(checks)) if (program !== null) running.set(id, program);
     return running;
   };
   /** What `programsToLose` says of one session; undefined: nothing would be lost. */
@@ -1474,7 +1540,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     if (platform === 'win32' && running && line !== null) return programOf(line, syntaxOf(id)) ?? '';
     return program ?? null;
   };
-  const programsToLose = async (timeoutMs = QUIT_CHECK_MS): Promise<Map<SessionId, string | null>> => {
+  const programsToLose = async (timeoutMs = PROGRAM_CHECK_MS): Promise<Map<SessionId, string | null>> => {
     let timer: NodeJS.Timeout | undefined;
     let isLate = false;
     const late = new Promise<null>((resolve) => {
@@ -1496,7 +1562,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         await Promise.race([...open.map((id) => host.whenFound(id)), late]);
         continue;
       }
-      const found = await Promise.all(ids.map((id) => Promise.race([programToLose(id).catch(() => null), late])));
+      const found = await Promise.all(ids.map((id) => whenKnown(id, late, () => programToLose(id)).catch(() => null)));
       ids.forEach((id, i) => programs.set(id, found[i]));
     }
     clearTimeout(timer);

@@ -17,6 +17,7 @@ import {
   parseFailed,
   parseModes,
   parseOsc,
+  parseResync,
   parseSpeaker,
   PROTOCOL,
   TO,
@@ -25,6 +26,7 @@ import {
   type HostFacts,
   type HostFile,
   type HostModes,
+  type HostNow,
   type HostOsc,
 } from './host-protocol';
 import type { TerminalTheme } from './terminal-theme';
@@ -68,8 +70,11 @@ export interface HostEvents {
   onModes?(modes: HostModes): void;
   /** The history is not saved as it is now; said once until the next `history`. */
   onDirty?(): void;
-  /** Output was dropped because Mindal was too slow; none comes until the next `screen`. */
-  onResync?(): void;
+  /**
+   * Output was dropped because Mindal was too slow; none comes until the next `screen`. With `now`
+   * OSC and modes were dropped too, and this is what they came to.
+   */
+  onResync?(now: HostNow | null): void;
   /** The program ended; nothing more of it comes. */
   onExit?(exit: HostExit): void;
   /** The program could not be started. */
@@ -225,7 +230,7 @@ export class HostClient {
       case FROM.DIRTY:
         return this.report('onDirty');
       case FROM.RESYNC:
-        return this.report('onResync');
+        return this.report('onResync', parseResync(payload));
       case FROM.EXIT:
         return this.programEnded(parseExit(payload));
       case FROM.FAILED:

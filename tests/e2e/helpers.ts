@@ -9,7 +9,7 @@ import type { Overlay, Viewer } from '../../src/core/types';
 import type { OverlayDebug } from '../../src/renderer/overlay';
 import { checkHostsEnded, endHosts } from '../leftovers';
 import { TestProcesses } from '../processes';
-import { sanitizedEnv } from '../test-env';
+import { homeEnv, sanitizedEnv } from '../test-env';
 
 // Playwright loads tests as CommonJS here (no "type": "module"), so `__dirname` is used.
 export const repoRoot = join(__dirname, '..', '..');
@@ -101,17 +101,10 @@ export interface LaunchedApp {
  * home and startup files.
  */
 export function isolatedEnv(dataDir: string, extra: Record<string, string> = {}): Record<string, string> {
-  const env = sanitizedEnv();
   const home = join(dataDir, 'home');
-  mkdirSync(home, { recursive: true });
+  const env = homeEnv(home);
   writeFileSync(join(home, '.bashrc'), "PS1='$ '\n");
-  env.HOME = home;
-  // Windows: `os.homedir()` (the default workspace's folder) reads USERPROFILE.
-  if (windows) env.USERPROFILE = home;
   env.SHELL = '/bin/bash';
-  delete env.ZDOTDIR;
-  delete env.BASH_ENV;
-  delete env.ENV;
   env.MINDAL_DATA_DIR = dataDir;
   // The sidebar's context menu reads Claude's session folder: never the real one.
   env.CLAUDE_CONFIG_DIR = join(dataDir, 'claude');

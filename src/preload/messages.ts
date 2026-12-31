@@ -67,7 +67,7 @@ export type OutputMessage =
   | { kind: 'data'; session: SessionId; data: string; firstSeq: number; lastSeq: number }
   | { kind: 'resync'; session: SessionId };
 
-/** `session.snapshot`: the serialized terminal and the number of the last output chunk it contains. */
+/** `session.snapshot`: the session's screen as output for an empty terminal, and the number of the last output chunk it contains. */
 export interface SnapshotResult {
   data: string;
   seq: number;

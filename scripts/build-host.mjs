@@ -16,7 +16,7 @@ const ZIG = '0.17';
 
 /**
  * Per OS: the files to download with their SHA-256, where the static library is in them or the
- * `zig build` options that make it, and the Rust target (null: the toolchain's own).
+ * `zig build` options that make it, and the Rust target (null: the one that this Rust is for).
  */
 const PLATFORMS = {
   darwin: {
@@ -71,6 +71,14 @@ function findCargo() {
   const cargo = find('cargo', [join(process.env.CARGO_HOME || join(homedir(), '.cargo'), 'bin')]);
   if (!cargo) throw new BuildError('Rust is missing: building mindal-host needs cargo. Install Rust from https://rustup.rs and try again.');
   return cargo;
+}
+
+/** The target that the Rust beside cargo is for. */
+function rustTarget(env) {
+  const { stdout, error } = spawnSync('rustc', ['-vV'], { cwd: host, env, encoding: 'utf8' });
+  const target = /^host: (\S+)$/m.exec(stdout ?? '')?.[1];
+  if (!target) throw new BuildError(`rustc does not say what it builds for${error ? `: ${error.message}` : ''}`);
+  return target;
 }
 
 /** The path and the version of the Zig on PATH. */
@@ -182,20 +190,20 @@ async function main() {
   // scripts/dist-next.mjs builds a later version.
   const version = process.env.MINDAL_VERSION || JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
   const env = { ...process.env, PATH: `${dirname(cargo)}${delimiter}${process.env.PATH ?? ''}`, MINDAL_VERSION: version };
-  const target = platform.target ? ['--target', platform.target] : [];
+  // Always named: a setting of the user's for cargo (`CARGO_BUILD_TARGET`) would build for another one, into another folder.
+  const target = platform.target ?? rustTarget(env);
   if (process.argv.includes('--test')) {
-    run(cargo, ['test', '--locked', ...target], { cwd: host, env });
+    run(cargo, ['test', '--locked', '--target', target], { cwd: host, env });
     return;
   }
   const programs = { 'mindal-host': join(root, 'out', 'host') };
   if (process.argv.includes('--check')) programs['screen-check'] = join(host, 'target');
-  run(cargo, ['build', '--release', '--locked', ...Object.keys(programs).flatMap((name) => ['--bin', name]), ...target], { cwd: host, env });
-  const built = join(resolve(host, process.env.CARGO_TARGET_DIR || 'target'), platform.target ?? '', 'release');
+  run(cargo, ['build', '--release', '--locked', ...Object.keys(programs).flatMap((name) => ['--bin', name]), '--target', target], { cwd: host, env });
+  const built = join(resolve(host, process.env.CARGO_TARGET_DIR || 'target'), target, 'release');
   for (const [name, folder] of Object.entries(programs)) install(join(built, windows ? `${name}.exe` : name), folder);
-  const builtFor = platform.target ?? `${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin`;
   let notices;
   try {
-    notices = hostNotices({ host, cargo, env, target: builtFor, library: VERSION, version });
+    notices = hostNotices({ host, cargo, env, target, library: VERSION, version });
   } catch (error) {
     throw new BuildError(error.message);
   }

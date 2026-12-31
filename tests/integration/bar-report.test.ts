@@ -14,7 +14,7 @@ import { startCore } from '../../src/core/core';
 import type { BarItem, Session } from '../../src/core/protocol';
 import { hostBackend } from '../host-process';
 import { CLI, runProcess, startRunCore, type RunCore } from '../run-core-process';
-import { claudeEnv, sanitizedEnv } from '../test-env';
+import { claudeEnv, homeEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-br-')));
@@ -239,8 +239,8 @@ describe.runIf(posix)('the status line command (bar report)', () => {
       dataDir,
       home,
       shellOverride: '/bin/bash --noprofile --norc',
-      shellEnv: { ...sanitizedEnv(), PS1: '$ ' },
-      loginEnv: sanitizedEnv(),
+      shellEnv: homeEnv(home, { PS1: '$ ' }),
+      loginEnv: homeEnv(home),
       host: { killGraceMs: 300 },
       api: true,
     });

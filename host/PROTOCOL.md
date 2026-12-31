@@ -78,7 +78,7 @@ one that connected later: a connection without a HELLO is closed when a client c
 | 70 | HISTORY | bytes: id (u32), then the normal screen without modes, as `history/<session id>.snap` holds it |
 | 71 | TEXT | bytes: id (u32), then the text of the active screen, wrapped lines whole, without spaces at the ends of lines and empty lines at the end |
 | 72 | SYNC | bytes: id (u32) |
-| 73 | RESYNC | output was dropped; none comes until the next SCREEN answer |
+| 73 | RESYNC | output was dropped; none comes until the next SCREEN answer. `{title, folder, marks, modes}` as in HELLO: OSC and MODES were dropped too, and this is how things are now. `{}`: none of them was |
 | 74 | EXIT | `{code, signal}`: the program ended; no more output of it comes. When a signal ended it, `code` is 0 and `signal` its number, else null |
 | 75 | FAILED | `{reason}`: the program could not be started. The host goes on without one |
 | 76 | ERROR | `{id, reason}`: in place of an answer that could not be given |
@@ -115,8 +115,11 @@ EXIT comes after the last output: when nobody has the terminal open any more, or
 ## Limits
 
 - A slow client never slows the program. When more than 4 MiB of OUTPUT wait for it, they are
-  dropped and RESYNC is sent. Answers and the other frames are never dropped. A client that lets
-  16 MiB of OSC, MODES and the like wait has stopped reading: its connection is closed.
+  dropped and RESYNC is sent. When more than 16 MiB of OSC, MODES and RESYNC wait (each frame counts
+  as 64 bytes more than it has), they are dropped with the OUTPUT, and a RESYNC says how things are
+  now. Answers and the other frames are never dropped.
+- A client that reads keeps its connection. One that has taken nothing at all for 5 seconds when the
+  16 MiB are reached has stopped reading: its connection is closed.
 - Input that the program does not read waits; over 64 MiB it is lost, answers to queries over 1 MiB.
 - 10,000 lines of history.
 
@@ -131,7 +134,7 @@ SIGTERM and SIGINT write it once more, if no client is there, and end the host; 
 
 `mindal-host keep <data folder> <arguments of the CLI>` holds no session: the `mindal` shims run it
 in place of the CLI for `status set` and `bar report` inside a session, so that a report made while Mindal
-is closed waits for its next start. While Mindal is open it runs the CLI, whose program and script the shim
+is closed waits for its next start. While Mindal is open, or nobody can tell in time whether it is, it runs the CLI, whose program and script the shim
 names (`MINDAL_RUNTIME`, `MINDAL_SCRIPT`), and passes stdin on to it as it comes: an installer may end the
 CLI together with Mindal after it has read a hook's JSON, which is then still here. The report is kept after
 all when the CLI
@@ -147,7 +150,7 @@ It ends with
 | 0 | the CLI made the report, or it is kept |
 | 4 | Mindal is closed and the report cannot be kept: the session's host is gone, the folder cannot be written, a status line's stdin did not end, a hook of a background Claude session gave no JSON |
 | 100 + n | the CLI ran and refused the report with the exit code n (1 to 9; 1 for others): it must not run again |
-| any other | this is no report of the session itself (`MINDAL_SESSION_ID`), or nobody can tell whether Mindal is open: the shim is to run the CLI. Stdin is unread, unless Mindal is closed and a status line's stdin held no JSON object: the CLI says so |
+| any other | this is no report of the session itself (`MINDAL_SESSION_ID`): the shim is to run the CLI. Stdin is unread, unless Mindal is closed and a status line's stdin held no JSON object: the CLI says so |
 
 It prints only what the CLI printed, when the report is not kept: errors to descriptor 3, so that the shim can hide what the
 shell says of a program that was killed or cannot run, or to stderr when there is none, as on Windows.

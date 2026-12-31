@@ -275,6 +275,10 @@ describe.each(Object.entries(BACKENDS).filter(([name]) => !windows || name === '
     session.input('nobody gets this');
     await expect(session.readText()).rejects.toThrow(/went away/);
 
+    // It is the same process for whoever comes, and never a later one of the session.
+    const run = made.runOf(ID);
+    expect(run).toEqual(expect.stringMatching(/./));
+
     await printWhileAway('\x1b]133;C\x07\x1b]133;D;1\x07\x1b]133;A\x07\x1b]2;away\x07\x1b]7;file://h/x\x07\x1b[?1hwas away\r\n');
     expect(await made.find()).toEqual([ID]);
     const { session: next, log } = await connected(made);
@@ -286,9 +290,29 @@ describe.each(Object.entries(BACKENDS).filter(([name]) => !windows || name === '
     await log.has('onDirty');
     expect(log.output()).toBe('');
     expect((await next.screen()).data).toContain('was away');
+    expect(made.runOf(ID)).toBe(run);
     await next.end();
     expect(await made.connect(ID)).toBeNull();
     expect(await made.find()).toEqual([]);
+    expect(made.runOf(ID)).toBeNull();
+    const later = note(await made.start(programStart()));
+    expect(made.runOf(ID)).toEqual(expect.stringMatching(/./));
+    expect(made.runOf(ID)).not.toBe(run);
+    await later.end();
+  });
+
+  it('does not take a process for gone when nobody can read which one it is', () => {
+    const hosts = join(dataDir, 'hosts');
+    const made = backend();
+    expect(made.runOf(ID)).toBeNull();
+    mkdirSync(hosts);
+    expect(made.runOf(ID)).toBeNull();
+    writeFileSync(join(hosts, `${ID}.json`), '{}');
+    expect(made.runOf(ID)).toBeUndefined();
+    rmSync(join(hosts, `${ID}.json`));
+    // Something is there that cannot be read as a file.
+    mkdirSync(join(hosts, `${ID}.json`));
+    expect(made.runOf(ID)).toBeUndefined();
   });
 
   it('tells its foreground and ends at a signal', async () => {

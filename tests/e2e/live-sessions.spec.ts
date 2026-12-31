@@ -110,7 +110,8 @@ test('a counter goes on without a gap after the app was killed, with its status,
 });
 
 test('vim looks the same after the app was killed and takes input', async () => {
-  test.skip(windows || !existsSync(VIM), 'no vim');
+  // CI installs one: there a missing vim is a mistake.
+  test.skip(windows || (!process.env.CI && !existsSync(VIM)), 'no vim');
   launched = await launchApp({ dataDir });
   const shell = await readySelectedSession(launched);
   writeFileSync(home('notes.txt'), Array.from({ length: 80 }, (_, i) => `line ${i + 1} — größer ✓\n`).join(''));

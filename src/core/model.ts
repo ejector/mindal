@@ -115,6 +115,13 @@ export interface ModelState {
    * there are some. Their IDs are in `retiredIds` too, so an older Mindal never hands them out.
    */
   closed?: ClosedEntry[];
+  /**
+   * The processes of closed sessions that were not certainly gone (`SessionBackend.runOf`), by
+   * session; only when there are some. The next start ends these, also when the session was reopened
+   * and is in the list, and no other process because of a close: the file may be older than a reopen.
+   * The core keeps them, the Model does not know them.
+   */
+  closedRuns?: Record<SessionId, string>;
 }
 
 /** What the Model holds of a session and a session's process keeps for the next Mindal (`Model.kept`, `Model.adoptSession`). */
@@ -407,6 +414,20 @@ export function programName(command: string, platform: NodeJS.Platform = process
   if (!word) return 'exec';
   const base = word.split(platform === 'win32' ? /[\\/]/ : '/').pop() ?? '';
   return base.replace(/\.(exe|cmd|bat|com)$/i, '') || 'exec';
+}
+
+/**
+ * An entry of the list of closed sessions without a session that came back by itself. Its helpers go
+ * to its parent. Without the top the next session is the top: it keeps its parent, so a reopen puts
+ * it under the one that came back, or on the top level; the other helpers go to it.
+ */
+function withoutFound(entry: ClosedEntry, id: SessionId): ClosedEntry {
+  const found = entry.sessions.find((s) => s.id === id);
+  if (!found) return entry;
+  const sessions = entry.sessions.filter((s) => s !== found);
+  const top = sessions[0];
+  const heir = found === entry.sessions[0] ? top?.id : found.parent;
+  return { ...entry, sessions: sessions.map((s) => (s.parent === id && s !== top ? { ...s, parent: heir ?? null } : s)) };
 }
 
 /** `base`, or `base-2`, `base-3` … : the first one not in `taken`. */
@@ -1817,17 +1838,16 @@ export class Model {
   }
 
   /**
-   * A session that the saved state does not know, but whose process is there (the state was lost,
-   * or not saved yet when Mindal was killed): it comes back at the end of the first workspace, which
-   * is made if there is none, owned by the user. Its name gets a number when it is taken.
+   * A session that is not in the saved state, but whose process is there (the state was lost, or not
+   * saved when it was made or reopened): it comes back at the end of the first workspace, which
+   * is made if there is none, owned by the user. Its name gets a number when it is taken. The state may
+   * still call it closed, when its reopen could not be saved: it leaves its entry (`withoutFound`).
    */
   addFoundSession(found: Pick<Session, 'id' | 'name' | 'cwd' | 'mode' | 'exec' | 'shell'>): void {
     if (this.sessions.has(found.id)) return;
     const first = [...this.workspaces.values()][0] ?? this.workspaces.get(this.createWorkspace({ name: 'default', cwd: this.defaultCwd }).id)!;
-    // Closed as far as the state knows: it is not to be reopened beside itself.
     this.retired.delete(found.id);
-    const stale = this.closed.filter((entry) => entry.sessions.some((s) => s.id === found.id));
-    this.closed = this.closed.filter((entry) => !stale.includes(entry));
+    this.closed = this.closed.map((entry) => withoutFound(entry, found.id)).filter((entry) => entry.sessions.length > 0);
     const session: Session = {
       ...found,
       workspace: first.id,
@@ -1849,7 +1869,6 @@ export class Model {
     this.sessions.set(session.id, session);
     this.reported.set(session.id, null);
     first.sessions.push(session.id);
-    this.reportDropped(stale);
     this.emitEvent('session.created', session);
     this.emitEvent('workspace.updated', first);
   }

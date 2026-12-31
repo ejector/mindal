@@ -151,7 +151,7 @@ After this task the branch is pushed and a draft pull request into `live-session
 - [x] README, ARCHITECTURE.md and AGENTS.md about commands
 
 ### Task 6: The whole check
-- [x] The newer commits of `origin/live-sessions` are merged (up to 34080d1)
+- [x] The newer commits of `origin/live-sessions` are merged (up to 0251370)
 - [x] `npm run typecheck`, `npm test` and the whole `npm run test:e2e` pass; the screenshots were looked at; the documents agree with the result
 
 Then the branch is pushed, CI is green on macOS, Linux and Windows, and the pull request is marked ready.

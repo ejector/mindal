@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { waitForSession } from '../../src/core/api-server';
 import type { Core } from '../../src/core/core';
+import type { ClosedSession, ModelState } from '../../src/core/model';
 import type { EventMessage, Session, SessionId, Workspace } from '../../src/core/protocol';
 import type { FakeProcess } from '../fake-backend';
 import { Machine, removeMachines, turn } from '../machine';
@@ -525,6 +526,294 @@ describe('the saved state', () => {
     // It was closed like any other.
     await machine.call('session.reopen', { session: closed.id });
     expect(await machine.read(closed.id)).toMatch(/^output\n── reopened · /);
+  });
+});
+
+describe('a closed session whose process an earlier Mindal left', () => {
+  /** Mindal is started, and the process of this session answers only when the returned function is called. */
+  const startSlowly = async (machine: Machine, id: SessionId): Promise<() => void> => {
+    let answer!: () => void;
+    machine.backend.slow.set(id, new Promise((resolve) => (answer = resolve)));
+    await machine.start();
+    expect(machine.core.host.isLookedFor(id)).toBe(true);
+    return () => {
+      machine.backend.slow.delete(id);
+      answer();
+    };
+  };
+  const two = async () => {
+    const machine = new Machine();
+    await machine.start();
+    const { id } = machine.first();
+    const closed = await machine.open();
+    await closed.program.output('output\r\n');
+    await vi.waitFor(() => expect(machine.saved().sessions).toHaveLength(2));
+    await turn();
+    return { machine, id, closed };
+  };
+
+  it('does not come back when it was closed while its process was looked for, and keeps its history', async () => {
+    const { machine, id, closed } = await two();
+    machine.kill();
+    await startSlowly(machine, closed.id);
+    await machine.call('session.close', { session: closed.id });
+    // Killed before the process answered: its note says nothing of the close.
+    machine.kill();
+    // The next one is killed before that too.
+    await startSlowly(machine, closed.id);
+    machine.kill();
+    machine.backend.slow.clear();
+    expect(closed.program.note).not.toHaveProperty('closing');
+    await machine.start();
+    expect(machine.core.model.listSessions().map((s) => s.id)).toEqual([id]);
+    await vi.waitFor(() => expect(closed.program.ended).toBe(true));
+    expect(closed.program.isRunning).toBe(false);
+    await machine.call('session.reopen', { session: closed.id });
+    expect(await machine.read(closed.id)).toMatch(/^output\n\n?── reopened · /);
+  });
+
+  it('is told apart by its process, also when it is not listed for a reopen', async () => {
+    const machine = new Machine();
+    await machine.start();
+    const { id } = machine.first();
+    const { id: other } = await machine.call<Workspace>('workspace.create', { name: 'other', cwd: machine.home });
+    const closed = await machine.open({ workspace: other });
+    await vi.waitFor(() => expect(machine.saved().sessions).toHaveLength(2));
+    machine.kill();
+    await startSlowly(machine, closed.id);
+    // The sessions of a closed workspace are not in the list.
+    await machine.call('workspace.close', { workspace: other });
+    machine.kill();
+    machine.backend.slow.clear();
+    expect(machine.saved()).not.toHaveProperty('closed');
+    await machine.start();
+    await vi.waitFor(() => expect(closed.program.ended).toBe(true));
+    expect(machine.core.model.listSessions().map((s) => s.id)).toEqual([id]);
+    // Nothing is kept of a process that is gone.
+    machine.core.persistence.saveNow();
+    expect(machine.saved()).not.toHaveProperty('closedRuns');
+  });
+
+  it('is not in the quit question while its process is looked for, and ended by any quit', async () => {
+    const { machine, closed } = await two();
+    machine.kill();
+    await startSlowly(machine, closed.id);
+    await machine.call('session.close', { session: closed.id });
+    machine.kill();
+    const answer = await startSlowly(machine, closed.id);
+    expect(await machine.core.programsToLose(20)).toEqual(new Map());
+    const quit = machine.quit('leave');
+    await turn();
+    answer();
+    await quit;
+    expect(closed.program.ended).toBe(true);
+  });
+
+  it.each(['with', 'without'])('starts anew when it is reopened while that process is looked for, %s a note of the close', async (note) => {
+    const { machine, id, closed } = await two();
+    closed.program.ignoresSignals = true;
+    if (note === 'without') {
+      machine.kill();
+      await startSlowly(machine, closed.id);
+    }
+    await machine.call('session.close', { session: closed.id });
+    machine.kill();
+    expect(closed.program.isRunning).toBe(true);
+    const answer = await startSlowly(machine, closed.id);
+    await machine.call('session.reopen', { session: closed.id });
+    answer();
+    await machine.core.host.get(closed.id)!.whenSpawned();
+    // The old process is gone, its note never said that the session is closed, and the new shell runs.
+    expect(closed.program.ended).toBe(true);
+    expect(closed.program.note).toMatchObject({ closing: true });
+    expect(closed.program.note).not.toHaveProperty('closed');
+    expect(machine.core.model.listSessions().map((s) => [s.id, s.state])).toEqual([[id, 'running'], [closed.id, 'running']]);
+    expect(await machine.read(closed.id)).not.toContain('failed to start');
+    expect(machine.backend.processOf(closed.id)!.isRunning).toBe(true);
+  });
+
+  it('has its whole history after a reopen when Mindal was killed right after the close', async () => {
+    const { machine, closed } = await two();
+    closed.program.ignoresSignals = true;
+    // The history does not come before the kill.
+    vi.spyOn(closed.program, 'history').mockImplementationOnce(() => {
+      throw new Error('too late');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await machine.call('session.close', { session: closed.id });
+    machine.kill();
+    await machine.start();
+    await vi.waitFor(() => expect(closed.program.ended).toBe(true));
+    await machine.call('session.reopen', { session: closed.id });
+    expect(await machine.read(closed.id)).toMatch(/^output\n\n?── reopened · /);
+  });
+
+  it('is ended all the same when it does not give its history', async () => {
+    const { machine, closed } = await two();
+    closed.program.isSilent = true;
+    await machine.call('session.close', { session: closed.id });
+    machine.kill();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await machine.start();
+    await vi.waitFor(() => expect(closed.program.ended).toBe(true), 5_000);
+  });
+});
+
+describe('a session that was reopened after the state was saved for the last time', () => {
+  /** The state calls the session closed. It was reopened, and since then nothing could be saved. */
+  const reopened = async (end: 'kill' | 'leave') => {
+    const machine = new Machine();
+    await machine.start();
+    const { id } = machine.first();
+    const closed = await machine.open();
+    await machine.call('session.close', { session: closed.id });
+    await vi.waitFor(() => expect(closed.program.ended).toBe(true));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(machine.core.model, 'exportState').mockImplementation(() => {
+      throw new Error('nothing can be written');
+    });
+    await machine.call('session.reopen', { session: closed.id });
+    await machine.core.host.get(closed.id)!.whenSpawned();
+    const program = machine.backend.processOf(closed.id)!;
+    await program.output('work\r\n');
+    await turn();
+    if (end === 'kill') machine.kill();
+    else await machine.quit('leave').catch(() => {});
+    expect(machine.saved()).toMatchObject({ sessions: [{ id }], retiredIds: [closed.id], closed: [{ sessions: [{ id: closed.id }] }] });
+    expect(program.isRunning).toBe(true);
+    return { machine, id, closed: closed.id, program };
+  };
+  const listed = (machine: Machine): SessionId[] => machine.core.model.listSessions().map((s) => s.id);
+
+  it.each(['kill', 'leave'] as const)('comes back with its program (%s), and is closed no more', async (end) => {
+    const { machine, id, closed, program } = await reopened(end);
+    await machine.start();
+    expect(listed(machine)).toEqual([id, closed]);
+    expect(program.signals).toEqual([]);
+    expect(program.isRunning).toBe(true);
+    expect(await machine.read(closed)).toContain('work');
+    // It is not listed for a reopen beside itself, also not for the start after.
+    await expect(machine.call('session.reopen', { session: closed })).rejects.toMatchObject({ code: 'not_found' });
+    expect(machine.saved()).toMatchObject({ sessions: [{ id }, { id: closed }], retiredIds: [] });
+    expect(machine.saved()).not.toHaveProperty('closed');
+    // Closed now, it is ended and stays closed.
+    await machine.call('session.close', { session: closed });
+    await vi.waitFor(() => expect(program.ended).toBe(true));
+    await machine.restart();
+    expect(listed(machine)).toEqual([id]);
+  });
+
+  it('is what a reopen gives while its process is looked for', async () => {
+    const { machine, id, closed, program } = await reopened('kill');
+    let answer!: () => void;
+    machine.backend.slow.set(closed, new Promise((resolve) => (answer = resolve)));
+    await machine.start();
+    expect(listed(machine)).toEqual([id]);
+    // A quit would lose its program.
+    expect(await machine.core.programsToLose(20)).toEqual(new Map([[closed, null]]));
+    const asking = machine.call('session.reopen', {});
+    await turn();
+    answer();
+    expect(await asking).toMatchObject({ id: closed, state: 'running' });
+    expect(listed(machine)).toEqual([id, closed]);
+    expect(program.isRunning).toBe(true);
+    expect(machine.backend.processOf(closed)).toBe(program);
+    // It is the session with that program, no new shell that finds its place taken.
+    expect(machine.core.host.get(closed)!.isAdopted).toBe(true);
+    expect(await machine.read(closed)).toContain('work');
+    expect(machine.get(closed).state).toBe('running');
+  });
+
+  it.each(['parent', 'helper'] as const)('comes back alone when only the %s has a process, and the other one can still be reopened', async (survivor) => {
+    const machine = new Machine();
+    await machine.start();
+    const { id } = machine.first();
+    const parent = await machine.open({ name: 'parent' });
+    const helper = await machine.open({ owner: parent.id, parent: parent.id, name: 'helper' });
+    await parent.program.output('old output of the parent\r\n');
+    await helper.program.output('old output of the helper\r\n');
+    await machine.call('session.close', { session: parent.id, withHelpers: true });
+    await machine.core.saveSnapshots();
+    await vi.waitFor(() => expect([parent.program.ended, helper.program.ended]).toEqual([true, true]));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(machine.core.model, 'exportState').mockImplementation(() => {
+      throw new Error('nothing can be written');
+    });
+    await machine.call('session.reopen', {});
+    const [back, other] = survivor === 'parent' ? [parent.id, helper.id] : [helper.id, parent.id];
+    for (const session of [back, other]) await machine.core.host.get(session)!.whenSpawned();
+    await machine.call('session.close', { session: other });
+    await vi.waitFor(() => expect(machine.backend.processOf(other)).toBeUndefined());
+    machine.kill();
+
+    let answer!: () => void;
+    machine.backend.slow.set(back, new Promise((resolve) => (answer = resolve)));
+    await machine.start();
+    // Asked for while nobody knows yet what becomes of the first one.
+    const asking = machine.call('session.reopen', { session: other });
+    await turn();
+    answer();
+    expect(await asking).toMatchObject({ id: other, state: 'running', parent: survivor === 'parent' ? parent.id : null });
+    expect(listed(machine)).toEqual([id, parent.id, helper.id]);
+    expect(machine.core.host.get(back)!.isAdopted).toBe(true);
+    expect(await machine.read(other)).toMatch(new RegExp(`^old output of the ${survivor === 'parent' ? 'helper' : 'parent'}\\n\\n?── reopened · `));
+    machine.core.persistence.saveNow();
+    expect(machine.saved()).not.toHaveProperty('closed');
+  });
+
+  it('leaves the others in the list of closed sessions, with their history, also for later starts', async () => {
+    const { machine, id, closed } = await reopened('kill');
+    // As if two more had been closed with it, above and below it.
+    const state = machine.saved() as unknown as ModelState;
+    const entry = state.closed![0]!;
+    const [own] = entry.sessions as [ClosedSession];
+    const more = (other: SessionId, parent: SessionId | null): ClosedSession => ({ ...own, id: other, name: other.slice(2), parent });
+    entry.sessions = [more('s_aaaa', null), { ...own, parent: 's_aaaa' }, more('s_bbbb', closed)];
+    writeFileSync(machine.statePath, JSON.stringify(state));
+    for (const other of ['s_aaaa', 's_bbbb']) writeFileSync(join(machine.dataDir, 'history', `${other}.snap`), `history of ${other}\r\n`);
+    await machine.start();
+    await machine.restart();
+    expect(listed(machine)).toEqual([id, closed]);
+    await machine.call('session.reopen', {});
+    // Where it was closed: after the first session.
+    expect(listed(machine)).toEqual([id, 's_aaaa', 's_bbbb', closed]);
+    expect(machine.get('s_bbbb').parent).toBe('s_aaaa');
+    for (const other of ['s_aaaa', 's_bbbb']) expect(await machine.read(other)).toContain(`history of ${other}`);
+  });
+
+  it('is not started anew beside its process when that cannot be used', async () => {
+    const { machine, id, closed, program } = await reopened('kill');
+    machine.backend.silent.add(closed);
+    await machine.start();
+    await expect(machine.call('session.reopen', { session: closed })).rejects.toThrow('is still there and cannot be used');
+    expect(listed(machine)).toEqual([id]);
+    expect(program.isRunning).toBe(true);
+    // The next start that can use it brings it back.
+    machine.backend.silent.clear();
+    machine.kill();
+    await machine.start();
+    expect(listed(machine)).toEqual([id, closed]);
+    expect(program.isRunning).toBe(true);
+  });
+
+  it('comes back too when the state is of a build that did not say which process was closed', async () => {
+    const machine = new Machine();
+    await machine.start();
+    const { id } = machine.first();
+    const other = await machine.open();
+    await vi.waitFor(() => expect(machine.saved().sessions).toHaveLength(2));
+    machine.kill();
+    machine.backend.slow.set(other.id, new Promise(() => {}));
+    await machine.start();
+    await machine.call('session.close', { session: other.id });
+    machine.kill();
+    machine.backend.slow.clear();
+    const { closedRuns, ...state } = machine.saved() as unknown as Record<string, unknown>;
+    expect(closedRuns).toEqual({ [other.id]: machine.backend.runOf(other.id) });
+    writeFileSync(machine.statePath, JSON.stringify(state));
+    await machine.start();
+    expect(listed(machine)).toEqual([id, other.id]);
+    expect(other.program.isRunning).toBe(true);
   });
 });
 

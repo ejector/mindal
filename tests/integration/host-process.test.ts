@@ -516,8 +516,42 @@ describe('a client that goes', () => {
     }
   });
 
+  it('keeps its connection as long as it reads, however many events there are', async () => {
+    const { client } = await run();
+    const done = join(dir, 'done');
+    type(client, `shortMarks 600000 ${done}`);
+    await until('the program printed everything', () => existsSync(done), 60_000);
+    await client.ask(TO.SCREEN);
+    const from = client.frames.length;
+    type(client, 'say still here');
+    await client.printed(/still here/, from);
+    expect(client.closed).toBe(false);
+  }, 90_000);
+
+  it('gets how things are now when it was too slow for the events', async () => {
+    const { client } = await run({}, { MINDAL_TEST_HOST_STUCK_MS: '3600000' });
+    type(client, 'osc 7;file:///tmp/here');
+    await client.next(FROM.OSC, (frame) => json(frame).osc === 7);
+    client.socket.pause();
+    const done = join(dir, 'done');
+    type(client, `marks 40000 ${done}`);
+    await until('the program printed everything', () => existsSync(done), 60_000);
+    client.socket.resume();
+    const resync = json(await client.next(FROM.RESYNC, (frame) => json(frame).marks !== undefined));
+    expect(resync).toMatchObject({ folder: 'file:///tmp/here', modes: { bracketedPaste: false, applicationCursor: false } });
+    expect(resync.marks).toHaveLength(64);
+    await client.ask(TO.SCREEN);
+    const from = client.frames.length;
+    type(client, 'osc 133;A');
+    await client.next(FROM.OSC, (frame) => json(frame).data === 'A', from);
+    type(client, 'say still here');
+    await client.printed(/still here/, from);
+    // Far from all of them came.
+    expect(client.frames.filter((frame) => frame.type === FROM.OSC).length).toBeLessThan(30_000);
+  }, 90_000);
+
   it('is let go when it reads nothing and too many events wait for it', async () => {
-    const { file, client, hello } = await run();
+    const { file, client, hello } = await run({}, { MINDAL_TEST_HOST_STUCK_MS: '100' });
     client.socket.pause();
     const done = join(dir, 'done');
     type(client, `marks 40000 ${done}`);

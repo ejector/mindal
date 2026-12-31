@@ -161,7 +161,20 @@ export class FakeProcess {
   dropOutput(): Promise<void> {
     return this.happens(() => {
       this.lagging = true;
-      this.connection?.report('onResync');
+      this.connection?.report('onResync', null);
+    });
+  }
+
+  /** The program prints something while Mindal is so slow that nothing of it is reported, only what it came to. */
+  outputUnreported(data: string): Promise<void> {
+    return this.happens(() => {
+      const { connection } = this;
+      this.connection = null;
+      this.show(data);
+      this.connection = connection;
+      this.lagging = true;
+      const { title, folder, marks, modes } = this;
+      connection?.report('onResync', { title, folder, marks: [...marks], modes });
     });
   }
 
@@ -485,6 +498,8 @@ export class FakeBackend implements SessionBackend {
   readonly silent = new Set<string>();
   /** The processes of these sessions answer when it resolves. */
   readonly slow = new Map<string, Promise<void>>();
+  /** Sessions of whose process `runOf` cannot tell which one it is. */
+  readonly nameless = new Set<string>();
   foregroundCacheClears = 0;
 
   /** `onStart`: what a program does first. */
@@ -535,6 +550,12 @@ export class FakeBackend implements SessionBackend {
     }
     if (!this.silent.has(id)) return { id, process: process.connect(false) };
     return { id, process: null, reason: 'its process does not answer', kill: () => process.die().then(() => this.removeFile(id)) };
+  }
+
+  runOf(id: string): string | null | undefined {
+    const process = this.started.find((other) => other.id === id && (!other.ended || other.leftFile));
+    if (!process) return null;
+    return this.nameless.has(id) ? undefined : `run-${process.pid}`;
   }
 
   clearForegroundCache(): void {

@@ -395,8 +395,11 @@ own, `mindal-host`, which outlives Mindal.
   `commandActivity()` whether a session runs a command now (an exec session while it runs; a shell
   session by the terminal's foreground, read with a 1 s cache that any session's OSC 133 C or D/A
   clears, else the OSC 133 marks), or null where the session cannot tell (no known foreground, no
-  pending OSC 133 C: cmd.exe, PowerShell without PSReadLine); `session.route` uses `rootPids()` and
+  pending OSC 133 C: cmd.exe, PowerShell without PSReadLine, a session that is unknown); `session.route` uses `rootPids()` and
   `commandActivity()`. `runningProgram()` (the close confirmation) always reads the foreground anew.
+  A session is unknown (`isUnknown`) while its process is still looked for or its connection is being made
+  again: nobody can tell then what runs in it, and `whenKnown()` waits for the end of that. One that was closed and
+  reopened meanwhile is not: it is a new shell, which starts when the old process is gone.
 - **A session's shell:** the SessionHost has no shell of its own: `SessionHostOptions.shellFor(spec)`
   (`SessionSpec` carries the session's `shell`) gives `ShellStart = {shell, notice}` at once or
   as a promise; the spawn waits for a promise with the same checks as an exec session waiting for
@@ -660,7 +663,7 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   another program, `vim` after a detach), one fresh process-table read (`readFresh`) per check
   decides: a session
   with no `claude attach` client of its routed job (the job of the latest applied report) under its
-  root is reset (a client of another job does not keep it), an unreadable table keeps it. A check
+  root is reset (a client of another job does not keep it), an unreadable table keeps it, and so does an unknown session. A check
   skips a session routed again or with a command end while it awaited.
 - Settings: the data folder is watched (`fs.watch` on the folder, not the file: an editor's save
   and `atomicWrite` replace it by a rename) for changes to `settings.yaml`, and so is the linked
@@ -713,10 +716,20 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   - a process that is found when Mindal is already going: it goes on, or is ended, like the others; nothing is
     restored any more. One whose session the state does not know is ended only when the quit
     question named it (`askedUnknown`), else it goes on.
-  A process whose session is not in the state (the state was lost, or Mindal was killed before it
-  was saved) becomes a session at the end of the first workspace (`Model.addFoundSession`: name and
-  kind from the note, owned by the user); one that cannot be used is logged and left alone. When
-  `find` rejects, every saved session is looked for, and the window says so (`core.leftoversError`).
+  - one whose session was closed (`endClosed`: it is not in the Model, or was reopened and starts anew): it is
+    ended. While the session can be reopened, the history that the process has is kept first, for at most 1 s.
+  A process that the state names as one of a closed session (`closedRuns`) goes the last way too, with or without
+  the note; when its session is in the list, that was reopened, and starts anew. The session's ID alone (`closed`, `retiredIds`) says nothing: the session may have been reopened when
+  nothing could be saved. `SessionBackend.runOf` names a process by a digest of the token in its host file, so it is
+  known without an answer, also at the close, and no clock matters. An entry stays in the state until that process is
+  certainly gone: a file that cannot be read says nothing (`runOf` gives undefined). It is asked before the process is looked for
+  and once more when it answers; when it cannot be told then either, the process counts as one that nobody closed, and
+  once it is taken on it is no longer named. Every case is a row of the table in `tests/unit/left-processes.test.ts`.
+  Any other process whose session is not in the state (the state was lost, or Mindal was killed before it
+  was saved, or could not save) becomes a session at the end of the first workspace (`Model.addFoundSession`: name and
+  kind from the note, owned by the user; it leaves its entry in the list of closed sessions, and those that were closed with it stay there); one that cannot be used is logged and left alone. A reopen of
+  such a session waits for its process and gives the session that came back, or fails when the process cannot be used. When
+  `find` rejects, every session of the list and of `closedRuns` is looked for, and the window says so (`core.leftoversError`).
   The process of an overlay (`ov_…`), which only a killed Mindal leaves, is ended; the start does not wait for that.
 - Reports while Mindal is closed: the shims run `mindal-host keep` in place of the CLI for `status set` and `bar
   report` inside a session (`host/PROTOCOL.md`: exit codes, files, what is kept). While Mindal is open it runs the
@@ -783,7 +796,8 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
 - Two Mindals on one data folder: the app allows one instance and a core with the API takes the
   socket before it looks for sessions, so the second one does not start. Where that did not
   help, each connection to a host replaces the other; a session whose connection was made again
-  `MAX_RECONNECTS` (5) times within 5 seconds and is lost once more is let
+  `MAX_RECONNECTS` (5) times within 5 seconds and is lost once more (a host ends no connection of a
+  client that reads, so another Mindal took it) is let
   alone like one that cannot be used: shown as exited, with the reason, and its program goes on in the other Mindal.
 - History: every 30 s the sessions with output since their last snapshot are asked for their
   history, all at once, except those that have not answered since an earlier round; each history is
@@ -880,10 +894,11 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   (`ApiTarget.openOverlayAndWait`): a client that leaves drops the wait, and the overlay goes on.
   The program's `MINDAL_RUN_ID` is not that of the session's program, so the hook and status line reports of
   an agent in it are skipped. `session.overlay` schedules no save.
-- `runningPrograms(ids)` → `Map<SessionId, string>` (not in `dispatch`, so not in the agent API):
+- `runningPrograms(ids, timeoutMs = 3000)` → `Map<SessionId, string | null>` (not in `dispatch`, so not in the agent API):
   what closing those sessions would stop, checked in parallel: a running exec session's program
   (`programName(exec)`), a shell session's `runningProgram()`; sessions with nothing running,
-  exited or unknown ones are left out.
+  exited ones and IDs that do not exist are left out. Null: nobody can tell (the session is unknown for longer than
+  `timeoutMs`, or does not answer); whoever asks takes it for a program that may run.
 - `programsToLose(timeoutMs = 3000)` → `Map<SessionId, string | null>` (not in `dispatch` either): what
   a quit would end, of all sessions in the order of `session list`: an exec session's program (the first
   word of a simple command line, else `programToLose()`), a shell's `programToLose()`. It waits for the
@@ -1203,7 +1218,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down, leaves the programs running and exits
     labels as buttons; it resolves with the chosen button's index; a sheet on the window on
     macOS, which is shown first when hidden or minimized: ⌘W reaches the app menu while the
     window is closed to the tray) with the texts from `lifecycle.ts`: `Close session "shell"?` / `"claude" is still
-    running.` (`A program is still running.` when the name is unknown), or `Close workspace
+    running.` (`A program is still running.` when the name is unknown, `A program may still be running.` where
+    nobody can tell; the other questions say it the same way), or `Close workspace
     "main"?` / `"claude" is still running in session "agent".` (nothing running: `The workspace has no
     sessions.`, `Its session will be closed.` or `Its 3 sessions will be closed.`; several programs: `Programs are still
     running in 2 sessions: "agent" (claude), "build" (npm).`). A session with helpers
@@ -1566,7 +1582,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down, leaves the programs running and exits
   session of the split (`split.resize` takes a size for each). Panes clip their content
   (`overflow: hidden`). Each pane's terminal view (xterm.js with the fit addon and
   the WebGL renderer, falling back to the DOM renderer when WebGL fails or its context is lost) is
-  fitted before its first snapshot (so main's terminal already has the pane's size), sends size
+  fitted before its first snapshot (so the session's screen already has the pane's size), sends size
   changes (`session.resize`) and keystrokes (`session.input`), and re-attaches on `resync`. One
   `ResizeObserver` on every pane's `.terminal-view` refits the shown terminals once per frame:
   window resizes, the sidebar's and the dividers' drags, a bar coming or going. Files dropped on
@@ -2229,7 +2245,7 @@ its own files there too.
 
 ## Persistence and restore
 
-- `state.json` = `{version: 1, workspaces (with `splits`), sessions (without status, bar and split fields; with `restoreLine` and `claudeSession` when set), retiredIds, retiredSplitIds (when a split has ended), closed (the list of closed sessions, newest first, when it holds any)}`, written
+- `state.json` = `{version: 1, workspaces (with `splits`), sessions (without status, bar and split fields; with `restoreLine` and `claudeSession` when set), retiredIds, retiredSplitIds (when a split has ended), closed (the list of closed sessions, newest first, when it holds any), closedRuns (the processes of closed sessions that are not gone yet, `{<session ID>: <SessionBackend.runOf>}`, when there are some)}`, written
   atomically (`state.json.<pid>.tmp`, fsync, rename, fsync of the folder; files `0600`, folders
   `0700`) after every change except
   statuses, bars, viewers, overlays and titles (titles are written with the next other change), debounced 200 ms, and at once at startup,
@@ -2258,7 +2274,7 @@ its own files there too.
   sessions that do not check as saved sessions, an ID that is live or listed twice, or a workspace
   that is not in the state is dropped; past 20 entries of a kind only the newest 20 load, and a
   listed ID missing from `retiredIds` is added there (an older Mindal ignores the key and never
-  hands the IDs out). Invalid JSON or any other failed check counts as corrupted: the file is copied to
+  hands the IDs out). Of `closedRuns` what is not a session ID with a text is dropped. Invalid JSON or any other failed check counts as corrupted: the file is copied to
   `state.json.corrupt-<YYYYMMDD-HHmmss>` (local time; `-2`, `-3` if taken), the `history`
   folder is moved to `history.corrupt-<same suffix>` and the core starts like a first launch. A
   state with no workspaces is restored as it is (empty).
@@ -2369,7 +2385,8 @@ its own files there too.
   built there with the Zig 0.17.x on PATH. `source.txt` beside the library names what it was made
   from (the files and their checksums; the library's place in them, or the Zig version and the
   build options); when the script or the Zig on PATH says otherwise, it is made again. cargo comes
-  from PATH or `~/.cargo/bin`. Linux builds for `x86_64-unknown-linux-musl`, a static binary that needs no glibc; Windows for
+  from PATH or `~/.cargo/bin`, and is always told the target (`CARGO_BUILD_TARGET` changes nothing). macOS builds for
+  the system that `rustc -vV` names, Linux for `x86_64-unknown-linux-musl`, a static binary that needs no glibc, Windows for
   `x86_64-pc-windows-msvc` with `rust-lld` and the C runtime linked in (`host/.cargo/config.toml`),
   because MSVC's `link.exe` rejects the library's object files. `--test` runs `cargo test` the
   same way (`npm run test:host`); `--check` (the integration tests' setup) also builds
@@ -2396,7 +2413,9 @@ its own files there too.
   the starter's files, on Windows of every handle that it inherited: Electron's own output is one, blocks SIGTERM/SIGINT/SIGHUP and waits for them); `session.rs` holds the one
   `State` (screen, program, client, note) under a lock that every thread takes only for short work,
   and no panic in it ends the process; `client.rs` the frames that wait for a client (4 MiB of
-  OUTPUT, then RESYNC). `send_frames` sends them; `Outgoing::wait` says how long the next one waits:
+  OUTPUT, then RESYNC; 16 MiB of OSC and MODES, then a RESYNC that says how things are now). `send_frames`
+  sends them, as many as fit into 256 KiB at once; `Progress` notes since when a client has taken nothing, and one
+  that is over the 16 MiB then and took nothing for 5 seconds is let go. `Outgoing::wait` says how long the next one waits:
   output that keeps coming is collected for 16 ms (`PAUSE`), except in the first 4 ms after a quiet
   moment (a redraw in several pieces must not be seen half done), for 100 ms after an INPUT or a new
   size, and when a full piece or another frame is behind it. It is a wait on the condition `to_send`, without the
@@ -2521,9 +2540,8 @@ tests/
                         e2e/helpers.ts), its own playwright.config.ts, report.ts (numbers
                         and table, unit-tested)
   packaged/             smoke tests of the packaged app (`smoke.spec.ts`, reuses e2e/helpers.ts),
-                        an update to the next version while programs run (`update.spec.ts`), the
-                        Windows installer over an installed app while a host runs
-                        (`installer.spec.ts`, only in CI), helpers.ts, its own playwright.config.ts
+                        an update to the next version while programs run, with the installers
+                        themselves (`update.spec.ts`), helpers.ts, its own playwright.config.ts
   fixtures/             files tests copy: probe.ttf (a tiny font for the viewer E2E); session-note.json
                         (a recorded note of a session: later versions must read it, never change it)
   leftovers.ts          global setup of every runner that starts processes: a temp folder per run,
@@ -2607,7 +2625,8 @@ The rules on isolation and on processes that a test leaves behind are in `AGENTS
   an answer, `await send()` until a frame is written; wait a fixed time only for something that must
   not happen. `MINDAL_TEST_HOST_SAVE_MS` shortens the 30 seconds between two writes of the history
   without a client, `MINDAL_TEST_HOST_HELLO_MS` the 5 for a HELLO and
-  `MINDAL_TEST_HOST_FIRST_CLIENT_MS` the 10 for the first client; an hour in
+  `MINDAL_TEST_HOST_FIRST_CLIENT_MS` the 10 for the first client, `MINDAL_TEST_HOST_STUCK_MS` the 5
+  after which a client that takes nothing is let go; an hour in
   `MINDAL_TEST_HOST_PAUSE_MS` makes output that keeps coming wait until something sends it, so its
   order is tested without exact times. A change of the
   protocol goes into `host/PROTOCOL.md` in the same commit.
@@ -2798,7 +2817,8 @@ The rules on isolation and on processes that a test leaves behind are in `AGENTS
 - Sessions that go on without Mindal: `tests/unit/core-adopt.test.ts` runs one core after the other
   on the same `FakeBackend` (`killMindal()`: what the dead core still does reaches no process; wait
   a moment before it, notes are written after the current turn), `slow` and `silent` hold a
-  process's answer back. `tests/integration/live-sessions.test.ts` kills a run-core, and
+  process's answer back, `nameless` keeps `runOf` from telling which one it is. `tests/unit/left-processes.test.ts` is the table of what a start does
+  with a process that is left: a change there begins with its rows. `tests/integration/live-sessions.test.ts` kills a run-core, and
   `tests/e2e/live-sessions.spec.ts` the app (`killApp()`; `app.process()` is cmd.exe on Windows), and starts it again on the same data
   folder. `launchApp().close()` ends the programs of an app that was killed; a test that sets
   `launched = null` after a kill calls `endHosts(dataDir)` itself.

@@ -5,8 +5,7 @@ name: CI
 
 on:
   push:
-    # live-sessions: until that branch is ready for a pull request.
-    branches: [main, live-sessions]
+    branches: [main]
   pull_request:
 
 permissions:
@@ -32,7 +31,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y zsh xvfb openbox
+          sudo apt-get install -y zsh vim xvfb openbox
           # Ubuntu 24.04 restricts unprivileged user namespaces, which Electron's sandbox needs.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 

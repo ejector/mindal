@@ -14,7 +14,7 @@ import { Model } from '../../src/core/model';
 import { encodeMessage, NdjsonDecoder, SOCKET_PATH_FILE, type EventMessage, type Response, type Session, type Workspace } from '../../src/core/protocol';
 import { hostBackend } from '../host-process';
 import { endHosts } from '../leftovers';
-import { sanitizedEnv } from '../test-env';
+import { homeEnv, sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
 const SHELL = '/bin/bash --noprofile --norc';
@@ -41,8 +41,8 @@ async function start(dataDir = newDataDir(), extra: Partial<CoreOptions> = {}): 
     dataDir,
     home,
     shellOverride: SHELL,
-    shellEnv: { ...sanitizedEnv(), PS1: '$ ' },
-    loginEnv: sanitizedEnv(),
+    shellEnv: homeEnv(home, { PS1: '$ ' }),
+    loginEnv: homeEnv(home),
     host: { killGraceMs: 300 },
     api: true,
     ...extra,
@@ -576,10 +576,7 @@ describe.runIf(posix)('the run-core shim', () => {
 describe.runIf(posix)('run-core (bundled) with the API', () => {
   it('serves the API on its socket and writes the shim before the sessions start', async () => {
     const dataDir = newDataDir();
-    const env: Record<string, string> = { ...sanitizedEnv(), HOME: home, SHELL: '/bin/bash', MINDAL_DATA_DIR: dataDir, MINDAL_TEST_SHELL: SHELL };
-    delete env.ZDOTDIR;
-    delete env.BASH_ENV;
-    delete env.ENV;
+    const env = homeEnv(home, { SHELL: '/bin/bash', MINDAL_DATA_DIR: dataDir, MINDAL_TEST_SHELL: SHELL });
     const child = spawn(process.execPath, [join(repoRoot, 'out', 'core', 'run-core.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stderr = '';
     child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
@@ -613,7 +610,7 @@ describe.runIf(posix)('run-core (bundled) with the API', () => {
     await start(dataDir);
     mkdirSync(join(dataDir, 'bin'), { recursive: true });
     writeFileSync(join(dataDir, 'bin', 'mindal'), 'the app shim');
-    const env: Record<string, string> = { ...sanitizedEnv(), HOME: home, MINDAL_DATA_DIR: dataDir, MINDAL_TEST_SHELL: SHELL };
+    const env = homeEnv(home, { MINDAL_DATA_DIR: dataDir, MINDAL_TEST_SHELL: SHELL });
     const result = spawnSync(process.execPath, [join(repoRoot, 'out', 'core', 'run-core.js')], { env, encoding: 'utf8', timeout: 10_000 });
     expect(result.status).toBe(1);
     expect(result.stderr).toMatch(/already running/);

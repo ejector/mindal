@@ -112,8 +112,9 @@ too?`, followed by the programs still running in the session or its helpers. `Cl
 default, Enter) closes the session and all its helpers at any depth; `Close Only This Session`
 closes it alone, and its helpers move up a level; `Cancel` (Esc) keeps everything. A session
 without helpers asks only when a program other than the shell runs in it, e.g.
-`Close session "shell"? "claude" is still running.`; an idle shell or an exited session closes
-at once. `mindal session close` and `mindal workspace close` never ask.
+`Close session "shell"? "claude" is still running.` (`A program may still be running.` when Mindal
+cannot find out within 3 seconds, right after a start for example); an idle shell or an exited
+session closes at once. `mindal session close` and `mindal workspace close` never ask.
 
 A session closed by mistake comes back like a closed browser tab: `Reopen Closed Session` in the
 File menu, ⌘⇧T on macOS or Ctrl+Alt+Shift+T on Windows and Linux (Ctrl+Shift+T stays New Session

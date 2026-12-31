@@ -8,6 +8,7 @@ import {
   hostedSessions,
   hostFileTime,
   hostProgramsOfShims,
+  hostRun,
   isHostGone,
   isHostProcess,
   processExists,
@@ -24,7 +25,7 @@ import { sanitizeEnv } from './shell-env';
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
 
 export { HostError, type HostEvents as SessionProcessEvents, type HostScreen as SessionScreen } from './host-client';
-export type { HostExit as ProgramExit, HostFacts as SessionFacts, HostModes as InputModes, HostOsc as Osc } from './host-protocol';
+export type { HostExit as ProgramExit, HostFacts as SessionFacts, HostModes as InputModes, HostNow as SessionNow, HostOsc as Osc } from './host-protocol';
 
 /** What a session starts with. */
 export interface SessionStart {
@@ -154,6 +155,12 @@ export interface SessionBackend {
    * not answer takes 5 seconds.
    */
   connect(id: string): Promise<FoundSession | null>;
+  /**
+   * What tells the process of a session from every other one, a later one of the same session too,
+   * also after a restart of Mindal. The process need not answer. Null when there is certainly none,
+   * undefined when it cannot be told now. The answer comes at once: who closes a session saves it with the close.
+   */
+  runOf(id: string): string | null | undefined;
   /** Forgets what `foreground({ cached: true })` reuses. */
   clearForegroundCache(): void;
 }
@@ -462,6 +469,10 @@ export class HostBackend implements SessionBackend {
     if (found === null) return null;
     if (found instanceof HostProcess) return { id, process: found };
     return { id, process: null, reason: found.reason, kill: () => this.killUnreachable(id) };
+  }
+
+  runOf(id: string): string | null | undefined {
+    return hostRun(this.options.dataDir, id);
   }
 
   /** The host of a session, connected; or why it cannot be used, and its file if that can be read. */

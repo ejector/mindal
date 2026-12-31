@@ -69,9 +69,12 @@ Tests must never touch the real user setup:
   `mindal setup codex` must set it too: without it the CLI writes `~/.codex/hooks.json`).
 - Never the real app data folder: set `MINDAL_DATA_DIR` to a temp folder. A core started there
   writes its own `settings.yaml` (the defaults), so tests never read the user's settings.
-- Never the real home folder or the user's shell startup files: anything that starts Mindal
-  (run-core, the app in E2E and perf) gets a temp `HOME`, `SHELL=/bin/bash` and no
-  `ZDOTDIR`/`BASH_ENV`/`ENV` (`startRunCore()`, `isolatedEnv()`).
+- Never the real home folder, the user's shell startup files or shell histories (a bash that is hung
+  up rewrites `~/.bash_history`): anything that starts Mindal or a shell gets `homeEnv(<temp home>)`
+  from `tests/test-env.ts` (a temp `HOME`, `HISTFILE` empty, no `ZDOTDIR`/`BASH_ENV`/`ENV`), in both
+  `shellEnv` and `loginEnv` of a `startCore()`; `startRunCore()` and `isolatedEnv()` do it. A run of
+  integration, E2E, perf or packaged tests has a home folder of its own besides, and fails when a
+  history in it was changed (`useTestHome()` in `tests/leftovers.ts`).
 - Never a running Mindal: remove inherited `MINDAL_*` variables (e.g. `MINDAL_SOCKET`) from the
   environment of anything a test starts.
 - A PID that a test reads from a file or a program's output comes through `readPid()` / `parsePid()`

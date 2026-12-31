@@ -2,17 +2,25 @@
 use crate::protocol::{frame, from_host, HEADER};
 use serde::Serialize;
 use std::collections::VecDeque;
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Most output that waits for a client. When more comes, the client is too slow for it: it gets a
 /// RESYNC instead and has to ask for the screen.
 pub const MAX_OUTPUT: usize = 4 << 20;
 
-/// Most of the frames that are never dropped and that no client asked for. A client that lets so
-/// many wait has stopped reading.
-const MAX_EVENTS: usize = 16 << 20;
+/// Most of the frames that wait for a client and say how things are now (`Kind::State`). When more
+/// come, it gets a RESYNC that says it once instead of them.
+const MAX_STATES: usize = 16 << 20;
 /// What a waiting frame takes besides its bytes.
 const FRAME_COST: usize = 64;
+
+/// Frames are sent together up to this size. One by one the sending thread fell behind a program that
+/// prints nothing but titles and marks, although its client took everything at once.
+const MAX_BATCH: usize = 256 << 10;
+/// What is sent at once: with each of these the client shows that it still reads.
+const MAX_WRITE: usize = 64 << 10;
 
 /// Output is put together up to this size.
 const MAX_PIECE: usize = 64 << 10;
@@ -31,6 +39,9 @@ const TYPING: Duration = Duration::from_millis(100);
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Output,
+    /// An OSC, MODES or RESYNC: a later RESYNC says all that is still true of it.
+    State,
+    /// What happens once.
     Event,
     Answer,
 }
@@ -39,9 +50,9 @@ enum Kind {
 #[derive(Default)]
 pub struct Outgoing {
     frames: VecDeque<(Kind, Vec<u8>)>,
-    /// The size of the waiting output and of the waiting events.
+    /// The size of the waiting output and of the waiting states.
     output: usize,
-    events: usize,
+    states: usize,
     /// The client wants the output.
     pub watching: bool,
     /// Output was dropped, and the client did not ask for the screen yet.
@@ -73,8 +84,7 @@ impl Outgoing {
             return;
         }
         if self.output + output.len() > MAX_OUTPUT {
-            self.frames.retain(|(kind, _)| *kind != Kind::Output);
-            (self.output, self.lagging) = (0, true);
+            self.drop_output();
             return self.event(from_host::RESYNC, &serde_json::json!({}));
         }
         if self.output == 0 && is_over(self.output_at, self.pause, now) {
@@ -96,8 +106,30 @@ impl Outgoing {
             return;
         }
         let frame = frame(kind, &serde_json::to_vec(content).unwrap_or_default());
-        self.events += frame.len() + FRAME_COST;
-        self.push(Kind::Event, frame);
+        if matches!(kind, from_host::OSC | from_host::MODES | from_host::RESYNC) {
+            self.states += frame.len() + FRAME_COST;
+            self.push(Kind::State, frame);
+        } else {
+            self.push(Kind::Event, frame);
+        }
+    }
+
+    fn drop_output(&mut self) {
+        self.frames.retain(|(kind, _)| *kind != Kind::Output);
+        (self.output, self.lagging) = (0, true);
+    }
+
+    /// Whether so many states wait that `resync` has to take their place.
+    pub fn is_full(&self) -> bool {
+        self.states > MAX_STATES
+    }
+
+    /// Drops the output and the states that wait: `now` says how things are after all of them.
+    pub fn resync(&mut self, now: &impl Serialize) {
+        self.drop_output();
+        self.frames.retain(|(kind, _)| *kind != Kind::State);
+        self.states = 0;
+        self.event(from_host::RESYNC, now);
     }
 
     /// `about` comes before the content, which may be large: it is not copied.
@@ -149,22 +181,52 @@ impl Outgoing {
         *self = Self { stopped: true, ..Self::default() };
     }
 
-    /// The next piece, which is sent now.
+    /// The next frames, which are sent now.
     pub fn next(&mut self, now: Instant) -> Option<Vec<u8>> {
+        let mut batch = self.pop(now)?;
+        // Output at the end may have to wait for more.
+        while self.frames.front().is_some_and(|(_, frame)| batch.len() + frame.len() <= MAX_BATCH) && self.wait(now).is_zero() {
+            batch.extend(self.pop(now)?);
+        }
+        Some(batch)
+    }
+
+    fn pop(&mut self, now: Instant) -> Option<Vec<u8>> {
         let (kind, frame) = self.frames.pop_front()?;
         match kind {
             Kind::Output => {
                 self.output -= frame.len() - HEADER;
                 self.output_at = Some(now);
             }
-            Kind::Event => self.events -= frame.len() + FRAME_COST,
-            Kind::Answer => {}
+            Kind::State => self.states -= frame.len() + FRAME_COST,
+            Kind::Event | Kind::Answer => {}
         }
         Some(frame)
     }
+}
 
-    pub fn is_stuck(&self) -> bool {
-        self.events > MAX_EVENTS
+/// Tells whether a client still takes what is sent to it.
+#[derive(Clone, Default)]
+pub struct Progress(Arc<Mutex<Option<Instant>>>);
+
+impl Progress {
+    /// Sends the frames to the client, however long it takes.
+    pub fn send(&self, mut to: impl Write, frames: &[u8]) -> io::Result<()> {
+        let sent = frames.chunks(MAX_WRITE).try_for_each(|piece| {
+            self.waits_since(Some(Instant::now()));
+            to.write_all(piece)
+        });
+        self.waits_since(None);
+        sent
+    }
+
+    fn waits_since(&self, since: Option<Instant>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = since;
+    }
+
+    /// Whether something is being sent and the client has taken nothing of it for this long.
+    pub fn is_stuck(&self, time: Duration) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|since| since.elapsed() >= time)
     }
 }
 
@@ -202,7 +264,7 @@ mod tests {
         outgoing.answer(from_host::SCREEN, b"id", b"screen".to_vec());
         outgoing.output(b"on", Instant::now());
         assert_eq!(kinds(&mut outgoing), [(from_host::SCREEN, 8), (from_host::OUTPUT, 2)]);
-        assert_eq!((outgoing.output, outgoing.events), (0, 0));
+        assert_eq!((outgoing.output, outgoing.states), (0, 0));
     }
 
     #[test]
@@ -213,8 +275,8 @@ mod tests {
         }
         outgoing.event(from_host::DIRTY, &serde_json::json!({}));
         outgoing.output(b"four", Instant::now());
-        assert_eq!(outgoing.next(Instant::now()).unwrap(), b"\x41\x06\0\0\0onetwo");
-        let expected = [(from_host::OUTPUT, MAX_PIECE), (from_host::OUTPUT, 5), (from_host::DIRTY, 2), (from_host::OUTPUT, 4)];
+        assert_eq!(outgoing.frames[0].1, b"\x41\x06\0\0\0onetwo");
+        let expected = [(from_host::OUTPUT, 6), (from_host::OUTPUT, MAX_PIECE), (from_host::OUTPUT, 5), (from_host::DIRTY, 2), (from_host::OUTPUT, 4)];
         assert_eq!(kinds(&mut outgoing), expected);
     }
 
@@ -273,11 +335,9 @@ mod tests {
         let mut outgoing = paused(now);
         outgoing.answer(from_host::SYNC, b"id", b"content".to_vec());
         outgoing.output(b"more", now);
-        while outgoing.frames.len() > 1 {
-            assert!(outgoing.wait(now).is_zero());
-            outgoing.next(now);
-        }
-        assert_eq!(outgoing.wait(now), PAUSE);
+        assert!(outgoing.wait(now).is_zero());
+        outgoing.next(now);
+        assert_eq!((outgoing.frames.len(), outgoing.wait(now)), (1, PAUSE));
     }
 
     #[test]
@@ -306,21 +366,90 @@ mod tests {
     }
 
     #[test]
-    fn a_client_that_stopped_reading_is_stuck() {
-        let mut outgoing = Outgoing::default();
-        outgoing.answer(from_host::HISTORY, b"id", vec![0; 2 * MAX_EVENTS]);
-        assert!(!outgoing.is_stuck());
-        for _ in 0..=MAX_EVENTS / FRAME_COST {
-            outgoing.event(from_host::DIRTY, &serde_json::json!({}));
+    fn frames_that_wait_are_sent_together() {
+        let mut outgoing = Outgoing { watching: true, ..Outgoing::default() };
+        let osc = serde_json::json!({ "osc": 0, "data": "x".repeat(1000) });
+        for _ in 0..2 * MAX_BATCH / 1000 {
+            outgoing.event(from_host::OSC, &osc);
+            outgoing.output(b"output", Instant::now());
         }
-        assert!(outgoing.is_stuck());
+        let sizes: Vec<usize> = std::iter::from_fn(|| outgoing.next(Instant::now())).map(|batch| batch.len()).collect();
+        assert_eq!(sizes.len(), 3);
+        assert!(sizes[..2].iter().all(|size| (MAX_BATCH - 1100..=MAX_BATCH).contains(size)), "{sizes:?}");
+        // What is larger goes alone.
+        outgoing.event(from_host::DIRTY, &serde_json::json!({}));
+        outgoing.answer(from_host::HISTORY, b"id", vec![0; 2 * MAX_BATCH]);
+        let sizes: Vec<usize> = std::iter::from_fn(|| outgoing.next(Instant::now())).map(|batch| batch.len()).collect();
+        assert_eq!(sizes, [2 * HEADER + 4, 2 * MAX_BATCH]);
+    }
 
-        // It is let go: nothing waits for it any more, and nothing new comes.
+    #[test]
+    fn a_resync_takes_the_place_of_too_many_states() {
+        let mut outgoing = Outgoing { watching: true, ..Outgoing::default() };
+        outgoing.event(from_host::DIRTY, &serde_json::json!({}));
+        for _ in 0..2 {
+            outgoing.answer(from_host::HISTORY, b"id", vec![0; 2 * MAX_STATES]);
+            assert!(!outgoing.is_full());
+            while !outgoing.is_full() {
+                outgoing.event(from_host::OSC, &serde_json::json!({ "osc": 0, "data": "title" }));
+                outgoing.output(b"x", Instant::now());
+            }
+            outgoing.resync(&serde_json::json!({ "now": 1 }));
+            assert!(!outgoing.is_full());
+            outgoing.output(b"dropped", Instant::now());
+        }
+        outgoing.event(from_host::EXIT, &serde_json::json!({}));
+        let history = (from_host::HISTORY, 2 + 2 * MAX_STATES);
+        assert_eq!(kinds(&mut outgoing), [(from_host::DIRTY, 2), history, history, (from_host::RESYNC, 9), (from_host::EXIT, 2)]);
+        assert_eq!((outgoing.output, outgoing.states), (0, 0));
+    }
+
+    #[test]
+    fn a_client_is_stuck_when_it_takes_nothing_for_a_while() {
+        struct Client<'a>(&'a Progress, Vec<bool>);
+        impl Write for Client<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(60));
+                self.1.push(self.0.is_stuck(Duration::from_millis(50)));
+                self.1.push(self.0.is_stuck(Duration::from_secs(60)));
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let progress = Progress::default();
+        assert!(!progress.is_stuck(Duration::ZERO));
+        let mut client = Client(&progress, Vec::new());
+        progress.send(&mut client, &vec![0; 2 * MAX_WRITE]).unwrap();
+        assert_eq!(client.1, [true, false, true, false]);
+        assert!(!progress.is_stuck(Duration::ZERO));
+        // Each piece that it takes counts.
+        struct Slow<'a>(&'a Progress, bool);
+        impl Write for Slow<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(30));
+                self.1 |= self.0.is_stuck(Duration::from_secs(1));
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut slow = Slow(&progress, false);
+        progress.send(&mut slow, &vec![0; 40 * MAX_WRITE]).unwrap();
+        assert!(!slow.1);
+    }
+
+    #[test]
+    fn a_client_that_is_let_go_gets_nothing_more() {
+        let mut outgoing = Outgoing::default();
+        outgoing.event(from_host::DIRTY, &serde_json::json!({}));
         outgoing.stop();
         outgoing.watching = true;
         outgoing.output(b"output", Instant::now());
         outgoing.event(from_host::DIRTY, &serde_json::json!({}));
         outgoing.answer(from_host::SCREEN, b"id", b"screen".to_vec());
-        assert!(outgoing.frames.is_empty() && !outgoing.is_stuck());
+        assert!(outgoing.frames.is_empty() && !outgoing.is_full());
     }
 }

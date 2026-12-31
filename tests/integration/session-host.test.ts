@@ -1,6 +1,6 @@
 // SessionHost against real hosts with a clean bash (`--noprofile --norc`).
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,13 +8,13 @@ import { liveTreeGroups, parseProcessTable, readProcessTable, type TreeMember } 
 import { SessionHost, type HostedSession, type SessionHostOptions, type SessionSpec } from '../../src/core/session-host';
 import { HostBackend } from '../../src/core/session-backend';
 import { HOST_PROGRAM, hostBackend } from '../host-process';
-import { TestProcesses } from '../processes';
-import { sanitizedEnv } from '../test-env';
+import { removeFolder, TestProcesses } from '../processes';
+import { homeEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
 const root = mkdtempSync(join(tmpdir(), 'mindal-host-'));
 const binDir = join(root, 'bin');
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => removeFolder(root));
 
 const processes = new TestProcesses();
 const events = { cwd: [] as string[], titles: [] as string[], exits: [] as Array<[string, number]> };
@@ -28,8 +28,8 @@ function makeHost(options: Partial<SessionHostOptions> = {}): SessionHost {
   host = new SessionHost({
     backend: hostBackend(root),
     shellFor: () => ({ shell: { file: '/bin/bash', args: ['--noprofile', '--norc'] }, notice: null }),
-    shellEnv: { ...sanitizedEnv(), ...leaked, PS1: '$ ' },
-    loginEnv: { ...sanitizedEnv(), ...leaked, LOGIN_PROBE: 'login' },
+    shellEnv: homeEnv(join(root, 'home'), { ...leaked, PS1: '$ ' }),
+    loginEnv: homeEnv(join(root, 'home'), { ...leaked, LOGIN_PROBE: 'login' }),
     socket: join(root, 'mindal.sock'),
     binDir,
     killGraceMs: 500,

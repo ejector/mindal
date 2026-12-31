@@ -1,9 +1,11 @@
 // Finds what a test run left running. A run gets a folder of its own for its temp folders; every
 // process that a test starts for a Mindal in there names it in its command line (`mindal-host
-// <data folder> <session>`), so one that names it after the run was left behind.
-import { existsSync, mkdtempSync, readdirSync, realpathSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+// <data folder> <session>`), so one that names it after the run was left behind. It gets a home folder
+// of its own too, with histories of shells in it: a changed one shows a test whose shell would have
+// written into the user's.
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { hostedSessions } from '../src/core/host-files';
 import { createProcessTableReader, type ProcessEntry } from '../src/core/process-table';
 import { HostBackend } from '../src/core/session-backend';
@@ -59,15 +61,36 @@ export async function endHosts(dataDir: string): Promise<void> {
   checkHostsEnded(dataDir);
 }
 
+/** Where shells keep what was typed, below the home folder: bash, zsh, fish, PowerShell. */
+const HISTORIES = ['.bash_history', '.zsh_history', '.local/share/fish/fish_history', '.local/share/powershell/PSReadLine/ConsoleHost_history.txt'];
+/** Longer than the 500 lines to which bash cuts the file when nobody has set another limit. */
+const HISTORY = Array.from({ length: 2000 }, (_, i) => `: line ${i} of the user\n`).join('');
+
+/** Makes `home` the home folder of everything in this run. The returned function names the histories in it that were changed. */
+export function useTestHome(home: string): () => string[] {
+  // Rust, which some tests ask, is in the real one.
+  process.env.CARGO_HOME ||= join(homedir(), '.cargo');
+  process.env.RUSTUP_HOME ||= join(homedir(), '.rustup');
+  for (const name of HISTORIES) {
+    mkdirSync(dirname(join(home, name)), { recursive: true });
+    writeFileSync(join(home, name), HISTORY);
+  }
+  process.env.HOME = home;
+  for (const name of ['HISTFILE', 'ZDOTDIR', 'XDG_DATA_HOME']) delete process.env[name];
+  return () => HISTORIES.filter((name) => !existsSync(join(home, name)) || readFileSync(join(home, name), 'utf8') !== HISTORY);
+}
+
 /**
  * The global setup of a test runner: makes the temp folder of the run and lets everything in it use
  * that. The returned function is the teardown: what still runs is ended, the folder is removed, and
- * it rejects if there was something.
+ * it rejects if there was something, or a shell wrote its history into the home folder. `keepHome`:
+ * the run needs the real home folder.
  */
-export default function startTestRun(): () => Promise<void> {
+export default function startTestRun({ keepHome = false } = {}): () => Promise<void> {
   // Short: a socket path has room for about 100 characters.
   const folder = realpathSync(mkdtempSync(join(process.platform === 'win32' ? tmpdir() : '/tmp', 'mt-')));
   for (const name of ['TMPDIR', 'TEMP', 'TMP']) process.env[name] = folder;
+  const changedHistories = keepHome ? () => [] : useTestHome(join(folder, 'home'));
   return async () => {
     const left = await leftovers(basename(folder));
     const problems = left.map((entry) => `${entry.pid} ${entry.commandLine}`);
@@ -80,7 +103,12 @@ export default function startTestRun(): () => Promise<void> {
       }
     }
     await processes.endAll().catch((error: Error) => problems.push(error.message));
+    // Now that every shell has ended: it writes then.
+    const histories = changedHistories();
     await removeFolder(folder).catch((error: Error) => problems.push(error.message));
     if (problems.length > 0) throw new Error(`The tests left ${left.length} running:\n${problems.join('\n')}`);
+    if (histories.length > 0) {
+      throw new Error(`A test started a shell that wrote its history into the home folder (${histories.join(', ')}): give it a home folder of its own (homeEnv in tests/test-env.ts)`);
+    }
   };
 }

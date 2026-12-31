@@ -1,7 +1,7 @@
 //! The frames between `mindal-host` and Mindal, and the request that starts a host; see
 //! `PROTOCOL.md`.
 use crate::colors::{Rgb, Theme};
-use crate::osc::Osc;
+use crate::osc::{Facts, Osc};
 use crate::window::InputModes;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -198,14 +198,32 @@ pub struct Hello<'a> {
     pub rows: u16,
     pub exit: Option<Exit>,
     pub failed: Option<&'a str>,
-    pub title: Option<OscFrame<'a>>,
-    pub folder: Option<&'a str>,
-    pub marks: Vec<OscFrame<'a>>,
-    pub modes: Modes,
+    #[serde(flatten)]
+    pub now: Now<'a>,
     pub note: Option<&'a RawValue>,
     pub run_id: Option<&'a str>,
     pub nonce: Option<&'a str>,
     pub watching: bool,
+}
+
+/// How things are: what the OSC and MODES frames until now come to. In HELLO and RESYNC.
+#[derive(Serialize)]
+pub struct Now<'a> {
+    pub title: Option<OscFrame<'a>>,
+    pub folder: Option<&'a str>,
+    pub marks: Vec<OscFrame<'a>>,
+    pub modes: Modes,
+}
+
+impl<'a> Now<'a> {
+    pub fn new(facts: &'a Facts, modes: InputModes) -> Self {
+        Self {
+            title: facts.title.as_ref().map(OscFrame::from),
+            folder: facts.folder.as_ref().map(|osc| &osc.data[..]),
+            marks: facts.marks.iter().map(OscFrame::from).collect(),
+            modes: modes.into(),
+        }
+    }
 }
 
 #[derive(Serialize)]
