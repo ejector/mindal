@@ -182,7 +182,7 @@ export const SETTINGS: readonly SettingSpec[] = [
   integerSetting('bar.height', 20, 48, 'px', 28, 'session bar height, 20–48 px'),
   integerSetting('bar.font-size', 9, 20, 'px', 12, 'session bar text, 9–20 px'),
   colorSetting('bar.color', '#d4d4d4', 'session bar text colour, #rgb or #rrggbb'),
-  booleanSetting('restore.enabled', false, 'retype the saved commands after a restart, true or false'),
+  booleanSetting('restore.enabled', false, 'retype the saved commands of stopped sessions, true or false'),
   listSetting('restore.commands', ['claude'], 'the programs restore.enabled retypes', { what: 'program names' }),
   listSetting('notifications.statuses', [], 'notify when a session becomes blocked or done: [blocked, done]', { choices: NOTIFY_STATUSES }),
   booleanSetting('notifications.sound', false, 'notifications play a sound, true or false'),
