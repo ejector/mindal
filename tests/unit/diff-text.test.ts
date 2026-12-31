@@ -97,7 +97,7 @@ describe('diffProblem', () => {
 
   it('refuses an empty diff and says how committed work and new files get into one', () => {
     for (const text of ['', ' \n\n']) {
-      expect(diffProblem(text)).toMatch(/is empty.*git diff --merge-base main.*git diff --no-index.*git printed an error/);
+      expect(diffProblem(text)).toMatch(/is empty.*git printed an error.*mindal view diff --help.*committed on main itself.*--merge-base <first commit>\^/);
     }
   });
 

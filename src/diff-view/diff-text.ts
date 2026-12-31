@@ -98,9 +98,9 @@ export function plainDiff(text: string): string {
 }
 
 const EMPTY =
-  'the diff is empty: no changes were found. For committed work compare with the base: git diff --merge-base main. ' +
-  'git diff leaves out new files that git does not track: add each with git diff --no-index /dev/null <file>. ' +
-  'If git printed an error, fix that first.';
+  'the diff is empty: no changes were found. If git printed an error, fix that first. ' +
+  'The command in mindal view diff --help takes in committed work and new files. ' +
+  'If the work was committed on main itself, name the commit before its first one as the base: --merge-base <first commit>^.';
 
 const NO_DIFF =
   'the input is not a diff: it has no "diff --git" line and no hunk under "---" and "+++" lines. ' +

@@ -274,8 +274,8 @@ function checkDiffRequest(params: Record<string, unknown>): void {
   const megabytes = (size: number): string => (size / 1024 / 1024).toFixed(1);
   throw new UsageError(
     `the diff is too large: ${megabytes(bytes)} MB of at most ${megabytes(MAX_LINE_BYTES)} MB. ` +
-      'Show a part of it by naming paths (git diff --merge-base main -- src), or leave large generated files out ' +
-      "(git diff --merge-base main -- . ':!package-lock.json').",
+      'Show a part of it by naming paths after the base of the command in mindal view diff --help (-- src), ' +
+      "or leave large generated files out (-- . ':!package-lock.json').",
     VIEW_DIFF_HELP,
   );
 }
@@ -1216,16 +1216,18 @@ export const COMMANDS: Command[] = [
       'the changes, a search. All changes of a branch, committed or not, with its new files (in bash or',
       'zsh, from any folder of the repository):',
       '  (',
-      '    cd "$(git rev-parse --show-toplevel)" &&',
-      '      git diff --no-color --no-ext-diff --submodule=short --src-prefix=a/ --dst-prefix=b/ --merge-base main &&',
-      '      git ls-files -z --others --exclude-standard | while IFS= read -r -d \'\' file; do',
-      '        git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-index -- /dev/null "$file"',
-      '      done',
+      '    cd "$(git rev-parse --show-toplevel)" && tmp=$(mktemp -d) && trap \'rm -rf "$tmp"\' EXIT &&',
+      '      index=$(git rev-parse --git-path index) && { [ ! -f "$index" ] || cp -p "$index" "$tmp/index"; } &&',
+      '      export GIT_INDEX_FILE="$tmp/index" && git add --intent-to-add . &&',
+      '      git diff --no-color --no-ext-diff --no-textconv --submodule=short --src-prefix=a/ --dst-prefix=b/ --merge-base main',
       '  ) | mindal view diff "$MINDAL_SESSION_ID" --title "My change"',
-      'In place of --merge-base main: HEAD for the uncommitted changes alone or during an unfinished',
-      'merge. The options keep the user\'s git settings from changing the input. The second part adds the',
-      'files that git does not track, which git diff leaves out. To show a part, name paths from the',
-      'repository\'s root after --merge-base main and after --exclude-standard: -- src docs.',
+      'The base is the commit the work started from. In place of --merge-base main: --merge-base',
+      'origin/main when the branch came from there or the commits on main are not pushed; --merge-base',
+      '<first commit>^ for the work since that commit; HEAD for the uncommitted changes alone or during an',
+      'unfinished merge; "$(git hash-object -t tree /dev/null)" in a repository without commits. To show a',
+      'part, name paths from the repository\'s root after the base: -- src docs. The options keep the user\'s',
+      'git settings from changing the input. The files that git does not track are added to a copy of git\'s',
+      'index, not to the index itself.',
       'The diff is kept in memory only, until the page is closed or Mindal quits. The command run again',
       'shows its diff in the open page, which keeps its place. Refused: an empty diff, a text that is',
       'no diff, a combined diff (of a merge), and one over 16 MB. Prints the viewer\'s kind (diff) and',

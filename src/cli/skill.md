@@ -353,31 +353,37 @@ not, with the new files (in bash or zsh, from any folder of the repository):
 
 ```sh
 (
-  cd "$(git rev-parse --show-toplevel)" &&
-    git diff --no-color --no-ext-diff --submodule=short --src-prefix=a/ --dst-prefix=b/ --merge-base main &&
-    git ls-files -z --others --exclude-standard | while IFS= read -r -d '' file; do
-      git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-index -- /dev/null "$file"
-    done
+  cd "$(git rev-parse --show-toplevel)" && tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT &&
+    index=$(git rev-parse --git-path index) && { [ ! -f "$index" ] || cp -p "$index" "$tmp/index"; } &&
+    export GIT_INDEX_FILE="$tmp/index" && git add --intent-to-add . &&
+    git diff --no-color --no-ext-diff --no-textconv --submodule=short --src-prefix=a/ --dst-prefix=b/ --merge-base main
 ) | mindal view diff "$MINDAL_SESSION_ID" --title "What changed"
 ```
 
-- In place of `main` name the branch yours started from (`master`, `origin/main`). `--merge-base`
-  leaves out what others have committed there since: without it their work shows as undone.
-- For the uncommitted changes alone write `HEAD` in place of `--merge-base main`.
-- Keep the options: they keep the user's git settings (colours, prefixes, a diff program) from
-  changing the input. `git diff` leaves out the files that git does not track yet. The second part
-  adds them without touching the index: never `git add` files only to show them. It takes every
-  such file that is not ignored; when some are not a part of your change, name paths.
-- To show a part, or when the diff is too large (over 16 MB), name paths from the repository's root,
-  the same after `--merge-base main` and after `--exclude-standard`: `-- src docs`, or
+- The base is the commit your work started from. `--merge-base main` fits a branch made from the
+  local `main`. Otherwise put in its place:
+  - `--merge-base origin/main` when your branch came from there, or your commits are on `main` itself
+    and not pushed (`master` or another branch in the same way);
+  - `--merge-base <first commit>^`, the parent of your first commit, when neither fits, also on a
+    branch that already held the work of others;
+  - `HEAD` for the uncommitted changes alone, and during an unfinished merge, conflicts included;
+  - `<merge>^1 <merge>` for a merge commit: the combined diff git makes of it by itself is refused;
+  - `"$(git hash-object -t tree /dev/null)"` in a repository without commits, or whose first commit
+    is yours.
+- Before you show it, check that the diff has your files and no others: run the command with
+  `--name-status` after the base and without `| mindal …`. A wrong base gives no error.
+- To show a part, to leave out new files that are not yours, or when the diff is too large (over
+  16 MB), name paths from the repository's root after the base: `-- src docs`, or
   `-- . ':!package-lock.json'` for everything but a generated file.
-- During an unfinished merge write `HEAD` in place of `--merge-base main`: it shows what the merge
-  changes, conflicts included. A merge commit is shown against one parent: `<merge>^1 <merge>` in
-  place of `--merge-base main`, without the `git ls-files` part. The combined diff that git makes of
-  a merge by itself is refused.
+- Keep the rest as it is: the options keep the user's git settings from changing the input, and the
+  new files are added to a copy of git's index, so never `git add` files only to show them. Git's
+  hint about an embedded repository is about that copy too. When `git add` fails on a nested
+  repository without a commit, leave it out there: `--intent-to-add . ':!nested'`.
 - `--title` is the page's name: say in a few words what the change does.
-- The page does not follow your files. After a fix run the same command again: the open page shows
-  the new diff and keeps the user's place, folded files and columns.
+- The page does not follow your files. After a fix, look at your session's `viewer` in
+  `mindal session list --json`. If its `kind` is still `diff`, run the same command again: the page
+  shows the new diff and keeps the user's place, folded files and columns. If the user has closed it,
+  say that the fix is done and offer to show it: the page would cover the terminal unasked.
 - An empty diff, a text that is no diff (`--stat`, `--name-only`) and a cut or edited one are refused
   with exit code 2 and the reason, and a page that is already open stays as it is. The reason
   `the diff is empty` also comes when git itself failed: read what git printed.

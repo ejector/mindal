@@ -373,7 +373,7 @@ describe('view diff', () => {
   it('has help with the command that keeps the user’s git settings out', () => {
     const help = commandHelp(command(['view', 'diff', 's']).command);
     expect(help).toContain('Usage: <diff> | mindal view diff <s> [--title <T>] [--workspace <W>] [--json]');
-    expect(help).toContain('--no-color --no-ext-diff --submodule=short --src-prefix=a/ --dst-prefix=b/');
+    expect(help).toContain('--no-color --no-ext-diff --no-textconv --submodule=short --src-prefix=a/ --dst-prefix=b/');
   });
 });
 

@@ -106,15 +106,19 @@ describe("the skill's part on showing changes", () => {
 
   it('shows the diff with a title, from the branch’s start, with the options that keep the user’s git settings out', () => {
     expect(commands().filter((command) => command.startsWith('view diff'))).toEqual(['view diff "$MINDAL_SESSION_ID" --title "What changed"']);
-    expect(part).toContain('git diff --no-color --no-ext-diff --submodule=short --src-prefix=a/ --dst-prefix=b/ --merge-base main');
+    expect(part).toContain('git diff --no-color --no-ext-diff --no-textconv --submodule=short --src-prefix=a/ --dst-prefix=b/ --merge-base main');
     expect(part).toContain('When the user asks to see what you changed');
   });
 
-  it('says what to do about new files, a part, a merge and a fix, and when a markdown file is the way', () => {
-    expect(part).toContain('without touching the index');
+  it('says how to find the base and to check the files, and what to do about new files, a part and a fix', () => {
+    expect(part).toContain('The base is the commit your work started from');
+    for (const base of ['--merge-base origin/main', '--merge-base <first commit>^', 'HEAD', '<merge>^1 <merge>', '"$(git hash-object -t tree /dev/null)"']) expect(part).toContain(`- \`${base}\``);
+    expect(part).toContain('check that the diff has your files and no others');
+    expect(part).toContain('never `git add` files only to show them');
     expect(part).toContain(`too large (over ${MAX_LINE_BYTES / 1024 / 1024} MB), name paths`);
-    expect(part).toContain('During an unfinished merge write `HEAD` in place of `--merge-base main`');
-    expect(part).toContain('After a fix run the same command again');
+    expect(part).toContain('and during an unfinished merge, conflicts included');
+    expect(part).toContain('If its `kind` is still `diff`, run the same command again');
+    expect(part).toContain('If the user has closed it, say that the fix is done and offer to show it');
     expect(part).toContain('markdown file with the pieces in ```` ```diff ```` blocks');
   });
 

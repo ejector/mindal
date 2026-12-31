@@ -1,10 +1,11 @@
 // What agents are taught for showing changes, run as it is written: the command of the skill, of
 // `mindal view diff --help` and of the README, through the bundled CLI and run-core, in bash and (when
 // installed) in zsh, over a scratch repository whose git settings would each change the diff: new,
-// renamed, deleted and binary files on a branch behind `main`, from a subfolder with new files, during
-// an unfinished merge, for a merge commit, and narrowed by paths.
+// renamed, deleted and binary files, a link and a nested repository on a branch behind `main`, from a
+// subfolder with new files, for commits on `main` itself, during an unfinished merge, for a merge commit,
+// without any commit, and narrowed by paths.
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -24,14 +25,12 @@ function commandIn(document: string): string {
 
 const COMMAND = commandIn(text('src/cli/skill.md'));
 const BASE = '--merge-base main';
-const NEW_FILES = /git ls-files[\s\S]*done\n/;
 
 it('is the same command in the skill, in the help and in the README', async () => {
   const help = await runProcess(process.execPath, [CLI, 'view', 'diff', '--help'], {});
   expect(commandIn(help.stdout).replace('"My change"', '"What changed"')).toBe(COMMAND);
   expect(commandIn(text('README.md'))).toBe(COMMAND);
   expect(COMMAND.split(BASE)).toHaveLength(2);
-  expect(COMMAND).toMatch(NEW_FILES);
 });
 
 describe.runIf(process.platform !== 'win32').each(['/bin/bash', '/bin/zsh'].filter((shell) => existsSync(shell)))('the command in %s', (shell) => {
@@ -73,8 +72,10 @@ describe.runIf(process.platform !== 'win32').each(['/bin/bash', '/bin/zsh'].filt
     env = { ...core.env, PATH: `${tools}:${core.env.PATH}`, MINDAL_SESSION_ID: session, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'gitconfig') };
     writeFileSync(
       join(root, 'gitconfig'),
-      '[user]\nname = Test\nemail = test@example.com\n[init]\ndefaultBranch = main\n[color]\nui = always\n[diff]\nnoprefix = true\nmnemonicPrefix = true\nexternal = false\nsubmodule = log\n',
+      '[user]\nname = Test\nemail = test@example.com\n[init]\ndefaultBranch = main\n[color]\nui = always\n[diff]\nnoprefix = true\nmnemonicPrefix = true\nexternal = false\nsubmodule = log\n' +
+        `[core]\nattributesFile = ${join(root, 'attributes')}\n[diff "first-line"]\ntextconv = head -n 1\n`,
     );
+    writeFileSync(join(root, 'attributes'), '*.ts diff=first-line\n');
   });
 
   afterAll(async () => {
@@ -92,6 +93,7 @@ describe.runIf(process.platform !== 'win32').each(['/bin/bash', '/bin/zsh'].filt
     write('src/shared.ts', lines(9));
     write('lib/was.ts', lines(30));
     write('gone.txt', 'gone\n');
+    write('moved.txt', lines(30));
     write('logo.png', 'a\0b');
     commit('base');
     git('checkout', '-qb', 'feature');
@@ -115,7 +117,23 @@ describe.runIf(process.platform !== 'win32').each(['/bin/bash', '/bin/zsh'].filt
     write('src/new part/build.log', 'ignored\n');
     write('src/new.bin', 'x\0y');
     write('-dash.txt', 'dash\n');
-    return ['changed logo.png binary', 'deleted gone.txt +0 -1', 'new -dash.txt +1 -0', 'new src/new part/first file.ts +1 -0', 'new src/new part/größe.ts +2 -0', 'new src/new.bin binary'];
+    write('-', 'dash\n');
+    renameSync(join(repo, 'moved.txt'), join(repo, 'moved here.txt'));
+    symlinkSync('../lib', join(repo, 'src/link'));
+    git('init', '-q', 'nested');
+    git('-C', 'nested', 'commit', '--allow-empty', '-qm', 'nested');
+    return [
+      'changed logo.png binary',
+      'deleted gone.txt +0 -1',
+      'new - +1 -0',
+      'new -dash.txt +1 -0',
+      'new nested +1 -0',
+      'new src/link +1 -0',
+      'new src/new part/first file.ts +1 -0',
+      'new src/new part/größe.ts +2 -0',
+      'new src/new.bin binary',
+      'renamed moved here.txt +0 -0',
+    ];
   }
 
   it('shows the branch’s own work with its new files, from any folder, and leaves the index alone', async () => {
@@ -123,7 +141,7 @@ describe.runIf(process.platform !== 'win32').each(['/bin/bash', '/bin/zsh'].filt
     const status = git('status', '--porcelain');
     for (const folder of [repo, join(repo, 'src/new part')]) {
       const shown = await show(COMMAND, folder);
-      expect(shown).toEqual({ result: { code: 0, stdout: 'diff What changed\n', stderr: '' }, files: all });
+      expect(shown).toEqual({ result: { code: 0, stdout: 'diff What changed\n', stderr: expect.stringContaining('embedded git repository: nested') }, files: all });
     }
     expect(git('status', '--porcelain')).toBe(status);
     const [listed] = JSON.parse((await core.cli(['session', 'list', '--json'])).stdout);
@@ -133,7 +151,7 @@ describe.runIf(process.platform !== 'win32').each(['/bin/bash', '/bin/zsh'].filt
   it('shows the uncommitted changes alone, and a part by paths', async () => {
     const changes = uncommitted();
     expect((await show(COMMAND.replace(BASE, 'HEAD'))).files).toEqual(changes.sort());
-    const narrowed = (paths: string): string => COMMAND.replace(BASE, `${BASE} ${paths}`).replace('--exclude-standard', `--exclude-standard ${paths}`);
+    const narrowed = (paths: string): string => COMMAND.replace(BASE, `${BASE} ${paths}`);
     const inSrc = [...COMMITTED, ...changes].filter((file) => file.includes(' src/')).sort();
     expect((await show(narrowed('-- src docs'), join(repo, 'lib'))).files).toEqual(inSrc);
     expect((await show(narrowed("-- . ':!src'"), join(repo, 'src'))).files).toEqual([...COMMITTED, ...changes].filter((file) => !file.includes(' src/')).sort());
@@ -153,9 +171,34 @@ describe.runIf(process.platform !== 'win32').each(['/bin/bash', '/bin/zsh'].filt
     git('add', 'src/shared.ts');
     git('commit', '-qm', 'merge');
     const merge = git('rev-parse', 'HEAD').trim();
-    const oneParent = COMMAND.replace(BASE, `${merge}^1 ${merge}`).replace(/ &&\n\s*git ls-files[\s\S]*done\n/, '\n');
-    expect(oneParent).not.toContain('ls-files');
-    expect((await show(oneParent)).files).toEqual(['changed src/shared.ts +1 -1', 'new others.ts +1 -0']);
+    expect((await show(COMMAND.replace(BASE, `${merge}^1 ${merge}`))).files).toEqual(['changed src/shared.ts +1 -1', 'new others.ts +1 -0']);
+  });
+
+  it('shows commits on main itself from the first one’s parent, and lists the files without a page', async () => {
+    git('checkout', '-q', 'main');
+    write('mine.ts', 'mine\n');
+    commit('work on main');
+    const command = COMMAND.replace(BASE, '--merge-base HEAD^');
+    write('mine too.ts', 'mine\n');
+    expect(await show(command)).toEqual({ result: { code: 0, stdout: 'diff What changed\n', stderr: '' }, files: ['new mine too.ts +1 -0', 'new mine.ts +1 -0'] });
+    const list = command.replace('HEAD^', 'HEAD^ --name-status').replace(/ \| mindal .*/, '');
+    expect(await runProcess(shell, ['-c', list], env, repo)).toEqual({ code: 0, stdout: 'A\tmine too.ts\nA\tmine.ts\n', stderr: '' });
+  });
+
+  it('shows a repository without a commit, and leaves out a nested one', async () => {
+    rmSync(repo, { recursive: true, force: true });
+    mkdirSync(repo);
+    git('init', '-q');
+    write('one.ts', 'one\n');
+    write('two.ts', 'two\n');
+    const command = COMMAND.replace(BASE, '"$(git hash-object -t tree /dev/null)"');
+    const files = ['new one.ts +1 -0', 'new two.ts +1 -0'];
+    expect(await show(command)).toEqual({ result: { code: 0, stdout: 'diff What changed\n', stderr: '' }, files });
+    git('add', 'one.ts');
+    git('init', '-q', 'nested');
+    write('nested/three.ts', 'three\n');
+    expect((await show(command)).result).toMatchObject({ code: 2, stderr: expect.stringContaining('nested') });
+    expect((await show(command.replace('--intent-to-add .', "--intent-to-add . ':!nested'"))).files).toEqual(files);
   });
 
   it('opens nothing when git fails, also with new files at hand', async () => {

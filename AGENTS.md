@@ -92,6 +92,10 @@ Tests must never touch the real user setup:
   inherited `CODEX_HOME` and every other `CODEX_*` variable; `claudeEnv()`, the E2E
   `launchApp()` and the E2E `mindal()` set `CODEX_HOME` to a temp folder (anything else that runs
   `mindal setup codex` must set it too: without it the CLI writes `~/.codex/hooks.json`).
+- Never the developer's repositories or git settings: `sanitizedEnv()` drops every inherited `GIT_*`
+  variable (with `GIT_DIR` set, as in a git hook, a test's `git commit` would go into that repository)
+  and `XDG_CONFIG_HOME` (git's global ignore file, fish's config). A test that runs git sets
+  `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM` itself.
 - Never the real app data folder: set `MINDAL_DATA_DIR` to a temp folder. A core started there
   writes its own `settings.yaml` (the defaults), so tests never read the user's settings.
 - Never the real home folder or the user's shell startup files: anything that starts Mindal
@@ -711,8 +715,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   Its `open()` waits until a focused pane's page has the keyboard: a key pressed before is lost.
   Playwright's mouse reaches a frame only while it is over it, whatever the frame has captured: a drag
   beyond the text's edge goes up to the page's bar, never out of the frame. The tests of a diff of over
-  100,000 lines measure on the running computer: 2 s from the command to the first line, 500 MB of the
-  page's process.
+  100,000 lines measure on the running computer: 2 s from the command to the first line and, on macOS
+  only, 500 MB of the page's process.
 - The command for showing changes stands in `skill.md`, in `view diff --help` and in the README, word
   for word: change all three. `tests/integration/skill-diff.test.ts` takes it from there and runs it in
   bash and zsh over a scratch repository with git settings of its own (`GIT_CONFIG_GLOBAL`,

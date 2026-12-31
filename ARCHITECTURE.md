@@ -2020,7 +2020,7 @@ parses its commands and checks the options and fields it names, that no recipe u
 current one), the placement, owner and
 close-by-ID statements, the join statements (only when the user wants it, leaving an old split,
 place, parent, owner and lock kept) and the exception),
-showing a page to the user (`view open "$MINDAL_SESSION_ID" <file|url>` for a report, a plan, a
+showing a page to the user (`view open "$MINDAL_SESSION_ID" <file|url>` for a report, a plan,
 code or a log at a line (`--line`) or a dev server's page, not every file; the kinds and refusals, one viewer
 per session, the file scope and the root/home rule, `--js` for HTML files only and no
 `localStorage` or cookies even then, the following of the file's changes, URL pages, the
@@ -2028,11 +2028,13 @@ selection never changing, telling the user how to close it, `view close` succeed
 viewer; `tests/unit/skill-viewer.test.ts` parses its commands and checks their targets' kinds,
 the fields, exit codes, scope and Close Session keys it names),
 showing changes (in the same section: `view diff` when the user asks what was changed; one command for
-bash and zsh that works from any folder of the repository: from its root `git diff --merge-base main`
-with the options that keep the user's git settings out, then `git diff --no-index` for each file of
-`git ls-files --others --exclude-standard`, joined by `&&`, so that a failed git gives an empty diff,
-which is refused; `HEAD` for uncommitted changes and an unfinished merge, one parent for a merge
-commit, paths for a part, the command again after a fix, a markdown file with `diff` fences for a
+bash and zsh that works from any folder of the repository: from its root it adds the new
+files by `git add --intent-to-add` to a temporary copy of git's index (`GIT_INDEX_FILE`), then runs
+`git diff --merge-base main` with the options that keep the user's git settings out, joined by `&&`, so
+that a failed git gives an empty diff, which is refused; how to find the base (`origin/main`, the parent
+of the work's first commit, `HEAD` for uncommitted changes and an unfinished merge, one parent for a
+merge commit, the empty tree without commits) and to check the diff's files before showing it, paths for
+a part, after a fix the command again only while the page is open, a markdown file with `diff` fences for a
 change explained piece by piece; the CLI help and the README have the same command, and
 `tests/integration/skill-diff.test.ts` runs it),
 `--json` and exit codes. `setup claude` (`src/cli/setup-claude.ts`, works without

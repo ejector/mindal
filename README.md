@@ -339,18 +339,20 @@ folder of the repository) shows all changes of a branch, committed or not, with 
 
 ```bash
 (
-  cd "$(git rev-parse --show-toplevel)" &&
-    git diff --no-color --no-ext-diff --submodule=short --src-prefix=a/ --dst-prefix=b/ --merge-base main &&
-    git ls-files -z --others --exclude-standard | while IFS= read -r -d '' file; do
-      git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-index -- /dev/null "$file"
-    done
+  cd "$(git rev-parse --show-toplevel)" && tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT &&
+    index=$(git rev-parse --git-path index) && { [ ! -f "$index" ] || cp -p "$index" "$tmp/index"; } &&
+    export GIT_INDEX_FILE="$tmp/index" && git add --intent-to-add . &&
+    git diff --no-color --no-ext-diff --no-textconv --submodule=short --src-prefix=a/ --dst-prefix=b/ --merge-base main
 ) | mindal view diff "$MINDAL_SESSION_ID" --title "What changed"
 ```
 
-`HEAD` in place of `--merge-base main` shows the uncommitted changes alone. The options keep your git
-settings from changing what git writes. The second part adds the files that git does not track yet,
-which `git diff` leaves out, and does not touch the index. To show a part, name paths from the
-repository's root after `--merge-base main` and after `--exclude-standard`, e.g. `-- src docs`.
+The base is the commit the work started from. In place of `--merge-base main`: `--merge-base
+origin/main` when the branch came from there or the commits on `main` are not pushed, `--merge-base
+<first commit>^` for the work since that commit, `HEAD` for the uncommitted changes alone,
+`"$(git hash-object -t tree /dev/null)"` in a repository without commits. To show a part, name paths
+from the repository's root after the base, e.g. `-- src docs`. The options keep your git settings from
+changing what git writes. The files that git does not track yet, which `git diff` leaves out, are added
+to a temporary copy of git's index; the index itself stays as it is.
 
 - The files stand under each other, each under its name, which stays at the top while you read the
   file: `New`, `Deleted`, `Renamed`, `Binary` and the like beside it, the added and removed lines

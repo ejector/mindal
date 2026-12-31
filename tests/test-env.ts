@@ -8,11 +8,13 @@ import { sanitizeEnv } from '../src/core/shell-env';
 /**
  * A copy of `process.env` without leaked variables (the same ones sessions never get), and
  * without the developer's Codex setup (`CODEX_HOME` and every other `CODEX_*`), so nothing a test
- * starts reads or writes the real `~/.codex` through it.
+ * starts reads or writes the real `~/.codex` through it. Nor the developer's git: every `GIT_*`
+ * (with `GIT_DIR` set, as in a git hook, a test's git commands would change that repository) and
+ * `XDG_CONFIG_HOME` (git's global ignore file, fish's config).
  */
 export function sanitizedEnv(): Record<string, string> {
   const env = sanitizeEnv(process.env);
-  for (const key of Object.keys(env)) if (key.startsWith('CODEX_')) delete env[key];
+  for (const key of Object.keys(env)) if (/^(CODEX_|GIT_)|^XDG_CONFIG_HOME$/.test(key)) delete env[key];
   return env;
 }
 
