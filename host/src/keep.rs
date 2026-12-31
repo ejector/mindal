@@ -611,8 +611,13 @@ mod system {
             }
             // SAFETY: calls without conditions; the new handle stays open.
             unsafe {
+                // `AttachConsole` puts the console in the place of what cmd.exe has given.
+                let given = GetStdHandle(STD_ERROR_HANDLE);
+                let is_there = GetFileType(given) != FILE_TYPE_UNKNOWN;
                 AttachConsole(ATTACH_PARENT_PROCESS);
-                if GetFileType(GetStdHandle(STD_ERROR_HANDLE)) == FILE_TYPE_UNKNOWN {
+                if is_there {
+                    SetStdHandle(STD_ERROR_HANDLE, given);
+                } else {
                     let console = OpenOptions::new().read(true).write(true).open("CONOUT$")?;
                     SetStdHandle(STD_ERROR_HANDLE, console.into_raw_handle());
                 }
