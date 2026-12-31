@@ -516,7 +516,8 @@ commands:
 ```
 
 The program gets the keyboard, wherever that was in the window. While a program runs over the session already, a
-message at the bottom of the window says so and nothing opens. With no commands in the file the menu has one item,
+message at the bottom of the window says so and nothing opens. When no session is selected (the last one was
+closed), a command does nothing. With no commands in the file the menu has one item,
 `Add Commands in settings.yaml…`, which opens the file.
 
 - `name` is the item in the menu. Two commands cannot have the same one.
@@ -692,6 +693,7 @@ The OS decides whether the notifications show. Allow them in:
 | Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / Ctrl+Shift+V |
 | Rename the selected sidebar item | Enter (sidebar focused) | F2 (sidebar focused) |
 | Settings… | ⌘, | Ctrl+, |
+| [Your own commands](#your-own-commands) | the `key` of each | the `key` of each |
 | Quit | ⌘Q | Ctrl+Shift+Q |
 
 Close Session closes the focused pane's overlay (see

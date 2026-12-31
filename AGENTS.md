@@ -9,7 +9,7 @@ built on Electron + xterm.js; a Rust program, `mindal-host`, runs each session. 
 sessions; the terminal of the selected session is on the right. Agents running in sessions
 (primarily Claude Code) use the `mindal` CLI to create workspaces and sessions, write to them,
 read them and wait for their statuses, which the sidebar shows, and to show the user a page
-(a markdown or HTML file, a web page) over a session's terminal.
+(a markdown or HTML file, a web page) or run a program for them over a session's terminal.
 
 - Design: [`docs/plans/2026-12-07-mindal-design.md`](docs/plans/2026-12-07-mindal-design.md)
 - Implementation plan and decisions: [`docs/plans/2026-12-07-mindal-v1.md`](docs/plans/2026-12-07-mindal-v1.md)
@@ -49,7 +49,7 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
 - Split Session button (the title bar's icon button) plan and decisions: [`docs/plans/2026-12-18-split-button.md`](docs/plans/2026-12-18-split-button.md)
 - Settings window (Settings…, Cmd/Ctrl+,) plan and decisions: [`docs/plans/2026-12-18-settings-window.md`](docs/plans/2026-12-18-settings-window.md)
 - Live sessions (programs that outlive Mindal: one `mindal-host` process per session; in progress) plan and decisions: [`docs/plans/2026-12-30-live-sessions.md`](docs/plans/2026-12-30-live-sessions.md)
-- Command overlays (a program over a session's terminal, `mindal overlay open|close`, the user's `commands` in `settings.yaml`; in progress) plan and decisions: [`docs/plans/2026-12-31-command-overlays.md`](docs/plans/2026-12-31-command-overlays.md)
+- Command overlays (a program over a session's terminal, `mindal overlay open|close`, the user's `commands` in `settings.yaml`) plan and decisions: [`docs/plans/2026-12-31-command-overlays.md`](docs/plans/2026-12-31-command-overlays.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions

@@ -2,7 +2,7 @@
 // drawn by the page, and their keys open an overlay in the session's current folder, once per press,
 // also when the key is held and while a viewer's page or another overlay has the keyboard. The menu
 // and the keys follow the file; without commands the menu's one item opens it. What goes wrong shows in
-// the message bar.
+// the message bar. Without a selected session a command does nothing.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
@@ -311,6 +311,29 @@ test('the menu and the keys follow the file; without commands the one item opens
   await typeCommand(launched, 'echo no-key');
   await expectTerminalText(window, id, /no-key *$/m);
   expect(starts()).toHaveLength(2);
+});
+
+test('without a selected session the key and the item do nothing, and work again once there is one', async () => {
+  writeCommands([{ name: 'Git', key: GIT, run: node('program.cjs') }]);
+  launched = await launchApp({ dataDir });
+  const { app, window } = launched;
+  const only = await readySelectedSession(launched);
+  expect((await mindal(dataDir, ['session', 'close', only])).code).toBe(0);
+  await expect(window.locator('.terminal-empty')).toBeVisible();
+  await pressGit(window);
+  await app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('commands.run:Git')!.click());
+  // Whatever they would have asked for has been answered before this is, also with an error.
+  await window.evaluate(() => (globalThis as unknown as { mindal: { invoke(method: string): Promise<unknown> } }).mindal.invoke('app.menu'));
+  expect(await errorBar(window).isVisible()).toBe(false);
+
+  expect((await mindal(dataDir, ['session', 'new', '--workspace', 'default'])).code).toBe(0);
+  const id = await readySelectedSession(launched);
+  expect(await overlayState(window, id)).toBeNull();
+  expect(starts()).toEqual([]);
+  await pressGit(window);
+  await running(window, id);
+  expect(starts()).toHaveLength(1);
+  await quitProgram(launched, id);
 });
 
 test('in a list that scrolls the keys and the wheel move on under a pointer that rests on it', async () => {

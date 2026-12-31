@@ -151,8 +151,8 @@ After this task the branch is pushed and a draft pull request into `live-session
 - [x] README, ARCHITECTURE.md and AGENTS.md about commands
 
 ### Task 6: The whole check
-- [ ] The newer commits of `origin/live-sessions` are merged
-- [ ] `npm run typecheck`, `npm test` and the whole `npm run test:e2e` pass; the screenshots were looked at; the documents agree with the result
+- [x] The newer commits of `origin/live-sessions` are merged (up to 3be90c5)
+- [x] `npm run typecheck`, `npm test` and the whole `npm run test:e2e` pass; the screenshots were looked at; the documents agree with the result
 
 Then the branch is pushed, CI is green on macOS, Linux and Windows, and the pull request is marked ready.
 
@@ -207,3 +207,5 @@ Then the branch is pushed, CI is green on macOS, Linux and Windows, and the pull
 - A command's overlay takes the keyboard from the sidebar too. Why: the key or the menu item was the user's own, as for a new session or a split; an overlay that an agent opens does not.
 - The Commands menu stands after Go, before Window. Why: Window comes last on macOS.
 - Not done: the session's name instead of its ID in the window's message that an overlay is open already. Why: beyond the task.
+- Commits of `live-sessions` after 3be90c5 are not merged. Why: the next one holds a temporary probe.
+- Not done: the README's text on quitting still quotes the old question. Why: what Leave Running and Stop do is described by the last task of the live sessions plan.

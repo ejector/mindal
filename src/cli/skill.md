@@ -726,7 +726,7 @@ and `--help`.
 [Running a program over a session](#running-a-program-over-a-session) for how to tell the two apart.
 
 Other commands: `mindal events` prints events as JSON lines until interrupted
-(`settings.changed` carries the settings in use and the file's problems;
+(`settings.changed` carries the settings in use, the user's commands and the file's problems;
 `workspaces.reordered` carries `{order}`, the workspace IDs in their new order; a workspace's
 session order is `sessions` of `workspace.updated`: compare it with the previous array, because
 that event has other causes too);
