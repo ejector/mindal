@@ -1,9 +1,8 @@
 // Processes that a test looks at or ends by their PID. The system gives a PID out again, on this
 // machine to a program of its user, so a number alone says nothing once the process may have ended.
-// A test notes a process while it certainly runs (`note`): with its start time on macOS and Linux, on
-// Windows with the time of the note, by which it must have been made. Whatever is asked or done here
-// is about exactly that process: whoever has its PID later is let alone, and a PID that was never
-// noted is refused. A child of the test itself needs this only for `isAlive` and `untilEnded`:
+// A test notes a process while it certainly runs (`note`), with its start time. Whatever is asked or
+// done here is about exactly that process: whoever has its PID later is let alone, and a PID that was
+// never noted is refused. A child of the test itself needs this only for `isAlive` and `untilEnded`:
 // `ChildProcess.kill()` never signals a child whose end was told.
 import { execFile, execFileSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
@@ -19,13 +18,16 @@ export const HOST_PROGRAM = resolve('out', 'host', windows ? 'mindal-host.exe' :
 /** How often it is asked, while a process is waited for, whether its PID is still its own: on Windows that starts a program. */
 const ASK_AGAIN_MS = windows ? 1000 : 0;
 
-/** What the system says of a process, except on Windows. */
+/** What the system says of a process; on Windows only its start, the rest would take a second. */
 interface Row {
-  parent: number;
   /** With the PID it tells a process from every other one. */
   start: string;
-  commandLine: string;
+  parent?: number;
+  commandLine?: string;
 }
+
+/** The start of a process of Windows (100 ns since 1601) in ms since 1970, whole. */
+const windowsStartMs = (start: string): number => Number(BigInt(start) / 10_000n - 11_644_473_600_000n);
 
 interface Noted {
   pid: number;
@@ -39,14 +41,19 @@ export interface Known {
   parent?: number;
   /** A part of its command line. */
   commandLine?: string | undefined;
-  /** For Windows, when the PID was certainly its own (ms since 1970), if that was before the note. */
+  /** When the PID was certainly its own (ms since 1970), if that was before the note; only Windows looks at it. */
   thereAt?: number;
 }
 
-/** The processes with these PIDs that are there, also those that have ended and are not waited for yet. Not for Windows. */
+/** The processes with these PIDs that are there, also those that have ended and are not waited for yet. */
 function look(pids: number[]): Map<number, Row> {
   const rows = new Map<number, Row>();
   if (pids.length === 0) return rows;
+  if (windows) {
+    const lines = execFileSync(HOST_PROGRAM, ['--created', ...pids.map(String)], { encoding: 'utf8', windowsHide: true }).split('\n').filter(Boolean);
+    for (const [pid, start] of lines.map((line) => line.split('\t'))) rows.set(Number(pid), { start: start! });
+    return rows;
+  }
   if (process.platform === 'linux') {
     for (const pid of pids) {
       try {
@@ -92,13 +99,18 @@ function running(processes: readonly Noted[]): Noted[] {
   // Most have ended, and that costs nothing to find out.
   const there = processes.filter(({ pid, proof }) => proof !== null && exists(pid));
   if (there.length === 0) return [];
-  if (!windows) {
-    const rows = look(there.map(({ pid }) => pid));
-    return there.filter(({ pid, proof }) => rows.get(pid)?.start === proof);
-  }
-  const output = execFileSync(HOST_PROGRAM, ['--running', ...there.map(({ pid, proof }) => `${pid}:${proof}`)], { encoding: 'utf8', windowsHide: true });
-  const pids = new Set(output.split('\n').filter(Boolean).map(Number));
-  return there.filter(({ pid }) => pids.has(pid));
+  const rows = look(there.map(({ pid }) => pid));
+  return there.filter(({ pid, proof }) => rows.get(pid)?.start === proof);
+}
+
+/** Ends a process of Windows that was found running with this start. */
+const endArgs = ({ pid, proof }: Noted): string[] => ['--end', String(pid), String(windowsStartMs(proof!))];
+
+function isAsKnown({ start, parent, commandLine }: Row, known: Known): boolean {
+  if (windows) return known.thereAt === undefined || windowsStartMs(start) <= known.thereAt;
+  // One that has ended and is not waited for yet has no command line any more.
+  const isUnknown = ['', '<defunct>'].includes(commandLine!.trim());
+  return (known.parent === undefined || parent === known.parent) && (known.commandLine === undefined || isUnknown || commandLine!.includes(known.commandLine));
 }
 
 /** The processes of a test, by their PIDs. */
@@ -107,24 +119,17 @@ export class TestProcesses {
 
   /**
    * Notes a process and returns its PID. To be called as soon as the PID is known, while the process
-   * certainly runs or has just ended. Throws where the system shows one that is not as `known` says
-   * (only `thereAt` counts on Windows).
+   * certainly runs or has just ended. Throws where the system shows one that is not as `known` says.
    */
   note(pid: number | null | undefined, known: Known = {}): number {
     // 0 and negative numbers mean the test's own process group, or others.
     if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 1) throw new Error(`${pid} is no PID of a program`);
-    let proof: string | null;
-    if (windows) proof = exists(pid) ? String(Math.ceil(known.thereAt ?? Date.now())) : null;
-    else {
-      const row = look([pid]).get(pid);
-      // One that has ended and is not waited for yet has no command line any more.
-      const isOther = known.commandLine !== undefined && !['', '<defunct>'].includes(row?.commandLine.trim() ?? '') && !row!.commandLine.includes(known.commandLine);
-      if (row && ((known.parent !== undefined && row.parent !== known.parent) || isOther)) {
-        throw new Error(`Process ${pid} is another one by now: ${JSON.stringify(row)}, not ${JSON.stringify(known)}`);
-      }
-      proof = row?.start ?? null;
+    const row = look([pid]).get(pid);
+    if (!row && exists(pid)) throw new Error(`Nobody can tell when process ${pid} was started`);
+    if (row && !isAsKnown(row, known)) {
+      throw new Error(`Process ${pid} is another one by now: ${JSON.stringify(row)}, not ${JSON.stringify(known)}`);
     }
-    this.noted.set(pid, { pid, proof });
+    this.noted.set(pid, { pid, proof: row?.start ?? null });
     return pid;
   }
 
@@ -165,7 +170,7 @@ export class TestProcesses {
   signal(pid: number, signal: NodeJS.Signals): void {
     const [noted] = running(this.of([pid]));
     if (!noted) throw new Error(`Process ${pid} has ended`);
-    if (windows) execFileSync(HOST_PROGRAM, ['--end', String(pid), noted.proof!], { windowsHide: true });
+    if (windows) execFileSync(HOST_PROGRAM, endArgs(noted), { windowsHide: true });
     else process.kill(pid, signal);
   }
 
@@ -173,10 +178,10 @@ export class TestProcesses {
   async endAll(): Promise<void> {
     const all = [...this.noted.values()];
     await Promise.all(
-      running(all).map(({ pid, proof }) => {
-        if (windows) return new Promise<void>((done) => void execFile(HOST_PROGRAM, ['--end', String(pid), proof!], { windowsHide: true }, () => done()));
+      running(all).map((noted) => {
+        if (windows) return new Promise<void>((done) => void execFile(HOST_PROGRAM, endArgs(noted), { windowsHide: true }, () => done()));
         try {
-          process.kill(pid, 'SIGKILL');
+          process.kill(noted.pid, 'SIGKILL');
         } catch {
           // Gone meanwhile.
         }

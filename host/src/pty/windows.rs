@@ -493,23 +493,18 @@ fn place(process: &Process, handle: &OwnedHandle, time: u64) -> Place {
     if is_hidden(process.pid) { Place::Hidden } else { Place::Apart }
 }
 
-/// Whether a process was there at this time, in milliseconds since 1970. One that was made later, or
-/// whose time cannot be read, is another one or may be.
-fn was_there(process: &OwnedHandle, there_at: u64) -> bool {
+/// `mindal-host --end <pid> <time>`: ends a process that was there at that time, in milliseconds since
+/// 1970, and returns whether it is gone. One that was made later, or whose time cannot be read, is
+/// another one or may be, and is let alone.
+pub fn end_process(pid: u32, there_at: u64) -> bool {
     /// 1970 in the units and from the start of `created`.
     const EPOCH: u64 = 116_444_736_000_000_000;
-    created(process).is_some_and(|time| time.saturating_sub(EPOCH) / 10_000 <= there_at)
-}
-
-/// `mindal-host --end <pid> <time>`: ends a process that was there at that time (`was_there`), and
-/// returns whether it is gone. Another one is let alone.
-pub fn end_process(pid: u32, there_at: u64) -> bool {
     let process = match open_process(pid, PROCESS_SYNCHRONIZE | PROCESS_TERMINATE) {
         Ok(process) => process,
         // There is none with this number.
         Err(error) => return error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32),
     };
-    if !was_there(&process, there_at) {
+    if !created(&process).is_some_and(|time| time.saturating_sub(EPOCH) / 10_000 <= there_at) {
         return false;
     }
     // SAFETY: the handle is open.
@@ -517,15 +512,16 @@ pub fn end_process(pid: u32, there_at: u64) -> bool {
     ended(&process, GRACE)
 }
 
-/// `mindal-host --running <pid>:<time>...`: the PIDs of those that were there at that time (`was_there`)
-/// and still run, each on a line. Only tests ask for it. False when an argument makes no sense.
-pub fn print_running(args: &[&str]) -> bool {
+/// `mindal-host --created <pid>...`: each of these that runs, with when it was made, as `--programs`
+/// tells it. Only tests ask for it. False when an argument is no PID.
+pub fn print_created(args: &[&str]) -> bool {
     let mut lines = String::new();
     for one in args {
-        let Some((pid, time)) = one.split_once(':').and_then(|(pid, time)| Some((pid.parse().ok()?, time.parse().ok()?))) else { return false };
+        let Ok(pid) = one.parse() else { return false };
         // One that has ended can still be opened while somebody else has it open.
-        if open_process(pid, PROCESS_SYNCHRONIZE).is_ok_and(|process| was_there(&process, time) && !ended(&process, Duration::ZERO)) {
-            lines += &format!("{pid}\n");
+        let process = open_process(pid, PROCESS_SYNCHRONIZE).ok().filter(|process| !ended(process, Duration::ZERO));
+        if let Some(time) = process.and_then(|process| created(&process)) {
+            lines += &format!("{pid}\t{time}\n");
         }
     }
     io::stdout().write_all(lines.as_bytes()).is_ok()

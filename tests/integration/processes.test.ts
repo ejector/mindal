@@ -25,7 +25,7 @@ async function idle(cwd?: string): Promise<ChildProcess> {
 
 /** Lets what was noted of a process say that it is one that had its PID before. */
 function asIfEarlier(processes: TestProcesses, pid: number): void {
-  (processes as unknown as { noted: Map<number, { proof: string }> }).noted.get(pid)!.proof = windows ? String(Date.now() - 60_000) : 'before';
+  (processes as unknown as { noted: Map<number, { proof: string }> }).noted.get(pid)!.proof = '116444736000000000';
 }
 
 describe('a noted process', () => {
@@ -58,7 +58,8 @@ describe('a noted process', () => {
     const processes = new TestProcesses();
     const { pid } = await idle();
     for (const wrong of [null, undefined, NaN, 0, 1, -5]) expect(() => processes.note(wrong)).toThrow('is no PID of a program');
-    if (!windows) {
+    if (windows) expect(() => processes.note(pid, { thereAt: Date.now() - 60_000 })).toThrow('is another one by now');
+    else {
       expect(() => processes.note(pid, { parent: pid! })).toThrow('is another one by now');
       expect(() => processes.note(pid, { commandLine: 'something else' })).toThrow('is another one by now');
     }

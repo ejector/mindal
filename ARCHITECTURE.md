@@ -2337,7 +2337,7 @@ its own files there too.
   `sessions_in` asks `proc_listpids` or `/proc`; its leader may have ended, as in a pipeline), and the lock of `Held` keeps the program from being waited for between that
   choice and the signals. After a hangup, a program that ended while its former foreground group goes on stays a zombie, so
   that the session's number stays its own. `mindal-host --end <pid> <ms since 1970>` (Windows) ends a process only when it was there at
-  that time, and exits with 1 when it cannot tell; `--running <pid>:<ms>…` prints those that were and still run (for tests). `socket/` listens: a Unix socket or a named pipe that only the user can open.
+  that time, and exits with 1 when it cannot tell; `--created <pid>…` prints when each that runs was made (for tests). `socket/` listens: a Unix socket or a named pipe that only the user can open.
 - Mindal's side of `mindal-host` (`src/core/session-backend.ts`; `SessionHost` is its only user):
   - `HostBackend.start` copies the program into the data folder once per run of Mindal
     (`copyHostProgram`: `<dataDir>/host/<hash of the content>/`, written beside its place and
@@ -2452,8 +2452,8 @@ tests/
                         `HostClient`: a client that keeps every frame and sends anything; `readPid()`,
                         `parsePid()`
   processes.ts          `TestProcesses`: the processes that a test asks about or ends, each noted with its
-                        start (on Windows with the time of the note, asked through `mindal-host --running`
-                        and `--end`), so that no later one with its PID is taken for it; `removeFolder()`:
+                        start (on Windows asked through `mindal-host --created`, and ended with
+                        `--end`), so that no later one with its PID is taken for it; `removeFolder()`:
                         waits until nobody holds a test's folder, and says on Windows who does
   fake-backend.ts       `FakeBackend`, a `SessionBackend` without processes: a test says what a
                         session's program does (`FakeProcess`)
