@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { removeFolder, TestProcesses } from '../processes';
+import { isAsKnown, removeFolder, TestProcesses } from '../processes';
 import { sanitizedEnv } from '../test-env';
 
 const windows = process.platform === 'win32';
@@ -64,6 +64,13 @@ describe('a noted process', () => {
       expect(() => processes.note(pid, { commandLine: 'something else' })).toThrow('is another one by now');
     }
     expect(() => processes.signal(pid!, 'SIGKILL')).toThrow('was not noted');
+  });
+
+  it.runIf(!windows)('may be about to end, when the system no longer shows its command line', () => {
+    const isIt = (commandLine: string, parent = 5): boolean => isAsKnown({ start: 'then', parent, commandLine }, { parent: 5, commandLine: '/tmp/a' });
+    expect(['node /tmp/a', '', '<defunct>', '(node)', '(my program)'].map((line) => isIt(line))).toEqual([true, true, true, true, true]);
+    expect(['node /tmp/b', '(node) /tmp/b', 'sh (b)'].map((line) => isIt(line))).toEqual([false, false, false]);
+    expect(isIt('(node)', 6)).toBe(false);
   });
 });
 

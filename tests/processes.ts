@@ -106,10 +106,11 @@ function running(processes: readonly Noted[]): Noted[] {
 /** Ends a process of Windows that was found running with this start. */
 const endArgs = ({ pid, proof }: Noted): string[] => ['--end', String(pid), String(windowsStartMs(proof!))];
 
-function isAsKnown({ start, parent, commandLine }: Row, known: Known): boolean {
+export function isAsKnown({ start, parent, commandLine }: Row, known: Known): boolean {
   if (windows) return known.thereAt === undefined || windowsStartMs(start) <= known.thereAt;
-  // One that has ended and is not waited for yet has no command line any more.
-  const isUnknown = ['', '<defunct>'].includes(commandLine!.trim());
+  // One that has ended and is not waited for yet has no command line any more; while it is ending,
+  // `ps` of macOS shows its name in brackets.
+  const isUnknown = /^(<defunct>|\(.*\))?$/.test(commandLine!.trim());
   return (known.parent === undefined || parent === known.parent) && (known.commandLine === undefined || isUnknown || commandLine!.includes(known.commandLine));
 }
 
