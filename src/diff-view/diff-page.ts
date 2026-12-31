@@ -2,7 +2,7 @@
 // process of its own, and asks the page's own URL for the diff. `@pierre/diffs` draws it, only the
 // rows in view. Every 500 ms the page asks whether there is another diff or the terminal's look
 // changed; it takes a new diff in place, with the reader's place and choices kept.
-import { CodeView, preloadHighlighter, registerCustomCSSVariableTheme, type CodeViewDiffItem, type CodeViewOptions, type SearchPanelView, type SearchSession } from '@pierre/diffs';
+import { CodeView, DiffHunksRenderer, preloadHighlighter, registerCustomCSSVariableTheme, type CodeViewDiffItem, type CodeViewOptions, type FileDiffMetadata, type SearchPanelView, type SearchSession } from '@pierre/diffs';
 import { matchesAccelerator } from '../preload/commands';
 import { findControls, findKey } from '../viewer-page/find-bar';
 import { rowHeightOf } from '../viewer-page/row-geometry';
@@ -30,6 +30,21 @@ registerCustomCSSVariableTheme(THEME, {});
 
 /** Shiki's JavaScript engine: the page's policy runs no WebAssembly, and the bundle has none. */
 const HIGHLIGHTER = 'shiki-js';
+
+/**
+ * Has the library make the rows of plain text as it draws them, which it does for lines without a
+ * ready row. By itself it makes all of a file's at once, 72 MB for 121,000 lines, and the more the page
+ * holds the later the browser collects the rows scrolled away. The method is private: the E2E of the
+ * page's memory sees when a new version of the library changes it.
+ */
+const rendering = DiffHunksRenderer.prototype as unknown as {
+  renderDiffWithHighlighter(diff: FileDiffMetadata, highlighter: unknown, plain?: boolean, lazy?: boolean): unknown;
+};
+const { renderDiffWithHighlighter } = rendering;
+rendering.renderDiffWithHighlighter = function (diff, highlighter, plain, lazy) {
+  const rowsOf = plain ? { ...diff, hunks: [], additionLines: [], deletionLines: [] } : diff;
+  return renderDiffWithHighlighter.call(this, rowsOf, highlighter, plain, lazy);
+};
 
 /** The page's look inside the library's shadow roots, where the page's own CSS does not reach. */
 const SHADOW_CSS = `
@@ -591,14 +606,12 @@ async function follow(info: DiffInfo): Promise<void> {
 
 let asking = false;
 
-async function poll(): Promise<void> {
+/** Asks the server, one question at a time: a diff that takes longer than a poll to come is asked for once. */
+async function ask(question: () => Promise<void>): Promise<void> {
   if (asking) return;
   asking = true;
   try {
-    const response = await fetch('?info', { cache: 'no-store' });
-    // The viewer is closed.
-    if (response.status === 404) clearInterval(timer);
-    else if (response.ok) await follow((await response.json()) as DiffInfo);
+    await question();
   } catch (error) {
     // The next poll asks again.
     console.error(error);
@@ -607,11 +620,17 @@ async function poll(): Promise<void> {
   }
 }
 
+async function poll(): Promise<void> {
+  const response = await fetch('?info', { cache: 'no-store' });
+  // The viewer is closed.
+  if (response.status === 404) clearInterval(timer);
+  else if (response.ok) await follow((await response.json()) as DiffInfo);
+}
+
 const start = JSON.parse(document.getElementById('start')!.textContent!) as DiffInfo;
 applyLook(start.look);
 bar.showChoices(twoColumns, wrapping);
 view.setup(root);
 if (document.hasFocus()) focusText();
-// A poll asks again for what did not come.
-follow(start).catch(console.error);
-const timer = setInterval(() => void poll(), POLL_MS);
+void ask(() => follow(start));
+const timer = setInterval(() => void ask(poll), POLL_MS);

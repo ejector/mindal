@@ -13,7 +13,8 @@
 // in one and two columns: the code alone is copied, also once its rows are out of view, over a
 // collapsed file and after the command's next run (screenshots of both). A line by a triple click, a
 // cut line with its end, wrapped lines; a click selects nothing, and a drag scrolls from inside the edges.
-// A diff of over 100,000 lines, in many files and in one: the time until it shows and the page's memory.
+// A diff of over 100,000 lines, in many files and in one: the time until it shows and the page's memory,
+// also while PageDown is held.
 import { expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import { ansiColor, DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
@@ -1155,5 +1156,29 @@ for (const [where, files, changes] of [['800 files', 800, 11], ['one file', 1, 8
     await expect.poll(async () => (await view(frame)).lines.at(-1)).toMatch(/^ ?const value/);
     // What was scrolled away counts until the browser has collected it. Only on macOS, as for the large log.
     if (mac) await expect.poll(() => pageMemory(app), { timeout: 30_000 }).toBeLessThan(500);
+    if (!mac || files > 1) return;
+
+    // Also with PageDown held for 12 seconds, when the browser collects less than is scrolled away.
+    await window.keyboard.press('Home');
+    await expect.poll(() => at(frame)).toBe('8,800 changes');
+    let most = 0;
+    let holding = true;
+    const watching = (async () => {
+      while (holding) {
+        most = Math.max(most, await pageMemory(app));
+        await window.waitForTimeout(100);
+      }
+    })();
+    const pressed = Date.now();
+    while (Date.now() - pressed < 12_000) {
+      await window.keyboard.down('PageDown');
+      await window.waitForTimeout(33);
+    }
+    await window.keyboard.up('PageDown');
+    holding = false;
+    await watching;
+    await expect.poll(() => at(frame)).toMatch(/^[\d,]+ of 8,800$/);
+    // About 320 MB; with the rows of all lines made at once, the library's own way, 517 MB.
+    expect(most).toBeLessThan(420);
   });
 }
