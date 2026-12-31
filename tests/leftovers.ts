@@ -11,18 +11,28 @@ import { removeFolder, TestProcesses } from './processes';
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** A process that was found, and a time at which its PID was its own: the start of the look. */
+/** A process that was found, and a time at which its PID was its own: the start of the last look, when an earlier one had found it already. */
 export type Leftover = ProcessEntry & { thereAt: number };
 
-/** The processes, other than this one, whose command line contains `text`; those that end soon are waited for. */
+/**
+ * The processes, other than this one, whose command line contains `text`; those that end soon are
+ * waited for. It looks twice at least before it names one: one that is new may have been made after
+ * the start of a look, and `thereAt` would tell of whoever had its PID before.
+ */
 export async function leftovers(text: string, timeoutMs = 5000): Promise<Leftover[]> {
   const table = createProcessTableReader();
-  for (const end = Date.now() + timeoutMs; ; await wait(200)) {
+  const nameOf = ({ pid, commandLine }: ProcessEntry): string => `${pid} ${commandLine}`;
+  let known = new Set<string>();
+  for (let end = Date.now() + timeoutMs, more = 3; ; await wait(200)) {
     const thereAt = Date.now();
     const entries = await table.readFresh();
     if (!entries) throw new Error('The process table cannot be read: nobody knows whether the tests left something running');
     const found = entries.filter((entry) => entry.pid !== process.pid && entry.commandLine.includes(text));
-    if (found.length === 0 || Date.now() > end) return found.map((entry) => ({ ...entry, thereAt }));
+    // Where others start again and again, the new ones are told as well: who ends them finds that they are too young.
+    if (found.length === 0 || (Date.now() >= end && (found.every((entry) => known.has(nameOf(entry))) || --more === 0))) {
+      return found.map((entry) => ({ ...entry, thereAt }));
+    }
+    known = new Set(found.map(nameOf));
   }
 }
 
