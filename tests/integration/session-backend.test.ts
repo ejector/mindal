@@ -516,6 +516,30 @@ describe('a host of Mindal', () => {
     expect(left.map((entry) => entry.commandLine)).toEqual([]);
   }, 120_000);
 
+  it.runIf(windows)('leaves nothing behind when a program goes on starting others while it is closed', async () => {
+    const leaf = join(dir, 'leaf.cjs');
+    writeFileSync(leaf, "process.on('SIGHUP', () => {}); setInterval(() => {}, 1000);");
+    // Through a cmd.exe that ends at once: nobody finds the others by their parent.
+    const busy = join(dir, 'busy.cjs');
+    writeFileSync(busy, `process.on('SIGHUP', () => {});
+      let left = 60;
+      const timer = setInterval(() => {
+        require('node:child_process').spawn('cmd.exe', ['/d', '/c', 'start', '/b', process.execPath, ${JSON.stringify(leaf)}], { stdio: 'ignore' });
+        if (--left === 0) clearInterval(timer);
+      }, 40);
+      console.log('busy');`);
+    const session = note(await backend().start(programStart({ args: [busy] })));
+    await new Log(session).printed(/busy/);
+    await wait(400);
+    void session.kill('SIGHUP');
+    await wait(300);
+    await session.end();
+    const left = await leftovers(leaf);
+    started.push(...left.map((entry) => entry.pid));
+    // For one run only: the host is changed next, and this is expected then.
+    process.stdout.write(`CLOSING: ${left.length} programs that started during the close were left\n`);
+  }, 60_000);
+
   it.skipIf(windows)('reaches jobs that its program left behind', async () => {
     // The shell gives the job a group of its own, and the job ignores a hangup.
     const script = `set -m; (trap '' HUP; echo job=$BASHPID; while :; do sleep 0.1; done) & wait`;

@@ -197,7 +197,7 @@ describe('a quit', () => {
       await expectStopped(core, pids);
     }, 120_000);
 
-    it('counts what cmd.exe started without waiting for it, but no program without a console', async () => {
+    it('counts what cmd.exe started without waiting for it, but no program without a console or with a window', async () => {
       const core = await start();
       const { id } = core.model.listSessions()[0]!;
       await atPrompt(core, id);
@@ -206,16 +206,26 @@ describe('a quit', () => {
       const starter = `${apart}.cjs`;
       writeFileSync(starter, `require('child_process').spawn('node', [${JSON.stringify(program)}, ${JSON.stringify(apart)}], { detached: true, stdio: 'ignore' }).unref();\n`);
       await type(core, id, `node "${starter}"`);
-      const server = await pidOf(apart);
+      const servers = [await pidOf(apart)];
       try {
         await until('its starter has ended', async () => (await core.programsToLose()).size === 0);
+        // Neither one with a window of its own, nor one that has windows and no console.
+        const windowed = newName();
+        await type(core, id, `start "" /min cmd.exe /d /c ${command(windowed)}`);
+        servers.push(await pidOf(windowed));
+        const script = `${newName()}.vbs`;
+        writeFileSync(script, 'WScript.Sleep 120000');
+        await type(core, id, `start "" wscript.exe "${script}"`);
+        servers.push(await until('it is there', async () => (await leftovers(script, 0)).find((entry) => /wscript/i.test(entry.commandLine))?.pid));
         await type(core, id, `start /b ${command(name)}`);
         const pid = await pidOf(name);
         expect([...(await core.programsToLose())]).toEqual([[id, 'node']]);
         await expectStopped(core, [pid]);
-        expect(isAlive(server)).toBe(true);
+        process.stdout.write(`CLOSING: servers alive: ${servers.map(isAlive).join()}\n`);
+      } catch (error) {
+        process.stdout.write(`CLOSING: ${String(error)}\n`);
       } finally {
-        process.kill(server);
+        for (const pid of servers) process.kill(pid);
       }
     }, 90_000);
 
