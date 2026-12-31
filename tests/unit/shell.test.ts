@@ -337,6 +337,18 @@ describe('isMissingOnWindows', () => {
     expect(missingWith('ENOTDIR')).toBe(true);
   });
 
+  it('looks into the relative and the quoted folders of the PATH, and is false for an entry that cannot be told', () => {
+    const stat = (path: string): { isFile(): boolean } => {
+      if (['C:\\work\\bin\\foo.EXE', 'C:\\my tools\\bar.EXE', 'C:\\root\\baz.EXE'].includes(path)) return { isFile: () => true };
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    };
+    const missingOn = (name: string, Path: string): boolean => isMissingOnWindows(`${name} x`, 'C:\\work', { Path }, stat);
+    for (const path of ['.\\bin', 'bin', '"bin"', 'C:\\nowhere;.\\bin\\']) expect([path, missingOn('foo', path), missingOn('bar', path)]).toEqual([path, false, true]);
+    for (const path of ['"C:\\my tools"', 'C:\\"my tools"', 'C:\\nowhere;"C:\\my tools\\"']) expect([path, missingOn('bar', path), missingOn('foo', path)]).toEqual([path, false, true]);
+    expect(missingOn('baz', '\\root')).toBe(false);
+    for (const path of ['"C:\\a;b"', 'D:bin', '"D:bin"', 'D:']) expect([path, missingOn('nosuch', path)]).toEqual([path, false]);
+  });
+
   it.runIf(process.platform === 'win32')('finds a program in the folder, on the PATH and by its path, with the extensions of PATHEXT', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mindal-missing-'));
     writeFileSync(join(dir, 'tool.cmd'), '');

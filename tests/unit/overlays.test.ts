@@ -207,7 +207,7 @@ describe('the end of its program', () => {
     machine.backend.silent.add(overlay.id);
     await program.loseConnection();
     await vi.waitFor(() => expect(machine.get(session).overlay).toMatchObject({ state: 'exited', exitCode: null }));
-    expect(await textOf(machine, overlay.id)).toMatch(/does not answer.*\n\n?\[Program lost\. Press any key to close\]$/s);
+    expect(await textOf(machine, overlay.id)).toMatch(/does not answer\. Its program may still be running; closing this ends it\.\n\n?\[Program lost\. Press any key to close\]$/);
     expect(program.ended).toBe(false);
     await machine.call('overlay.close', { session });
     await vi.waitFor(() => expect(program.ended).toBe(true));

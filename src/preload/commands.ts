@@ -303,7 +303,8 @@ export function canonicalAccelerator(text: string): string | null {
  * Cmd+key is Cmd+W) or, for the punctuation, a dead key (US International's `'`). Two cases where the character says nothing about the key:
  * - Alt on macOS makes another character of it (Alt+G types `©`, Alt+S `ß`, Alt+E waits for a
  *   second key): the physical key counts then, unless a Latin letter was typed (for punctuation:
- *   any ASCII character). Elsewhere Ctrl+Alt is AltGr, and what it types is the program's.
+ *   any ASCII character). Elsewhere Ctrl+Alt is AltGr, and a symbol that it types on one of these keys
+ *   is the program's. For the keys of the user's commands `typesAnother` says so of the other keys too.
  * - Shift makes another character of the punctuation (Shift+, types `<`): the physical key alone
  *   counts, unless a Latin letter is on it.
  * Digits, brackets, `=`, `-`, `\`, the arrows, the keypad's + and -, Tab, Enter and Space match the
@@ -345,13 +346,30 @@ function typesWithShift(event: KeyLike, platform: string): boolean {
 }
 
 /**
+ * Whether a press with Ctrl+Alt off macOS, which is AltGr, types a character other than that of the
+ * accelerator's key: it is the program's then (German AltGr+7 types `{`, Polish AltGr+A `ą`). For every
+ * key of a user's command that types something: letters, digits, `[ ] = - \`, the punctuation and
+ * Space. Two characters are the key's own too: a letter of another script than Latin (a Cyrillic layout
+ * gives U+043F on the `KeyG` key), and with Shift anything on a key without a letter, as each layout
+ * has its own there (Shift+7 types `&` or `/`). A dead key types nothing yet.
+ */
+function typesAnother(event: KeyLike, accelerator: string, platform: string): boolean {
+  if (platform === 'darwin' || !event.ctrlKey || !event.altKey || !/^.$/u.test(event.key)) return false;
+  const name = accelerator.slice(accelerator.lastIndexOf('+') + 1).toLowerCase();
+  if (event.shiftKey && !/^[a-z]$/.test(name)) return false;
+  if (/^\p{L}$/u.test(event.key) && !/^\p{Script=Latin}$/u.test(event.key)) return false;
+  return event.key.toLowerCase() !== (name === 'space' ? ' ' : name);
+}
+
+/**
  * The one of the user's keys (canonical accelerators) that the event is, or null. Mindal's own keys
- * are asked for before (`commandFor`). An exact match (`matchesAccelerator`) wins; without one, a Shift
+ * are asked for before (`commandFor`). A press that types another character with AltGr is none
+ * (`typesAnother`). An exact match (`matchesAccelerator`) wins; without one, a Shift
  * that the layout needs for a punctuation character does not count, so that `Ctrl+/` can be pressed on
  * a German layout (Shift+7) unless `Ctrl+Shift+7` is a key of the user's too.
  */
 export function fittingAccelerator(event: KeyLike, accelerators: readonly string[], platform: string): string | null {
-  const exact = accelerators.find((accelerator) => matchesAccelerator(event, accelerator, platform));
+  const exact = accelerators.find((accelerator) => matchesAccelerator(event, accelerator, platform) && !typesAnother(event, accelerator, platform));
   if (exact !== undefined) return exact;
   if (!typesWithShift(event, platform)) return null;
   // Field by field: a spread of a KeyboardEvent copies none of them.

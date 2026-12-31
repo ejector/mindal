@@ -472,16 +472,23 @@ const CMD_COMMANDS = new Set([
 
 /**
  * Whether the one program that a command line of cmd.exe names is certainly not there: neither in
- * the folder nor on the PATH of `env`, with none of the PATHEXT extensions. False when the line does
- * not simply name a program: a command of cmd.exe itself, a variable, a redirection, a `/` (cmd.exe
- * ends an unquoted name there: `ipconfig/all`). `stat` is for tests.
+ * the folder nor on the PATH of `env` (its relative entries start from the folder), with none of the
+ * PATHEXT extensions. False when the line does not simply name a program: a command of cmd.exe itself,
+ * a variable, a redirection, a `/` (cmd.exe ends an unquoted name there: `ipconfig/all`); and when the
+ * PATH has an entry that cannot be told: a `;` in quotes, a folder relative to a drive (`D:bin`).
+ * `stat` is for tests.
  */
 export function isMissingOnWindows(command: string, cwd: string, env: Env, stat: (path: string) => { isFile(): boolean } = statSync): boolean {
   const { program } = execPlan(command, 'win32');
   if (program === null || !namesItsProgram(command, 'win32') || /[%^<>@/]/.test(program)) return false;
   if (CMD_COMMANDS.has(/^[a-z]+(?![\w-])/i.exec(program)?.[0].toLowerCase() ?? '')) return false;
   const path = /[\\:]/.test(program) ? win32.resolve(cwd, program) : null;
-  const folders = path === null ? `${cwd};${getEnv(env, 'PATH', 'win32') ?? ''}` : win32.dirname(path);
+  let folders: string;
+  if (path === null) {
+    const entries = (getEnv(env, 'PATH', 'win32') ?? '').split(';').filter(Boolean);
+    if (entries.some((entry) => entry.split('"').length % 2 === 0 || /^"?[a-z]:(?![\\/])/i.test(entry))) return false;
+    folders = [cwd, ...entries.map((entry) => win32.resolve(cwd, entry.replaceAll('"', '')))].join(';');
+  } else folders = win32.dirname(path);
   const name = path === null ? program : win32.basename(path);
   for (const candidate of executableCandidates(name, { ...env, [pathKey(env, 'win32')]: folders }, 'win32')) {
     try {

@@ -405,7 +405,8 @@ their keys and the Commands menu; plan and decisions in
   such as `exit`, `eval` and `exec`: `SH_ONLY`). Windows:
   `cmd.exe /d /s /c "<command>"`, exit 9009 reported as 127 with the same message, and so is any
   code but 0 of a line that names one program which is certainly not there (`isMissingOnWindows`: `/c`
-  may report it with 1; a file that cannot be looked at, and a name with a `/`, count as there).
+  may report it with 1; a file that cannot be looked at, a name with a `/`, and any name with a PATH
+  entry that cannot be told, count as there).
 - **Environment:** shell sessions start from the process environment, exec sessions from the
   login environment captured once (`<shell> -l -i -c 'env -0'` between random markers, accepted
   as soon as the closing marker arrives, 10 s timeout, any failure → the process environment). Both are sanitized (no `CLAUDECODE`,
@@ -1801,7 +1802,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down, leaves the programs running and exits
   characters (`©`; not off macOS, where Ctrl+Alt is AltGr), and for the punctuation with Shift or on
   a dead key. Of the keys of the user's commands `fittingAccelerator` gives the one that a press is:
   an exact match first, else without a Shift that the layout needs for that punctuation (German Shift+7
-  types `/`, so Ctrl with it is `Ctrl+/`). Digits, brackets and Tab match
+  types `/`, so Ctrl with it is `Ctrl+/`), and off macOS none for a press with Ctrl+Alt that types
+  another character than the key's (`typesAnother`: German AltGr+7 types `{`). Digits, brackets and Tab match
   the physical key (`\`, the arrows, Enter and Space too). Shift+Enter (Shift alone, on every OS) sends `ESC CR` (`\x1b\r`, `keyInput()`
   in `shortcuts.ts`) instead of `\r`: Claude Code reads it as a new line in its prompt (the bytes
   its `/terminal-setup` makes VS Code send; xterm.js 6 has no kitty keyboard protocol). The same

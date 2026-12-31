@@ -191,6 +191,46 @@ describe('fittingAccelerator', () => {
     expect(fittingAccelerator(key('KeyG', { ctrlKey: true }), [], 'linux')).toBeNull();
   });
 
+  it("leaves what AltGr types to the program off macOS, whatever the key, but not to Mindal's own shortcuts", () => {
+    const altGr = { ctrlKey: true, altKey: true };
+    const fits = (code: string, typed: string, name: string, platform: string, mods = {}): boolean =>
+      fittingAccelerator(key(code, { ...altGr, ...mods }, typed), [`Ctrl+Alt+${name}`], platform) !== null;
+    for (const platform of ['linux', 'win32']) {
+      for (const [code, typed, name] of [
+        ['Digit7', '{', '7'], // German
+        ['Digit0', '}', '0'], // German
+        ['Digit3', '#', '3'], // AZERTY
+        ['BracketLeft', '«', '['], // US International
+        ['BracketRight', '~', ']'], // German
+        ['Equal', '}', '='], // AZERTY
+        ['Minus', '\\', '-'], // German
+        ['Backslash', '¬', '\\'], // US International
+        ['KeyA', 'ą', 'A'], // Polish
+        ['Semicolon', 'ł', ';'],
+        ['Space', '\u00a0', 'Space'],
+      ] as const) {
+        expect(fits(code, typed, name, platform), `${platform} ${code} ${typed}`).toBe(false);
+        expect(fits(code, name === 'Space' ? ' ' : name.toLowerCase(), name, platform), `${platform} ${name}`).toBe(true);
+      }
+      expect(fits('KeyA', 'Ą', 'Shift+A', platform, { shiftKey: true })).toBe(false);
+      expect(fits('KeyA', 'A', 'Shift+A', platform, { shiftKey: true })).toBe(true);
+      // With Shift a key without a letter types another character on every layout.
+      expect(fits('Digit7', '&', 'Shift+7', platform, { shiftKey: true })).toBe(true);
+      expect(fits('BracketLeft', '{', 'Shift+[', platform, { shiftKey: true })).toBe(true);
+      // Keys that type nothing, and a layout of another script.
+      expect(fits('ArrowUp', 'ArrowUp', 'Up', platform)).toBe(true);
+      expect(fits('F5', 'F5', 'F5', platform)).toBe(true);
+      expect(fits('KeyG', '\u043f', 'G', platform)).toBe(true);
+      expect(fits('BracketLeft', '\u0445', '[', platform)).toBe(true);
+      // Only Ctrl and Alt together are AltGr.
+      expect(fittingAccelerator(key('Digit7', { ctrlKey: true }, 'è'), ['Ctrl+7'], platform)).toBe('Ctrl+7');
+      expect(fittingAccelerator(key('Digit7', { altKey: true }, 'è'), ['Alt+7'], platform)).toBe('Alt+7');
+      // The matcher of Mindal's own shortcuts is as it was.
+      expect(matchesAccelerator(key('Digit7', altGr, '{'), 'Ctrl+Alt+7', platform)).toBe(true);
+    }
+    expect(fits('Digit7', '¶', '7', 'darwin')).toBe(true);
+  });
+
   it('reads an event whose fields are getters, as those of a KeyboardEvent are', () => {
     class Press {
       get key(): string { return '/'; }

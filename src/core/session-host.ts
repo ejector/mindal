@@ -1577,12 +1577,14 @@ export class SessionHost {
   /**
    * The process of a session is there, or may be, and cannot be used: the session has exited and
    * shows its saved history and the reason. Its program may work on, so nothing but a close of the
-   * session ends it.
+   * session ends it. An overlay is closed by any key, and the next start does not try it again.
    */
   letAlone(session: HostedSession, found: UnreachableSession, history: string): void {
     if (session.killed) return session.goWithout(history, null, found);
-    const line = `mindal: ${found.reason}. Its program may still be running: start Mindal again to try once more, or close the session to end it.`;
-    session.goWithout(history, `\x1b[0m\r\n${line}`, found);
+    const advice = session.covers
+      ? 'Its program may still be running; closing this ends it.'
+      : 'Its program may still be running: start Mindal again to try once more, or close the session to end it.';
+    session.goWithout(history, `\x1b[0m\r\nmindal: ${found.reason}. ${advice}`, found);
     this.report('onLetAlone', session.id);
   }
 
