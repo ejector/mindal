@@ -3,7 +3,7 @@
 // host are in `session-backend.test.ts`.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +13,7 @@ import { encodeFrame, FrameDecoder, FROM, TO, type Frame, type HostFile } from '
 import { HostBackend } from '../../src/core/session-backend';
 import type { TerminalTheme } from '../../src/core/terminal-theme';
 import { HOST_PROGRAM, until } from '../host-process';
-import { TestProcesses } from '../processes';
+import { removeFolder, TestProcesses } from '../processes';
 import { sanitizedEnv } from '../test-env';
 
 const windows = process.platform === 'win32';
@@ -29,7 +29,7 @@ beforeEach(() => {
 afterEach(async () => {
   vi.restoreAllMocks();
   for (const server of servers) await server.close();
-  rmSync(dir, { recursive: true, force: true });
+  await removeFolder(dir);
 });
 
 /**

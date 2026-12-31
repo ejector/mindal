@@ -11,6 +11,7 @@ import { ConnectionLostError, MindalClient, NotRunningError } from '../../src/cl
 import type { AppSettings, EventMessage, Session, SettingsState, Workspace } from '../../src/core/protocol';
 import { DEFAULT_SETTINGS_TEXT, SETTINGS } from '../../src/core/settings';
 import { DEFAULT_TERMINAL_FONT_FAMILY, defaultSettings, showValue } from '../../src/core/settings-table';
+import { removeFolder } from '../processes';
 import { CLI, runProcess, startRunCore, type ProcessResult, type RunCore } from '../run-core-process';
 import { claudeEnv, homeEnv, sanitizedEnv } from '../test-env';
 
@@ -59,7 +60,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await core?.stop();
-  rmSync(root, { recursive: true, force: true });
+  await removeFolder(root);
 });
 
 async function waitForRead(args: string[], needle: RegExp): Promise<string> {

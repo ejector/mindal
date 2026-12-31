@@ -9,7 +9,7 @@ import { startCore, type Core } from '../../src/core/core';
 import type { SavedSession } from '../../src/core/model';
 import type { Session } from '../../src/core/protocol';
 import { hostBackend, parsePid, until } from '../host-process';
-import { TestProcesses } from '../processes';
+import { removeFolder, TestProcesses } from '../processes';
 import { RUN_CORE, runProcess, startRunCore, type RunCore } from '../run-core-process';
 import { claudeEnv, homeEnv } from '../test-env';
 
@@ -24,7 +24,7 @@ afterEach(async () => {
   core = null;
   await processes.endAll();
 });
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => removeFolder(root));
 
 function newRoot(): string {
   const dir = join(root, `r${++counter}`);
