@@ -211,13 +211,16 @@ test('Close Session closes the overlay, then the viewer under it, then the sessi
   await expect.poll(() => frameFocused(app)).toBe(true);
   await sendKey(app, CLOSE_SESSION);
   await expect.poll(() => viewerState(window, id)).toBeNull();
-  await open(id, program);
+  const { id: above } = await open(id, program);
   await expect.poll(() => focused(window, id)).toBe(true);
+  // Closed below only once its program runs: one that is just starting could outlive the close.
+  const next = await pidOf(window, above);
   expect((await mindal(dataDir, ['view', 'open', id, page])).code).toBe(0);
   await expect.poll(() => viewerState(window, id)).toMatchObject({ shown: true, focused: false });
   expect(await focused(window, id)).toBe(true);
   await closeSession(window);
   await expect.poll(() => overlayState(window, id)).toBeNull();
+  await expect.poll(() => isAlive(next)).toBe(false);
   await expect.poll(() => frameFocused(app)).toBe(true);
   await sendKey(app, CLOSE_SESSION);
   await expect.poll(() => viewerState(window, id)).toBeNull();

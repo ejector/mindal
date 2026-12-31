@@ -2,7 +2,7 @@
 // there, their folder and environment, `block` over the agent API, a hook's report from inside, and
 // that no quit and no killed Mindal leaves one behind. Then the same through the bundled CLI:
 // `mindal overlay open` and `close`, their output and exit codes.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -116,10 +116,21 @@ const isOpen = (core: Core): boolean => first(core).overlay !== null;
 /** A program that runs on with another one (`STAY`): its command line, and both PIDs once they run. */
 function staying(): { command: string; pids: () => Promise<number[]> } {
   const name = join(root, `p${++counter}`);
-  const pidOf = (file: string): Promise<number> => until('it runs', () => existsSync(`${file}.pid`) && Number(readFileSync(`${file}.pid`, 'utf8')), 60_000);
+  // The file is there, empty, a moment before its text is: 0 is no PID (and always there for `isAlive`).
+  const pidOf = (file: string): Promise<number> => until('it runs', () => existsSync(`${file}.pid`) && (Number(readFileSync(`${file}.pid`, 'utf8')) || false), 60_000);
   return { command: node(STAY, name), pids: () => Promise.all([pidOf(name), pidOf(`${name}-child`)]) };
 }
-const expectGone = (pids: number[]): Promise<unknown> => until('they are gone', () => pids.every((pid) => !isAlive(pid)));
+/** Waits until the processes are gone; the error says what is still there (a zombie counts), and what the last run-core wrote. */
+async function expectGone(pids: number[]): Promise<void> {
+  try {
+    await until('they are gone', () => pids.every((pid) => !isAlive(pid)));
+  } catch (error) {
+    const left = pids.filter(isAlive);
+    const ps = windows ? null : spawnSync('ps', ['-ww', '-o', 'pid,ppid,pgid,stat,args', '-p', left.join(',')], { encoding: 'utf8' });
+    const said = [ps && `ps:\n${ps.stdout}${ps.stderr}`, runCore && `run-core's stderr:\n${runCore.stderr()}`].filter(Boolean);
+    throw new Error([`${(error as Error).message}: ${left.join(', ')} of ${pids.join(', ')} still there`, ...said].join('\n'));
+  }
+}
 
 describe('an overlay with a real program', () => {
   it('runs in the folder that it is given, or in that of its session, and names that session', async () => {
@@ -200,10 +211,13 @@ describe('an overlay with a real program', () => {
     expect(first(core)).toMatchObject({ status: { state: 'idle' }, bar: [] });
     expect(core.model.claudeSessionOf(id)).toBeNull();
     // The same reports of the session's own program do.
-    const own = (await core.dispatch('session.create', { workspace: first(core).workspace, exec: `${node(REPORT)} && ${node(STAY, join(root, `p${++counter}`))}` })) as Session;
+    const { command, pids } = staying();
+    const own = (await core.dispatch('session.create', { workspace: first(core).workspace, exec: `${node(REPORT)} && ${command}` })) as Session;
     await until('its bar is drawn', () => core.model.getSession(own.id)!.bar.length > 0, 60_000);
     expect(core.model.getSession(own.id)!.status.state).toBe('working');
     expect(core.model.claudeSessionOf(own.id)).toBe('aaaaaaaa-1111-4111-8111-111111111111');
+    // The test's end ends only programs that have started.
+    await pids();
   }, 120_000);
 
   it.each(['leave', 'stop'] as const)('ends with Mindal (%s), and who waits for it learns that Mindal quits', async (how) => {
@@ -326,20 +340,22 @@ describe('mindal overlay', () => {
   it.each(['the overlay', 'its session'])('says with --block that %s was closed before the program ended', async (what) => {
     const core = await start();
     const { id } = (await core.dispatch('session.create', { workspace: 'default' })) as Session;
-    const isRunning = (): Promise<unknown> => until('it is open', () => core.model.getSession(id)?.overlay);
-    const close = (): Promise<unknown> => core.dispatch(what === 'the overlay' ? 'overlay.close' : 'session.close', { session: id });
-    const text = cli(core.dataDir, ['open', id, staying().command, '--block']);
-    await isRunning();
+    // Closed only once its programs run: one that is just starting could outlive the close.
+    const close = async (pids: () => Promise<number[]>): Promise<void> => {
+      await until('it is open', () => core.model.getSession(id)?.overlay);
+      const running = await pids();
+      await core.dispatch(what === 'the overlay' ? 'overlay.close' : 'session.close', { session: id });
+      await expectGone(running);
+    };
+    const { command, pids } = staying();
+    const text = cli(core.dataDir, ['open', id, command, '--block']);
+    await close(pids);
+    expect(await text).toEqual({ code: 1, stdout: '', stderr: 'mindal: The overlay was closed before its program ended\n' });
     if (what === 'the overlay') {
-      await close();
-      expect(await text).toEqual({ code: 1, stdout: '', stderr: 'mindal: The overlay was closed before its program ended\n' });
-      const json = cli(core.dataDir, ['open', id, staying().command, '--block', '--json']);
-      await isRunning();
-      await close();
+      const next = staying();
+      const json = cli(core.dataDir, ['open', id, next.command, '--block', '--json']);
+      await close(next.pids);
       expect(await json).toEqual({ code: 1, stdout: '{"exitCode":null,"closed":true}\n', stderr: '' });
-    } else {
-      await close();
-      expect(await text).toEqual({ code: 1, stdout: '', stderr: 'mindal: The overlay was closed before its program ended\n' });
     }
   }, 120_000);
 

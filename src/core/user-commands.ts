@@ -62,7 +62,7 @@ export function userCommands(entries: readonly CommandEntry[] | null, platform: 
     const name = textField(entry, 'name');
     const run = textField(entry, 'run');
     // The name is a menu item's label and part of messages: one line, no control characters.
-    const usable = typeof name === 'string' && !/[\x00-\x1f\x7f]/.test(name);
+    const usable = typeof name === 'string' && !/[\p{Cc}\u2028\u2029]/u.test(name);
     const shown = usable ? `command ${JSON.stringify(name)}` : place;
     for (const field of entry.keys()) if (!FIELDS.includes(field)) report(shown, `unknown field ${JSON.stringify(field)}; it is ignored`);
     if (name === null) report(shown, 'no name; it is left out');

@@ -5,7 +5,7 @@
 // program nor cancels them, so the rest (copy, paste, ⌘Q…) reach the menu. No DOM here
 // (unit-tested with plain objects). Also: the bytes of keys the terminal sends itself
 // (Shift+Enter), and which input flashes the lock line.
-import { appAccelerators, FULL_SCREEN_ACCELERATOR, matchesAccelerator, type KeyLike } from '../preload/commands';
+import { acceleratorFor, appAccelerators, FULL_SCREEN_ACCELERATOR, matchesAccelerator, RENAME_KEY, type KeyLike } from '../preload/commands';
 import { isReport, UNLOCK_KEY } from '../preload/messages';
 
 // The key matcher lives in `commands.ts` (main matches a viewer frame's keys with it too).
@@ -34,7 +34,7 @@ export function isTypingKey(event: KeyLike, platform: string): boolean {
 /** The key that renames the item selected in the sidebar while the sidebar has focus. */
 export function isRenameKey(event: KeyLike, platform: string): boolean {
   if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return false;
-  return platform === 'darwin' ? event.key === 'Enter' : event.key === 'F2';
+  return event.key === acceleratorFor(RENAME_KEY, platform);
 }
 
 /**

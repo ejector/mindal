@@ -78,17 +78,18 @@ describe('the commands in settings.yaml', () => {
     }
   });
 
-  it('leaves Mindal its own keys, those of the menu roles and of the panes too, however they are written', () => {
+  it('leaves Mindal its own keys, those of the menu roles, the panes and the sidebar too, however they are written', () => {
     const taken: [string, string[]][] = [
       ['darwin', ['Cmd+T', 'cmd+w', 'Shift+Command+T', 'Cmd+1', 'Cmd+,', 'Cmd+=', 'Cmd+Shift+=', 'Option+Cmd+Right', 'Cmd+C', 'Cmd+Q', 'Cmd+R', 'Cmd+H', 'Alt+Cmd+H', 'Cmd+Z', 'Shift+Cmd+Z', 'Cmd+X', 'Cmd+A', 'Cmd+M', 'Ctrl+Cmd+F']],
-      ['linux', ['Ctrl+Shift+T', 'Shift+Ctrl+W', 'Ctrl+Tab', 'Alt+1', 'Ctrl+,', 'Alt+Left', 'Alt+Right', 'Ctrl+Shift+C', 'Ctrl+Shift+Q', 'F11']],
-      ['win32', ['Ctrl+Alt+Shift+T', 'Alt+Right', 'F11']],
+      ['linux', ['Ctrl+Shift+T', 'Shift+Ctrl+W', 'Ctrl+Tab', 'Alt+1', 'Ctrl+,', 'Alt+Left', 'Alt+Right', 'Ctrl+Shift+C', 'Ctrl+Shift+Q', 'F11', 'F2']],
+      ['win32', ['Ctrl+Alt+Shift+T', 'Alt+Right', 'F11', 'f2']],
     ];
     for (const [platform, keys] of taken) {
       for (const written of keys) expect(readKey(`'${written}'`, platform), `${platform} ${written}`).toEqual({ key: null, problems: [expect.stringMatching(/^command "X": .* is a key of Mindal itself; the command has no key$/)] });
     }
     // What the other systems take is free.
     expect(readKey('F11', 'darwin').key).toBe('F11');
+    expect(readKey('F2', 'darwin').key).toBe('F2');
     expect(readKey('Alt+Left', 'darwin').key).toBe('Alt+Left');
     expect(readKey('Ctrl+A', 'linux').key).toBe('Ctrl+A');
   });
@@ -143,10 +144,18 @@ describe('the commands in settings.yaml', () => {
     ]);
   });
 
+  it('takes no name with a line break or a control character of any kind', () => {
+    for (const character of ['\\n', '\\t', '\\x7f', '\\x85', '\\x9b', '\\u2028', '\\u2029']) {
+      expect(read([`  - {name: "A${character}B", run: a}`]), character).toEqual({ commands: [], problems: [expect.stringMatching(/^commands\[1\]: name must be one line of text /)] });
+    }
+  });
+
   it('changes no other setting by its mistakes, nor the other way round', () => {
     const state = parseSettings('commands: lazygit\nbar:\n  height: 40\n', 'darwin');
     expect(state.values.bar.height).toBe(40);
     expect(state.errors).toEqual(['settings.yaml: commands must be a list of commands (each "- name: …" with its "run: …"); it is ignored']);
+    // An alias without its anchor is no list either.
+    expect(parseSettings('commands: *x\n').errors).toEqual(state.errors);
     expect(parseSettings('bar:\n  height: 400\ncommands:\n  - {name: A, run: a}\n').commands).toHaveLength(1);
   });
 
@@ -220,6 +229,9 @@ describe('setSettingInText with commands in the file', () => {
     set(`${COMMANDS}bar:\n  height:     # tall\n  color:   red\n`, 'bar.height', '31', `${COMMANDS}bar:\n  height: 31  # tall\n  color:   red\n`);
     set(`bar:\n  height:\n${COMMANDS}`, 'bar.height', '31', `bar:\n  height: 31\n${COMMANDS}`);
     set(`restore:\n  commands:\n    - claude\n    - aider\n\n${COMMANDS}`, 'restore.commands', 'codex', `restore:\n  commands: [codex]\n\n${COMMANDS}`);
+    // The list at its key's own indentation, and comments between the two.
+    set(`restore:\n  commands: # mine\n  - claude\n  - aider\n${COMMANDS}`, 'restore.commands', 'codex', `restore:\n  commands: [codex] # mine\n${COMMANDS}`);
+    set(`restore:\r\n  commands:\r\n  # mine\r\n  - claude\r\n${COMMANDS}`, 'restore.commands', 'codex', `restore:\r\n  commands: [codex]\r\n  # mine\r\n${COMMANDS}`);
     set(`terminal:\n  font-family: |\n    Menlo\n  theme:   dark\n${COMMANDS}`, 'terminal.font-family', 'Monaco', `terminal:\n  font-family: "Monaco"\n  theme:   dark\n${COMMANDS}`);
     set(`x: &h 20\nbar:\n  height: *h  # shared\n${COMMANDS}`, 'bar.height', '31', `x: &h 20\nbar:\n  height: 31  # shared\n${COMMANDS}`);
   });
@@ -230,6 +242,9 @@ describe('setSettingInText with commands in the file', () => {
     set(`bar:   # the bar\n${COMMANDS}`, 'bar.height', '31', `bar:   # the bar\n  height: 31\n${COMMANDS}`);
     set(`bar: ~ # the bar\n${COMMANDS}`, 'bar.height', '31', `bar: # the bar\n  height: 31\n${COMMANDS}`);
     set(COMMANDS, 'terminal.theme', 'light', `${COMMANDS}terminal:\n  theme: "light"\n`);
+    // A byte order mark is no indentation.
+    set(`\uFEFF${COMMANDS}`, 'bar.height', '31', `\uFEFF${COMMANDS}bar:\n  height: 31\n`);
+    set(`\uFEFFbar:\n${COMMANDS}`, 'bar.height', '31', `\uFEFFbar:\n  height: 31\n${COMMANDS}`);
     // The last line has no line break of its own; the file ends with a document marker; Windows line ends.
     set('commands:\n  - {name: A,   run: a}', 'bar.height', '31', 'commands:\n  - {name: A,   run: a}\nbar:\n  height: 31\n');
     set('commands:\n  - {name: A,   run: a}\n...\n', 'bar.height', '31', 'commands:\n  - {name: A,   run: a}\nbar:\n  height: 31\n...\n');

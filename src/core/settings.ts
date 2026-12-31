@@ -181,6 +181,8 @@ export function parseSettings(text: string, platform: string = process.platform)
 function commandEntries(doc: Document.Parsed, node: unknown): CommandEntry[] | null {
   const resolved = (item: unknown): unknown => (isAlias(item) ? item.resolve(doc) : item);
   const list = resolved(node);
+  // An alias without its anchor.
+  if (list === undefined && isAlias(node)) return null;
   if (list === undefined || list === null || (isScalar(list) && list.value === null)) return [];
   if (!isSeq(list)) return null;
   return list.items.map((item) => {
@@ -511,10 +513,10 @@ function* textEdits(text: string, root: YAMLMap | null, spec: SettingSpec, value
     return colon ? keyRange(pair)[1] + colon[0].length : null;
   };
   const pairEnd = (pair: Pair): number => (sourceRange(pair.value) ?? keyRange(pair))[1];
-  /** What stands before a pair's key on its line; null when that is more than an indentation. */
+  /** What stands before a pair's key on its line (without a byte order mark); null when that is more than an indentation. */
   const indentOf = (pair: Pair): string | null => {
     const start = keyRange(pair)[0];
-    const before = text.slice(text.lastIndexOf('\n', start - 1) + 1, start);
+    const before = text.slice(text.lastIndexOf('\n', start - 1) + 1, start).replace(/^\uFEFF/, '');
     return start === 0 || /^ *$/.test(before) ? before : null;
   };
   /** `from` with `lines` added below the line that `at` is in (a block's end is the start of the next line already). */
@@ -539,13 +541,16 @@ function* textEdits(text: string, root: YAMLMap | null, spec: SettingSpec, value
     // A block's text ends with its line: the line break stays.
     const lineEnd = /\r?\n$/.exec(text.slice(start, end));
     if (lineEnd) end -= lineEnd[0].length;
-    // A block list begins on a line of its own: the value goes beside its key.
-    if (colon !== null && /^\s*\n\s*$/.test(text.slice(colon, start))) {
+    // A block list begins on a line of its own: the value goes beside its key, before the comments there.
+    let comments = '';
+    const between = colon === null ? '' : text.slice(colon, start);
+    if (colon !== null && /^(?:[ \t]*(?:#[^\n]*)?\r?\n)+[ \t]*$/.test(between)) {
+      if (between.trim() !== '') comments = between.replace(/\r?\n[ \t]*$/, '');
       start = colon;
       replacement = ` ${replacement}`;
     }
-    const oldLength = text.slice(start, end).includes('\n') ? replacement.length : end - start;
-    return text.slice(0, start) + keepCommentColumn(replacement, oldLength, text.slice(end));
+    const oldLength = comments !== '' ? 0 : text.slice(start, end).includes('\n') ? replacement.length : end - start;
+    return text.slice(0, start) + keepCommentColumn(replacement, oldLength, comments + text.slice(end));
   };
 
   const parent = root ? find(root, section) : undefined;

@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { menuTemplate } from '../../src/main/menu';
 import type { MenuItemConstructorOptions } from 'electron';
-import { appAccelerators, canonicalAccelerator, isAppCommand, SHORTCUTS, takenAccelerators, type AppCommand } from '../../src/preload/commands';
+import { appAccelerators, canonicalAccelerator, fittingAccelerator, isAppCommand, RENAME_KEY, SHORTCUTS, takenAccelerators, type AppCommand } from '../../src/preload/commands';
 import {
   commandFor,
   flashesLockLine,
@@ -143,6 +143,63 @@ describe('parseAccelerator / matchesAccelerator', () => {
     expect(matchesAccelerator(key('ArrowDown', { metaKey: true }), 'Cmd+Down', 'darwin')).toBe(true);
     expect(matchesAccelerator(key('Enter', { metaKey: true }), 'Cmd+Enter', 'darwin')).toBe(true);
     expect(matchesAccelerator(key('Space', { ctrlKey: true }, ' '), 'Ctrl+Space', 'linux')).toBe(true);
+  });
+});
+
+describe('fittingAccelerator', () => {
+  const names = [',', '.', '/', ';', "'", '`', '7', 'G'];
+  const all = names.flatMap((name) => [name, `Shift+${name}`]);
+  const SYSTEMS = [
+    ['win32', 'Ctrl', { ctrlKey: true, shiftKey: true }],
+    ['darwin', 'Cmd', { metaKey: true, shiftKey: true }],
+    ['linux', 'Ctrl+Alt', { ctrlKey: true, altKey: true, shiftKey: true }],
+  ] as const;
+
+  it('does not count a Shift that the layout needs for punctuation, unless a key fits with it', () => {
+    for (const [platform, modifier, mods] of SYSTEMS) {
+      const fit = (event: KeyLike, list: string[]): string | null => fittingAccelerator(event, list.map((name) => `${modifier}+${name}`), platform)?.slice(modifier.length + 1) ?? null;
+      for (const [code, typed, exact] of [
+        ['Digit7', '/', 'Shift+7'], // German
+        ['Comma', ';', 'Shift+,'], // German
+        ['Comma', '.', 'Shift+,'], // AZERTY
+        ['Period', '/', 'Shift+.'], // AZERTY
+      ] as const) {
+        const event = key(code, mods, typed);
+        expect(fit(event, names), `${platform} ${code} ${typed}`).toBe(typed);
+        // In any order of the list.
+        for (const list of [all, [...all].reverse()]) expect(fit(event, list), `${platform} ${code} ${typed}`).toBe(exact);
+        expect(fit(event, all.filter((name) => name !== typed && name !== exact))).toBeNull();
+      }
+      // The layout types something else with Shift, or macOS leaves Shift out of the character: it counts.
+      for (const typed of ['?', '/']) {
+        expect(fit(key('Slash', mods, typed), all), platform).toBe('Shift+/');
+        expect(fit(key('Slash', mods, typed), names), platform).toBeNull();
+      }
+      expect(fit(key('KeyG', mods, 'G'), all), platform).toBe('Shift+G');
+      expect(fit(key('KeyG', mods, 'G'), names), platform).toBeNull();
+      // The keypad needs no Shift.
+      expect(fit(key('NumpadDivide', mods, '/'), names), platform).toBeNull();
+    }
+  });
+
+  it('counts the other modifiers, takes a key without Shift as it is, and nothing from Alt on macOS', () => {
+    const shiftSeven = key('Digit7', { ctrlKey: true, altKey: true, shiftKey: true }, '/');
+    expect(fittingAccelerator(shiftSeven, ['Ctrl+/', 'Alt+/'], 'win32')).toBeNull();
+    expect(fittingAccelerator(key('Slash', { ctrlKey: true }, '/'), ['Ctrl+G', 'Ctrl+/'], 'win32')).toBe('Ctrl+/');
+    expect(fittingAccelerator(key('KeyG', { metaKey: true, altKey: true, shiftKey: true }, '/'), ['Cmd+Alt+/'], 'darwin')).toBeNull();
+    expect(fittingAccelerator(key('KeyG', { ctrlKey: true }), [], 'linux')).toBeNull();
+  });
+
+  it('reads an event whose fields are getters, as those of a KeyboardEvent are', () => {
+    class Press {
+      get key(): string { return '/'; }
+      get code(): string { return 'Digit7'; }
+      get ctrlKey(): boolean { return true; }
+      get shiftKey(): boolean { return true; }
+      get altKey(): boolean { return false; }
+      get metaKey(): boolean { return false; }
+    }
+    expect(fittingAccelerator(new Press(), ['Ctrl+/'], 'win32')).toBe('Ctrl+/');
   });
 });
 
@@ -503,11 +560,11 @@ describe('menuTemplate', () => {
     expect(canonical([...keys, ...alternates])).toEqual(canonical(takenAccelerators('darwin')));
   });
 
-  it('has no key on Windows and Linux that takenAccelerators does not list', () => {
+  it("has no key on Windows and Linux that takenAccelerators does not list, which adds the sidebar's Rename key", () => {
     for (const platform of ['linux', 'win32']) {
       const keys = effectiveAccelerators(flatten(menuTemplate({ platform, send: () => {}, openSettings: () => {} })));
       const alternates = SHORTCUTS.flatMap((s) => [...(s.alternates?.other ?? [])]);
-      expect([...new Set([...keys, ...alternates])].sort()).toEqual([...new Set(takenAccelerators(platform))].sort());
+      expect([...new Set([...keys, ...alternates, RENAME_KEY.other])].sort()).toEqual([...new Set(takenAccelerators(platform))].sort());
     }
   });
 

@@ -522,7 +522,9 @@ commands:
 - `key` can be left out. It is one or more of the modifiers `Cmd` (or `Command`; on macOS only),
   `Ctrl` (`Control`), `Alt` (`Option`, `Opt`) and `Shift`, in any case and order, and one key: a
   letter, a digit, `F1` to `F24`, `Up`, `Down`, `Left`, `Right`, `Tab`, `Enter`, `Space` or one of
-  `` [ ] = - \ , . / ; ' ` ``. Every key but a function key needs `Cmd`, `Ctrl` or `Alt`.
+  `` [ ] = - \ , . / ; ' ` ``. Every key but a function key needs `Cmd`, `Ctrl` or `Alt`. With
+  `Shift` the characters `` , . / ; ' ` `` stand for their keys on a US keyboard, so on other layouts
+  a few of these combinations cannot be pressed, such as `Ctrl+Shift+;` on AZERTY.
 - `wait: true` keeps the output on the screen until you press a key, as `--wait` does.
 
 | Example of a key | macOS | Windows and Linux |
@@ -531,7 +533,8 @@ commands:
 | a function key | `F5`, `Shift+F5` | `F5`, `Shift+F5` |
 
 The keys that Mindal has itself stay Mindal's: those of its menus (on macOS also Hide, Minimize, Undo
-and the like) and those that move between the panes of a split. A key of a command no longer reaches
+and the like), those that move between the panes of a split, and on Windows and Linux `F2`, which
+renames in the sidebar. A key of a command no longer reaches
 the programs in the terminal, so on Windows and Linux `Ctrl` with a letter alone takes that key from
 your shell, and `Ctrl+Alt` is `AltGr`, which types characters in many keyboard layouts. A key that
 the system uses for itself, such as `Cmd+Space`, may never reach Mindal.

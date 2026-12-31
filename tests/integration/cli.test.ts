@@ -1173,7 +1173,7 @@ describe('mindal CLI without a running Mindal', () => {
       '     wait:  true',
       '  -  name: Script',
       '     run: |',
-      '       echo one',
+      '       echo\tone',
       '       echo two',
       '  -  run: htop',
       '',
@@ -1199,7 +1199,7 @@ describe('mindal CLI without a running Mindal', () => {
       commands: [
         { name: 'Lazygit', key: 'Ctrl+G', run: 'lazygit', wait: false },
         { name: 'Tests', key: null, wait: true },
-        { name: 'Script', key: null, run: 'echo one\necho two', wait: false },
+        { name: 'Script', key: null, run: 'echo\tone\necho two', wait: false },
       ],
     });
 

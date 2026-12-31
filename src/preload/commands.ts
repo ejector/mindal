@@ -99,6 +99,11 @@ export const QUIT_ACCELERATOR = { mac: 'Cmd+Q', other: 'Ctrl+Shift+Q' } as const
  * `appAccelerators`: programs in the terminal get F11, the menu only what the page leaves unhandled.
  */
 export const FULL_SCREEN_ACCELERATOR = 'F11';
+/**
+ * The key (`KeyboardEvent.key`) that renames the item selected in the sidebar while the sidebar has
+ * the focus. Not one of `appAccelerators`: programs in the terminal get it.
+ */
+export const RENAME_KEY = { mac: 'Enter', other: 'F2' } as const;
 
 /** The accelerator of `entry` on `platform` (a Node `process.platform` value). */
 export function acceleratorFor(entry: { mac: string; other: string }, platform: string): string {
@@ -140,10 +145,11 @@ const MAC_ROLE_ACCELERATORS = ['Cmd+H', 'Cmd+Alt+H', 'Cmd+Z', 'Cmd+Shift+Z', 'Cm
 
 /**
  * Every key that Mindal takes itself on `platform`, so that no command of the user's may have it:
- * the app's (the pane keys too, whether a split is shown or not) and those of the menu's roles.
+ * the app's (the pane keys too, whether a split is shown or not), those of the menu's roles, and off
+ * macOS the sidebar's Rename key (Enter, macOS's, alone is no key of a command).
  */
 export function takenAccelerators(platform: string): string[] {
-  return [...appAccelerators(platform, true), ...(platform === 'darwin' ? MAC_ROLE_ACCELERATORS : [FULL_SCREEN_ACCELERATOR])];
+  return [...appAccelerators(platform, true), ...(platform === 'darwin' ? MAC_ROLE_ACCELERATORS : [FULL_SCREEN_ACCELERATOR, RENAME_KEY.other])];
 }
 
 /** Checks a value received over IPC. */
@@ -314,6 +320,33 @@ export function matchesAccelerator(event: KeyLike, accelerator: string, platform
     event.altKey === a.alt &&
     event.metaKey === a.meta
   );
+}
+
+/**
+ * Whether the held Shift may be what the layout needs to type one of `CHARACTER_CODES` (German Shift+7
+ * types `/`, AZERTY's Shift with the `Comma` key `.`). Not on the character's own key of the US layout
+ * (with Cmd or Ctrl macOS may leave Shift out of the character: Cmd+Shift+/ types `/`), not with Alt on
+ * macOS, whose characters say nothing about the key, and not on the keypad.
+ */
+function typesWithShift(event: KeyLike, platform: string): boolean {
+  if (!event.shiftKey || !Object.hasOwn(CHARACTER_CODES, event.key) || CHARACTER_CODES[event.key] === event.code) return false;
+  return !(platform === 'darwin' && event.altKey) && !event.code.startsWith('Numpad');
+}
+
+/**
+ * The one of the user's keys (canonical accelerators) that the event is, or null. Mindal's own keys
+ * are asked for before (`commandFor`). An exact match (`matchesAccelerator`) wins; without one, a Shift
+ * that the layout needs for a punctuation character does not count, so that `Ctrl+/` can be pressed on
+ * a German layout (Shift+7) unless `Ctrl+Shift+7` is a key of the user's too.
+ */
+export function fittingAccelerator(event: KeyLike, accelerators: readonly string[], platform: string): string | null {
+  const exact = accelerators.find((accelerator) => matchesAccelerator(event, accelerator, platform));
+  if (exact !== undefined) return exact;
+  if (!typesWithShift(event, platform)) return null;
+  // Field by field: a spread of a KeyboardEvent copies none of them.
+  const { key, code, ctrlKey, altKey, metaKey } = event;
+  const unshifted: KeyLike = { key, code, ctrlKey, altKey, metaKey, shiftKey: false };
+  return accelerators.find((accelerator) => parseAccelerator(accelerator).char === key && matchesAccelerator(unshifted, accelerator, platform)) ?? null;
 }
 
 /**

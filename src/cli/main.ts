@@ -1155,10 +1155,10 @@ function readSettingsFile(dataDir: string): { text: string | null; state: Settin
   return { text, state: withTerminalTheme(dataDir, parseSettings(text ?? '')) };
 }
 
-/** One of the user's commands in `mindal settings`' text: `Lazygit: lazygit  (key Cmd+G)`; of several lines the first. */
+/** One of the user's commands in `mindal settings`' text: `Lazygit: lazygit  (key Cmd+G)`; of several lines the first, without control characters. */
 function commandReport({ name, key, run, wait }: UserCommand): string {
   const [first, ...more] = run.split(/\r?\n/);
-  return `  ${name}: ${first}${more.length > 0 ? ' …' : ''}  (${key === null ? 'no key' : `key ${key}`}${wait ? ', wait' : ''})`;
+  return `  ${name}: ${first!.replace(/[\p{Cc}\u2028\u2029]/gu, ' ')}${more.length > 0 ? ' …' : ''}  (${key === null ? 'no key' : `key ${key}`}${wait ? ', wait' : ''})`;
 }
 
 /** `mindal settings`' text: the path, each setting's value, default and range, the user's commands, the problems. */
