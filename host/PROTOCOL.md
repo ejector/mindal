@@ -78,7 +78,7 @@ one that connected later: a connection without a HELLO is closed when a client c
 | 70 | HISTORY | bytes: id (u32), then the normal screen without modes, as `history/<session id>.snap` holds it |
 | 71 | TEXT | bytes: id (u32), then the text of the active screen, wrapped lines whole, without spaces at the ends of lines and empty lines at the end |
 | 72 | SYNC | bytes: id (u32) |
-| 73 | RESYNC | output was dropped; none comes until the next SCREEN answer |
+| 73 | RESYNC | output was dropped; none comes until the next SCREEN answer. `{title, folder, marks, modes}` as in HELLO: OSC and MODES were dropped too, and this is how things are now. `{}`: none of them was |
 | 74 | EXIT | `{code, signal}`: the program ended; no more output of it comes. When a signal ended it, `code` is 0 and `signal` its number, else null |
 | 75 | FAILED | `{reason}`: the program could not be started. The host goes on without one |
 | 76 | ERROR | `{id, reason}`: in place of an answer that could not be given |
@@ -115,8 +115,11 @@ EXIT comes after the last output: when nobody has the terminal open any more, or
 ## Limits
 
 - A slow client never slows the program. When more than 4 MiB of OUTPUT wait for it, they are
-  dropped and RESYNC is sent. Answers and the other frames are never dropped. A client that lets
-  16 MiB of OSC, MODES and the like wait has stopped reading: its connection is closed.
+  dropped and RESYNC is sent. When more than 16 MiB of OSC, MODES and RESYNC wait (each frame counts
+  as 64 bytes more than it has), they are dropped with the OUTPUT, and a RESYNC says how things are
+  now. Answers and the other frames are never dropped.
+- A client that reads keeps its connection. One that has taken nothing at all for 5 seconds when the
+  16 MiB are reached has stopped reading: its connection is closed.
 - Input that the program does not read waits; over 64 MiB it is lost, answers to queries over 1 MiB.
 - 10,000 lines of history.
 

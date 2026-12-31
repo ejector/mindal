@@ -105,11 +105,12 @@ impl Window {
         self.protected
     }
 
-    /// Whether a line feed also goes to the first column.
+    /// Whether a character moves the rest of its row to the right.
     pub fn insert(&self) -> bool {
         self.modes.insert
     }
 
+    /// Whether a line feed also goes to the first column.
     pub fn newline(&self) -> bool {
         self.newline
     }

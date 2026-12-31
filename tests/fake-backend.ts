@@ -161,7 +161,20 @@ export class FakeProcess {
   dropOutput(): Promise<void> {
     return this.happens(() => {
       this.lagging = true;
-      this.connection?.report('onResync');
+      this.connection?.report('onResync', null);
+    });
+  }
+
+  /** The program prints something while Mindal is so slow that nothing of it is reported, only what it came to. */
+  outputUnreported(data: string): Promise<void> {
+    return this.happens(() => {
+      const { connection } = this;
+      this.connection = null;
+      this.show(data);
+      this.connection = connection;
+      this.lagging = true;
+      const { title, folder, marks, modes } = this;
+      connection?.report('onResync', { title, folder, marks: [...marks], modes });
     });
   }
 

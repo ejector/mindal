@@ -767,7 +767,8 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
 - Two Mindals on one data folder: the app allows one instance and a core with the API takes the
   socket before it looks for sessions, so the second one does not start. Where that did not
   help, each connection to a host replaces the other; a session whose connection was made again
-  `MAX_RECONNECTS` (5) times within 5 seconds and is lost once more is let
+  `MAX_RECONNECTS` (5) times within 5 seconds and is lost once more (a host ends no connection of a
+  client that reads, so another Mindal took it) is let
   alone like one that cannot be used: shown as exited, with the reason, and its program goes on in the other Mindal.
 - History: every 30 s the sessions with output since their last snapshot are asked for their
   history, all at once, except those that have not answered since an earlier round; each history is
@@ -2310,7 +2311,9 @@ its own files there too.
   the starter's files, on Windows of every handle that it inherited: Electron's own output is one, blocks SIGTERM/SIGINT/SIGHUP and waits for them); `session.rs` holds the one
   `State` (screen, program, client, note) under a lock that every thread takes only for short work,
   and no panic in it ends the process; `client.rs` the frames that wait for a client (4 MiB of
-  OUTPUT, then RESYNC). `send_frames` sends them; `Outgoing::wait` says how long the next one waits:
+  OUTPUT, then RESYNC; 16 MiB of OSC and MODES, then a RESYNC that says how things are now). `send_frames`
+  sends them, as many as fit into 256 KiB at once; `Progress` notes since when a client has taken nothing, and one
+  that is over the 16 MiB then and took nothing for 5 seconds is let go. `Outgoing::wait` says how long the next one waits:
   output that keeps coming is collected for 16 ms (`PAUSE`), except in the first 4 ms after a quiet
   moment (a redraw in several pieces must not be seen half done), for 100 ms after an INPUT or a new
   size, and when a full piece or another frame is behind it. It is a wait on the condition `to_send`, without the
@@ -2521,7 +2524,8 @@ The rules on isolation and on processes that a test leaves behind are in `AGENTS
   an answer, `await send()` until a frame is written; wait a fixed time only for something that must
   not happen. `MINDAL_TEST_HOST_SAVE_MS` shortens the 30 seconds between two writes of the history
   without a client, `MINDAL_TEST_HOST_HELLO_MS` the 5 for a HELLO and
-  `MINDAL_TEST_HOST_FIRST_CLIENT_MS` the 10 for the first client; an hour in
+  `MINDAL_TEST_HOST_FIRST_CLIENT_MS` the 10 for the first client, `MINDAL_TEST_HOST_STUCK_MS` the 5
+  after which a client that takes nothing is let go; an hour in
   `MINDAL_TEST_HOST_PAUSE_MS` makes output that keeps coming wait until something sends it, so its
   order is tested without exact times. A change of the
   protocol goes into `host/PROTOCOL.md` in the same commit.

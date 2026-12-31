@@ -101,8 +101,22 @@ export interface HostExit {
   signal: number | null;
 }
 
+/** How things are: what the OSC and MODES until now come to. */
+export interface HostNow {
+  /** The last OSC 0 or 2. */
+  title: HostOsc | null;
+  /** The data of the last OSC 7. */
+  folder: string | null;
+  /**
+   * The OSC 133 and 633 since the last prompt began, and before them each OSC 133 D since the last
+   * OSC 133 C; of too many the last ones (`PROTOCOL.md`, HELLO).
+   */
+  marks: HostOsc[];
+  modes: HostModes;
+}
+
 /** How a session is when Mindal connects to its host. */
-export interface HostFacts {
+export interface HostFacts extends HostNow {
   /** The version of Mindal that the host came with, and the protocol it speaks. */
   version: string;
   protocol: number;
@@ -115,13 +129,6 @@ export interface HostFacts {
   exit: HostExit | null;
   /** Why the program could not be started, or null. */
   failed: string | null;
-  /** The last OSC 0 or 2. */
-  title: HostOsc | null;
-  /** The data of the last OSC 7. */
-  folder: string | null;
-  /** The OSC 133 and 633 since the last prompt began, the OSC 133 D right before it included. */
-  marks: HostOsc[];
-  modes: HostModes;
   /** The last note that Mindal left. */
   note: unknown;
   runId: string | null;
@@ -241,6 +248,13 @@ export function parseSpeaker(payload: Buffer): { protocol: number; version: stri
   return { protocol: required(isWhole(protocol) ? protocol : null, 'protocol'), version: textOrNull(version) ?? '' };
 }
 
+const now = (f: Fields): HostNow => ({
+  title: oscOrNull(f.title),
+  folder: textOrNull(f.folder),
+  marks: Array.isArray(f.marks) ? f.marks.map(oscOrNull).filter((mark) => mark !== null) : [],
+  modes: modes(f.modes),
+});
+
 /** The content of a HELLO; throws without a PID or a size. */
 export function parseFacts(payload: Buffer): HostFacts {
   const f = parseObject(payload);
@@ -253,10 +267,7 @@ export function parseFacts(payload: Buffer): HostFacts {
     rows: whole('rows'),
     exit: exitOrNull(f.exit),
     failed: textOrNull(f.failed),
-    title: oscOrNull(f.title),
-    folder: textOrNull(f.folder),
-    marks: Array.isArray(f.marks) ? f.marks.map(oscOrNull).filter((mark) => mark !== null) : [],
-    modes: modes(f.modes),
+    ...now(f),
     note: f.note ?? null,
     runId: textOrNull(f.runId),
     nonce: textOrNull(f.nonce),
@@ -265,6 +276,11 @@ export function parseFacts(payload: Buffer): HostFacts {
 }
 
 export const parseOsc = (payload: Buffer): HostOsc => required(oscOrNull(parseObject(payload)), 'OSC');
+/** The content of a RESYNC: how things are now, or null when only output was dropped. */
+export function parseResync(payload: Buffer): HostNow | null {
+  const f = parseObject(payload);
+  return Array.isArray(f.marks) ? now(f) : null;
+}
 export const parseModes = (payload: Buffer): HostModes => modes(parseObject(payload));
 export const parseExit = (payload: Buffer): HostExit => required(exitOrNull(parseObject(payload)), 'exit code');
 export const parseFailed = (payload: Buffer): string => textOrNull(parseObject(payload).reason) ?? '';

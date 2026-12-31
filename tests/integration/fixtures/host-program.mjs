@@ -36,6 +36,15 @@ const commands = {
     };
     next();
   },
+  /** Prints that many short marks, then creates a file. */
+  shortMarks(count, file) {
+    let left = Number(count);
+    const next = () => {
+      left -= 2000;
+      process.stdout.write('\x1b]133;A\x07\x1b]133;C\x07'.repeat(1000), () => (left > 0 ? next() : writeFileSync(file, '')));
+    };
+    next();
+  },
   osc: (...words) => out(`\x1b]${words.join(' ')}\x07`),
   raw: (...words) => out(JSON.parse(words.join(' '))),
   /** From here on nothing that is typed is shown, and lines may be long. */

@@ -20,6 +20,7 @@ import {
   type Osc,
   type ProgramExit,
   type SessionBackend,
+  type SessionNow,
   type SessionProcess,
   type SessionScreen,
   type SessionStart,
@@ -500,12 +501,17 @@ export class HostedSession {
 
   /** Reports what happened while nobody was connected to the process. */
   private catchUp(process: SessionProcess): void {
-    const { title, folder, marks, exit } = process.facts;
+    this.takeNow(process.facts);
+    if (process.facts.exit) this.programExited(process.facts.exit);
+  }
+
+  /** Reports what is new in how things are now. */
+  private takeNow({ title, folder, marks, modes }: SessionNow): void {
+    this.modes = modes;
     if (title) this.onOsc(title);
     if (folder !== null) this.onOsc({ osc: 7, data: folder });
     this.commandsChanged(catchUp(this.commands, marks, this.nonce));
     if (marks.some(isPromptMark)) this.promptShown();
-    if (exit) this.programExited(exit);
   }
 
   /** Resolves when the process has the note of now, and what its program printed until now was reported. */
@@ -538,7 +544,10 @@ export class HostedSession {
       onOsc: (osc) => this.onOsc(osc),
       onModes: (modes) => (this.modes = modes),
       onDirty: () => this.report('onUnsaved'),
-      onResync: () => this.outputDropped(),
+      onResync: (now) => {
+        if (now) this.takeNow(now);
+        this.outputDropped();
+      },
       onExit: (exit) => this.programExited(exit),
       onClosed: () => this.connectionLost(process),
     });

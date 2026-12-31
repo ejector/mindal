@@ -3,15 +3,14 @@
 //! Every thread works on the one `State` under its lock and holds it only for as long as that
 //! takes; what may block (the program's input, the connection, the disk) is done without it.
 //! Nothing here may end the process by a panic: the program would end with it.
-use crate::client::{Outgoing, PAUSE};
+use crate::client::{Outgoing, Progress, PAUSE};
 use crate::files::{private_folder, Replacement};
-use crate::osc::Osc;
-use crate::protocol::{self, from_host, to_host, AnswerError, Exit, Failed, Hello, HostFile, Modes, OscFrame, Request};
+use crate::protocol::{self, from_host, to_host, AnswerError, Exit, Failed, Hello, HostFile, Modes, Now, OscFrame, Request};
 use crate::pty::{Killer, Program, Pty};
 use crate::screen::{Error, Event, Screen};
 use crate::socket::{Incoming, Listener, Stream};
 use serde_json::value::RawValue;
-use std::io::{self, Write};
+use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +30,9 @@ const FIRST_CLIENT: Duration = Duration::from_secs(10);
 
 /// How long a new connection has for its HELLO.
 const HELLO: Duration = Duration::from_secs(5);
+
+/// A client that has taken nothing for this long, while more waits for it than is kept, is let go.
+const STUCK: Duration = Duration::from_secs(5);
 
 /// How often the history is written while no client is connected.
 const SAVE_INTERVAL: Duration = Duration::from_secs(30);
@@ -76,13 +78,14 @@ struct Client {
     /// None until the first client comes, for which the frames since the start are kept.
     stream: Option<Arc<Stream>>,
     outgoing: Outgoing,
+    progress: Progress,
     /// It got the history, but maybe did not save it.
     got_history: bool,
 }
 
 impl Client {
     fn new(pause: Duration) -> Self {
-        Self { stream: None, outgoing: Outgoing::new(pause), got_history: false }
+        Self { stream: None, outgoing: Outgoing::new(pause), progress: Progress::default(), got_history: false }
     }
 
     /// Sends nothing more, and lets the thread that reads the connection end it. It does first
@@ -152,6 +155,7 @@ pub struct Session {
     history_file: PathBuf,
     hello_time: Duration,
     first_client_time: Duration,
+    stuck_time: Duration,
     save_interval: Duration,
     output_pause: Duration,
     run_id: Option<String>,
@@ -201,6 +205,7 @@ impl Session {
             history_file: folder.join("history").join(format!("{id}.snap")),
             hello_time: test_time("MINDAL_TEST_HOST_HELLO_MS", HELLO),
             first_client_time: test_time("MINDAL_TEST_HOST_FIRST_CLIENT_MS", FIRST_CLIENT),
+            stuck_time: test_time("MINDAL_TEST_HOST_STUCK_MS", STUCK),
             save_interval: test_time("MINDAL_TEST_HOST_SAVE_MS", SAVE_INTERVAL),
             output_pause: test_time("MINDAL_TEST_HOST_PAUSE_MS", PAUSE),
             run_id: request.run_id,
@@ -278,7 +283,7 @@ impl Session {
     }
 
     fn hello<'a>(&'a self, state: &'a State, watching: bool) -> Hello<'a> {
-        let (facts, (cols, rows)) = (state.screen.facts(), state.screen.size());
+        let (cols, rows) = state.screen.size();
         let (program_pid, exit, failed) = match &state.program {
             ProgramState::None => (None, None, None),
             ProgramState::Running(pid) => (Some(*pid), None, None),
@@ -294,10 +299,7 @@ impl Session {
             rows,
             exit,
             failed,
-            title: facts.title.as_ref().map(OscFrame::from),
-            folder: facts.folder.as_ref().map(|osc: &Osc| &osc.data[..]),
-            marks: facts.marks.iter().map(OscFrame::from).collect(),
-            modes: state.screen.input_modes().into(),
+            now: Now::new(state.screen.facts(), state.screen.input_modes()),
             note: state.note.as_deref(),
             run_id: self.run_id.as_deref(),
             nonce: self.nonce.as_deref(),
@@ -355,12 +357,19 @@ impl Session {
         }
     }
 
-    /// Frames were added: wakes the thread that sends them, and lets a client go that takes none.
+    /// Frames were added: wakes the thread that sends them. When too many wait, a client that still
+    /// reads gets how things are now in their place, and one that has stopped is let go.
     fn sent(&self, state: &mut State) {
-        if let Some(client) = state.client.as_mut().filter(|client| client.outgoing.is_stuck()) {
-            client.let_go();
-            // Nobody came yet: the first client gets how things are by then.
-            state.client.take_if(|client| client.stream.is_none());
+        let State { client, screen, .. } = &mut *state;
+        if let Some(full) = client.as_mut().filter(|client| client.outgoing.is_full()) {
+            if full.stream.is_none() {
+                // Nobody came yet: the first client gets how things are by then.
+                *client = None;
+            } else if full.progress.is_stuck(self.stuck_time) {
+                full.let_go();
+            } else {
+                full.outgoing.resync(&Now::new(screen.facts(), screen.input_modes()));
+            }
         }
         if state.client.as_mut().is_some_and(|client| client.outgoing.take_news()) {
             self.to_send.notify_all();
@@ -458,7 +467,6 @@ impl Session {
 
     /// Sends the frames to the client with this connection, until it leaves.
     fn send_frames(&self, stream: &Arc<Stream>) {
-        let mut to = &**stream;
         let mut state = self.lock();
         while let Some(client) = state.client_of(stream) {
             let now = Instant::now();
@@ -467,12 +475,13 @@ impl Session {
                 state = self.to_send.wait_timeout(state, wait).unwrap_or_else(PoisonError::into_inner).0;
                 continue;
             }
-            let Some(frame) = client.outgoing.next(now) else {
+            let Some(frames) = client.outgoing.next(now) else {
                 state = self.to_send.wait(state).unwrap_or_else(PoisonError::into_inner);
                 continue;
             };
+            let progress = client.progress.clone();
             drop(state);
-            let sent = to.write_all(&frame);
+            let sent = progress.send(&**stream, &frames);
             state = self.lock();
             if sent.is_err() {
                 // It went. What it wrote before that is still read.

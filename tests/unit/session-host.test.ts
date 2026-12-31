@@ -636,6 +636,28 @@ describe('SessionHost (fake backend)', () => {
     expect(chunks).toEqual(['three']);
   });
 
+  it('knows what it came to when the process dropped the events too', async () => {
+    const onLineEnd = vi.fn();
+    const { backend, host, events } = makeHost({ platform: 'linux', events: { onLineEnd } });
+    const s = await running(host);
+    const p = backend.last();
+    await p.run('make', '/w');
+    const dropped = vi.fn();
+    s.onOutput(() => {}, dropped);
+    await p.outputUnreported(`\x1b]133;D;3;${s.nonce}\x07`);
+    await p.outputUnreported('\x1b[?2004h\x1b]0;now\x07\x1b]7;file://host/other\x07\x1b]133;A\x07$ ');
+    expect(dropped).toHaveBeenCalledTimes(2);
+    expect(events.onTitle).toHaveBeenLastCalledWith('s_aaaa', 'now');
+    expect(events.onCwd).toHaveBeenLastCalledWith('s_aaaa', '/other');
+    expect(vi.mocked(events.onCommandEnd).mock.calls).toEqual([['s_aaaa', 3]]);
+    expect(onLineEnd.mock.calls).toEqual([['s_aaaa', 3]]);
+    expect(await s.runningProgram()).toBeNull();
+    // Bracketed paste is on.
+    await s.writeLine('two\nlines');
+    expect(p.written[0]).toBe('\x1b[200~two\rlines\x1b[201~');
+    await host.dispose();
+  });
+
   it('goes on with the process when only the connection was lost', async () => {
     const { backend, host, events } = makeHost();
     const s = await running(host);

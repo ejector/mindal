@@ -276,7 +276,11 @@ describe('the frames of a host', () => {
     await host.next();
     host.send([FROM.ERROR, { id: 1, reason: 'the screen could not be read' }]);
     await expect(asked).rejects.toMatchObject({ kind: 'failed', message: 'the screen could not be read' });
-    expect(events).toEqual(['resync', 'dirty']);
+    expect(events).toEqual(['resync null', 'dirty']);
+    const now = { title: { osc: 0, data: 'title' }, folder: null, marks: [{ osc: 133, data: 'A' }], modes: { bracketedPaste: true, applicationCursor: false } };
+    host.send([FROM.RESYNC, { ...now, later: 1 }]);
+    await until('it came', () => events.length === 3);
+    expect(events[2]).toBe(`resync ${JSON.stringify(now)}`);
   });
 
   it.each([

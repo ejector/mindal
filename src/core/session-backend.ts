@@ -24,7 +24,7 @@ import { sanitizeEnv } from './shell-env';
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
 
 export { HostError, type HostEvents as SessionProcessEvents, type HostScreen as SessionScreen } from './host-client';
-export type { HostExit as ProgramExit, HostFacts as SessionFacts, HostModes as InputModes, HostOsc as Osc } from './host-protocol';
+export type { HostExit as ProgramExit, HostFacts as SessionFacts, HostModes as InputModes, HostNow as SessionNow, HostOsc as Osc } from './host-protocol';
 
 /** What a session starts with. */
 export interface SessionStart {
