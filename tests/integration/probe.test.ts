@@ -70,13 +70,13 @@ setInterval(() => {}, 1000);
 
   // The race.
   const chain = join(dir, 'chain.cjs');
-  writeFileSync(chain, `const [, , name, depth] = process.argv;
+  writeFileSync(chain, `const [, , name, depth] = process.argv; process.on('SIGHUP', () => {});
 if (depth > 0) require('child_process').spawn(process.execPath, [__filename, name, depth - 1], { stdio: 'inherit' });
 setInterval(() => {}, 1000);\n`);
   const table = createProcessTableReader();
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 60; i++) {
     const name = `race${i}`;
-    const delay = i * 20;
+    const delay = (i % 30) * 8;
     const made = await backend.start({ id: `s_${name}`, program: 'cmd.exe', args: `/d /s /c "node "${chain}" ${name} 2"`, cwd, env, cols: 80, rows: 24 });
     made.listen({});
     await wait(delay);

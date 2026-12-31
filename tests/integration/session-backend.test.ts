@@ -492,9 +492,10 @@ describe('a host of Mindal', () => {
   });
 
   it('leaves nothing behind when it is closed while its programs still start', async () => {
-    // Each starts the next one as soon as it runs; the closes come at different moments of that.
+    // Each ignores the hangup and starts the next one as soon as it runs; the closes come at different moments of that.
     const chain = join(dir, 'chain.cjs');
     writeFileSync(chain, `const [, , name, more] = process.argv;
+      process.on('SIGHUP', () => {});
       if (more > 0) require('node:child_process').spawn(process.execPath, [__filename, name, more - 1], { stdio: 'inherit' });
       setInterval(() => {}, 1000);`);
     const made = backend();
@@ -509,7 +510,7 @@ describe('a host of Mindal', () => {
       await session.kill('SIGKILL');
       await session.end();
     };
-    for (const first of [0, 40, 80, 120]) await Promise.all([0, 160, 320, 480, 640].map((delay) => close(first + delay)));
+    for (const first of [0, 10, 20, 30]) await Promise.all([0, 40, 80, 120, 160, 240].map((delay) => close(first + delay)));
     const left = await leftovers(chain);
     started.push(...left.map((entry) => entry.pid));
     expect(left.map((entry) => entry.commandLine)).toEqual([]);
