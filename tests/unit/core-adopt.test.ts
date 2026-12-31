@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { waitForSession } from '../../src/core/api-server';
 import type { Core } from '../../src/core/core';
+import type { ClosedSession, ModelState } from '../../src/core/model';
 import type { EventMessage, Session, SessionId, Workspace } from '../../src/core/protocol';
 import type { FakeProcess } from '../fake-backend';
 import { Machine, removeMachines, turn } from '../machine';
@@ -558,6 +559,9 @@ describe('a closed session whose process an earlier Mindal left', () => {
     await machine.call('session.close', { session: closed.id });
     // Killed before the process answered: its note says nothing of the close.
     machine.kill();
+    // The next one is killed before that too.
+    await startSlowly(machine, closed.id);
+    machine.kill();
     machine.backend.slow.clear();
     expect(closed.program.note).not.toHaveProperty('closing');
     await machine.start();
@@ -714,6 +718,67 @@ describe('a session that was reopened after the state was saved for the last tim
     expect(listed(machine)).toEqual([id, closed]);
     expect(program.isRunning).toBe(true);
     expect(machine.backend.processOf(closed)).toBe(program);
+    // It is the session with that program, no new shell that finds its place taken.
+    expect(machine.core.host.get(closed)!.isAdopted).toBe(true);
+    expect(await machine.read(closed)).toContain('work');
+    expect(machine.get(closed).state).toBe('running');
+  });
+
+  it.each(['parent', 'helper'] as const)('comes back alone when only the %s has a process, and the other one can still be reopened', async (survivor) => {
+    const machine = new Machine();
+    await machine.start();
+    const { id } = machine.first();
+    const parent = await machine.open({ name: 'parent' });
+    const helper = await machine.open({ owner: parent.id, parent: parent.id, name: 'helper' });
+    await parent.program.output('old output of the parent\r\n');
+    await helper.program.output('old output of the helper\r\n');
+    await machine.call('session.close', { session: parent.id, withHelpers: true });
+    await machine.core.saveSnapshots();
+    await vi.waitFor(() => expect([parent.program.ended, helper.program.ended]).toEqual([true, true]));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(machine.core.model, 'exportState').mockImplementation(() => {
+      throw new Error('nothing can be written');
+    });
+    await machine.call('session.reopen', {});
+    const [back, other] = survivor === 'parent' ? [parent.id, helper.id] : [helper.id, parent.id];
+    for (const session of [back, other]) await machine.core.host.get(session)!.whenSpawned();
+    await machine.call('session.close', { session: other });
+    await vi.waitFor(() => expect(machine.backend.processOf(other)).toBeUndefined());
+    machine.kill();
+
+    let answer!: () => void;
+    machine.backend.slow.set(back, new Promise((resolve) => (answer = resolve)));
+    await machine.start();
+    // Asked for while nobody knows yet what becomes of the first one.
+    const asking = machine.call('session.reopen', { session: other });
+    await turn();
+    answer();
+    expect(await asking).toMatchObject({ id: other, state: 'running', parent: survivor === 'parent' ? parent.id : null });
+    expect(listed(machine)).toEqual([id, parent.id, helper.id]);
+    expect(machine.core.host.get(back)!.isAdopted).toBe(true);
+    expect(await machine.read(other)).toMatch(new RegExp(`^old output of the ${survivor === 'parent' ? 'helper' : 'parent'}\\n\\n?── reopened · `));
+    machine.core.persistence.saveNow();
+    expect(machine.saved()).not.toHaveProperty('closed');
+  });
+
+  it('leaves the others in the list of closed sessions, with their history, also for later starts', async () => {
+    const { machine, id, closed } = await reopened('kill');
+    // As if two more had been closed with it, above and below it.
+    const state = machine.saved() as unknown as ModelState;
+    const entry = state.closed![0]!;
+    const [own] = entry.sessions as [ClosedSession];
+    const more = (other: SessionId, parent: SessionId | null): ClosedSession => ({ ...own, id: other, name: other.slice(2), parent });
+    entry.sessions = [more('s_aaaa', null), { ...own, parent: 's_aaaa' }, more('s_bbbb', closed)];
+    writeFileSync(machine.statePath, JSON.stringify(state));
+    for (const other of ['s_aaaa', 's_bbbb']) writeFileSync(join(machine.dataDir, 'history', `${other}.snap`), `history of ${other}\r\n`);
+    await machine.start();
+    await machine.restart();
+    expect(listed(machine)).toEqual([id, closed]);
+    await machine.call('session.reopen', {});
+    // Where it was closed: after the first session.
+    expect(listed(machine)).toEqual([id, 's_aaaa', 's_bbbb', closed]);
+    expect(machine.get('s_bbbb').parent).toBe('s_aaaa');
+    for (const other of ['s_aaaa', 's_bbbb']) expect(await machine.read(other)).toContain(`history of ${other}`);
   });
 
   it('is not started anew beside its process when that cannot be used', async () => {

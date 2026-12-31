@@ -157,10 +157,10 @@ export interface SessionBackend {
   connect(id: string): Promise<FoundSession | null>;
   /**
    * What tells the process of a session from every other one, a later one of the same session too,
-   * also after a restart of Mindal. The process need not answer. Null when there is none, or it
-   * cannot be told. The answer comes at once: who closes a session saves it with the close.
+   * also after a restart of Mindal. The process need not answer. Null when there is certainly none,
+   * undefined when it cannot be told now. The answer comes at once: who closes a session saves it with the close.
    */
-  runOf(id: string): string | null;
+  runOf(id: string): string | null | undefined;
   /** Forgets what `foreground({ cached: true })` reuses. */
   clearForegroundCache(): void;
 }
@@ -471,7 +471,7 @@ export class HostBackend implements SessionBackend {
     return { id, process: null, reason: found.reason, kill: () => this.killUnreachable(id) };
   }
 
-  runOf(id: string): string | null {
+  runOf(id: string): string | null | undefined {
     return hostRun(this.options.dataDir, id);
   }
 

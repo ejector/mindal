@@ -704,14 +704,17 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   - one whose session was closed (`endClosed`: it is not in the Model, or was reopened and starts anew): it is
     ended. While the session can be reopened, the history that the process has is kept first, for at most 1 s.
   A process that the state names as one of a closed session (`closedRuns`) goes the last way too, with or without
-  the note. The session's ID alone (`closed`, `retiredIds`) says nothing: the session may have been reopened when
+  the note; when its session is in the list, that was reopened, and starts anew. The session's ID alone (`closed`, `retiredIds`) says nothing: the session may have been reopened when
   nothing could be saved. `SessionBackend.runOf` names a process by a digest of the token in its host file, so it is
-  known without an answer, also at the close, and no clock matters. An entry stays in the state until that process is gone.
+  known without an answer, also at the close, and no clock matters. An entry stays in the state until that process is
+  certainly gone: a file that cannot be read says nothing (`runOf` gives undefined). It is asked before the process is looked for
+  and once more when it answers; when it cannot be told then either, the process counts as one that nobody closed, and
+  once it is taken on it is no longer named. Every case is a row of the table in `tests/unit/left-processes.test.ts`.
   Any other process whose session is not in the state (the state was lost, or Mindal was killed before it
   was saved, or could not save) becomes a session at the end of the first workspace (`Model.addFoundSession`: name and
-  kind from the note, owned by the user; it is no longer listed as closed); one that cannot be used is logged and left alone. A reopen of
+  kind from the note, owned by the user; it leaves its entry in the list of closed sessions, and those that were closed with it stay there); one that cannot be used is logged and left alone. A reopen of
   such a session waits for its process and gives the session that came back, or fails when the process cannot be used. When
-  `find` rejects, every saved session is looked for, and the window says so (`core.leftoversError`).
+  `find` rejects, every session of the list and of `closedRuns` is looked for, and the window says so (`core.leftoversError`).
 - Reports while Mindal is closed: the shims run `mindal-host keep` in place of the CLI for `status set` and `bar
   report` inside a session (`host/PROTOCOL.md`: exit codes, files, what is kept). While Mindal is open it runs the
   CLI, which takes 2–3 ms more than the CLI alone. The Windows installer ends
@@ -2701,7 +2704,8 @@ The rules on isolation and on processes that a test leaves behind are in `AGENTS
 - Sessions that go on without Mindal: `tests/unit/core-adopt.test.ts` runs one core after the other
   on the same `FakeBackend` (`killMindal()`: what the dead core still does reaches no process; wait
   a moment before it, notes are written after the current turn), `slow` and `silent` hold a
-  process's answer back. `tests/integration/live-sessions.test.ts` kills a run-core, and
+  process's answer back, `nameless` keeps `runOf` from telling which one it is. `tests/unit/left-processes.test.ts` is the table of what a start does
+  with a process that is left: a change there begins with its rows. `tests/integration/live-sessions.test.ts` kills a run-core, and
   `tests/e2e/live-sessions.spec.ts` the app (`killApp()`; `app.process()` is cmd.exe on Windows), and starts it again on the same data
   folder. `launchApp().close()` ends the programs of an app that was killed; a test that sets
   `launched = null` after a kill calls `endHosts(dataDir)` itself.

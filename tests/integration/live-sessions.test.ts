@@ -196,7 +196,7 @@ describe.runIf(posix)('sessions of a Mindal that is gone', () => {
     return { program: processes.note(parsePid(program), { commandLine: 'sleep 0.1' }), host };
   };
 
-  it('are ended by the next start when they were closed while their process did not answer', async () => {
+  it.each(['closed', 'closed and reopened'])('are ended by the next start when they were %s while their process did not answer', async (how) => {
     const at = newRoot();
     core = await startRunCore(at);
     const [shell] = (await sessions()) as [Session];
@@ -207,14 +207,19 @@ describe.runIf(posix)('sessions of a Mindal that is gone', () => {
     try {
       core = await startRunCore(at);
       await cli('session', 'close', id);
+      if (how !== 'closed') await cli('session', 'reopen', id);
       await core.leave('SIGKILL');
       expect([processes.isAlive(program), processes.isAlive(host)]).toEqual([true, true]);
     } finally {
       processes.signal(host, 'SIGCONT');
     }
     core = await startRunCore(at);
-    expect((await sessions()).map((s) => s.id)).toEqual([shell.id]);
+    expect((await sessions()).map((s) => s.id)).toEqual(how === 'closed' ? [shell.id] : [shell.id, id]);
     await processes.untilEnded([program, host]);
+    if (how === 'closed') return;
+    // What was reopened is a new shell, below the history with the old one's number.
+    await runLine(id, 'echo "anew=[$MINDAL_APP_PID]"');
+    expect(await until('the new shell answers', async () => /^anew=\[(\d+)\]$/m.exec(await read(id))?.[1])).not.toBe(String(host));
   }, 60_000);
 
   it('go on when they were reopened and nothing could be saved after that', async () => {

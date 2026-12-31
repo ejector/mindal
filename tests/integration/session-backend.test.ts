@@ -301,6 +301,20 @@ describe.each(Object.entries(BACKENDS).filter(([name]) => !windows || name === '
     await later.end();
   });
 
+  it('does not take a process for gone when nobody can read which one it is', () => {
+    const hosts = join(dataDir, 'hosts');
+    const made = backend();
+    expect(made.runOf(ID)).toBeNull();
+    mkdirSync(hosts);
+    expect(made.runOf(ID)).toBeNull();
+    writeFileSync(join(hosts, `${ID}.json`), '{}');
+    expect(made.runOf(ID)).toBeUndefined();
+    rmSync(join(hosts, `${ID}.json`));
+    // Something is there that cannot be read as a file.
+    mkdirSync(join(hosts, `${ID}.json`));
+    expect(made.runOf(ID)).toBeUndefined();
+  });
+
   it('tells its foreground and ends at a signal', async () => {
     const { session, log } = await make();
     expect(await session.foreground()).toBeNull();

@@ -2,6 +2,7 @@
 // `reopenSession`).
 import { describe, expect, it, vi } from 'vitest';
 import { MAX_CLOSED_PER_KIND, Model } from '../../src/core/model';
+import { parseSavedState } from '../../src/core/persistence';
 import { MindalError, type ErrorCode, type EventMessage, type SessionId } from '../../src/core/protocol';
 
 const CLAUDE_ID = '11111111-2222-4333-8444-555555555555';
@@ -455,6 +456,48 @@ describe('reopening', () => {
     expectError(() => model.reopenSession({ session: live }), 'not_found', `Closed session not found: ${live}`);
     expectError(() => model.reopenSession({ by: 'someone' }), 'invalid_params');
     expectError(() => model.reopenSession({ session: 5 }), 'invalid_params');
+  });
+
+  /** `a` with `a1` (with `a11`) and `a2` was closed as a whole; then the process of `found` turns up. */
+  const withFound = (found: 'a' | 'a1' | 'a11' | 'a2') => {
+    const { model, add, ws, tree, dropped } = setup();
+    const a = add('a');
+    const a1 = add('a1', { parent: a });
+    const ids = { a, a1, a11: add('a11', { parent: a1 }), a2: add('a2', { parent: a }) };
+    add('b');
+    model.closeSession({ session: a, withHelpers: true });
+    model.addFoundSession({ id: ids[found], name: found, cwd: '/w', mode: 'shell', exec: null, shell: null });
+    expect(tree()).toEqual(['b', found]);
+    // What is left is a valid entry for a later start too.
+    const state = model.exportState();
+    expect(parseSavedState({ version: 1, ...state }).closed).toEqual(state.closed);
+    expect(state.closed!.map((entry) => entry.sessions.map((s) => s.name))).toEqual([['a', 'a1', 'a11', 'a2'].filter((name) => name !== found)]);
+    expect(state.retiredIds).not.toContain(ids[found]);
+    expect(dropped).toEqual([]);
+    return { model, ids, ws, tree };
+  };
+
+  it.each([
+    // The top goes back to its place, and those below the one that was found to its parent.
+    ['a1', ['a', 'a11<a', 'a2<a', 'b', 'a1']],
+    ['a11', ['a', 'a1<a', 'a2<a', 'b', 'a11']],
+    ['a2', ['a', 'a1<a', 'a11<a1', 'b', 'a2']],
+    // Without the top the next one is it, below the one that was found.
+    ['a', ['b', 'a', 'a1<a', 'a11<a1', 'a2<a1']],
+  ] as const)('brings back the others of a close when %s was found by its process', (found, expected) => {
+    const { model, tree } = withFound(found);
+    model.reopenSession({});
+    expect(tree()).toEqual(expected);
+    expect(model.exportState()).not.toHaveProperty('closed');
+  });
+
+  it('brings the helpers of a found session back on the top level when that is gone again, and drops an entry with nobody left', () => {
+    const { model, ids, tree } = withFound('a');
+    model.closeSession({ session: ids.a });
+    model.reopenSession({ session: ids.a11 });
+    expect(tree()).toEqual(['b', 'a1', 'a11<a1', 'a2<a1']);
+    model.addFoundSession({ id: ids.a, name: 'a', cwd: '/w', mode: 'shell', exec: null, shell: null });
+    expect(model.exportState()).not.toHaveProperty('closed');
   });
 
   it('survives exportState and load: the list, the retired IDs and a reopen after it', () => {

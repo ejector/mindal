@@ -498,6 +498,8 @@ export class FakeBackend implements SessionBackend {
   readonly silent = new Set<string>();
   /** The processes of these sessions answer when it resolves. */
   readonly slow = new Map<string, Promise<void>>();
+  /** Sessions of whose process `runOf` cannot tell which one it is. */
+  readonly nameless = new Set<string>();
   foregroundCacheClears = 0;
 
   /** `onStart`: what a program does first. */
@@ -550,9 +552,10 @@ export class FakeBackend implements SessionBackend {
     return { id, process: null, reason: 'its process does not answer', kill: () => process.die().then(() => this.removeFile(id)) };
   }
 
-  runOf(id: string): string | null {
+  runOf(id: string): string | null | undefined {
     const process = this.started.find((other) => other.id === id && (!other.ended || other.leftFile));
-    return process ? `run-${process.pid}` : null;
+    if (!process) return null;
+    return this.nameless.has(id) ? undefined : `run-${process.pid}`;
   }
 
   clearForegroundCache(): void {
