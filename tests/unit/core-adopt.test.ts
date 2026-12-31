@@ -528,6 +528,111 @@ describe('the saved state', () => {
   });
 });
 
+describe('a closed session whose process an earlier Mindal left', () => {
+  /** Mindal is started, and the process of this session answers only when the returned function is called. */
+  const startSlowly = async (machine: Machine, id: SessionId): Promise<() => void> => {
+    let answer!: () => void;
+    machine.backend.slow.set(id, new Promise((resolve) => (answer = resolve)));
+    await machine.start();
+    expect(machine.core.host.isLookedFor(id)).toBe(true);
+    return () => {
+      machine.backend.slow.delete(id);
+      answer();
+    };
+  };
+  const two = async () => {
+    const machine = new Machine();
+    await machine.start();
+    const { id } = machine.first();
+    const closed = await machine.open();
+    await closed.program.output('output\r\n');
+    await vi.waitFor(() => expect(machine.saved().sessions).toHaveLength(2));
+    await turn();
+    return { machine, id, closed };
+  };
+
+  it('does not come back when it was closed while its process was looked for, and keeps its history', async () => {
+    const { machine, id, closed } = await two();
+    machine.kill();
+    await startSlowly(machine, closed.id);
+    await machine.call('session.close', { session: closed.id });
+    // Killed before the process answered: its note says nothing of the close.
+    machine.kill();
+    machine.backend.slow.clear();
+    expect(closed.program.note).not.toHaveProperty('closing');
+    await machine.start();
+    expect(machine.core.model.listSessions().map((s) => s.id)).toEqual([id]);
+    await vi.waitFor(() => expect(closed.program.ended).toBe(true));
+    expect(closed.program.isRunning).toBe(false);
+    await machine.call('session.reopen', { session: closed.id });
+    expect(await machine.read(closed.id)).toMatch(/^output\n\n?── reopened · /);
+  });
+
+  it('is not in the quit question while its process is looked for, and ended by any quit', async () => {
+    const { machine, closed } = await two();
+    machine.kill();
+    await startSlowly(machine, closed.id);
+    await machine.call('session.close', { session: closed.id });
+    machine.kill();
+    const answer = await startSlowly(machine, closed.id);
+    expect(await machine.core.programsToLose(20)).toEqual(new Map());
+    const quit = machine.quit('leave');
+    await turn();
+    answer();
+    await quit;
+    expect(closed.program.ended).toBe(true);
+  });
+
+  it.each(['with', 'without'])('starts anew when it is reopened while that process is looked for, %s a note of the close', async (note) => {
+    const { machine, id, closed } = await two();
+    closed.program.ignoresSignals = true;
+    if (note === 'without') {
+      machine.kill();
+      await startSlowly(machine, closed.id);
+    }
+    await machine.call('session.close', { session: closed.id });
+    machine.kill();
+    expect(closed.program.isRunning).toBe(true);
+    const answer = await startSlowly(machine, closed.id);
+    await machine.call('session.reopen', { session: closed.id });
+    answer();
+    await machine.core.host.get(closed.id)!.whenSpawned();
+    // The old process is gone, its note never said that the session is closed, and the new shell runs.
+    expect(closed.program.ended).toBe(true);
+    expect(closed.program.note).toMatchObject({ closing: true });
+    expect(closed.program.note).not.toHaveProperty('closed');
+    expect(machine.core.model.listSessions().map((s) => [s.id, s.state])).toEqual([[id, 'running'], [closed.id, 'running']]);
+    expect(await machine.read(closed.id)).not.toContain('failed to start');
+    expect(machine.backend.processOf(closed.id)!.isRunning).toBe(true);
+  });
+
+  it('has its whole history after a reopen when Mindal was killed right after the close', async () => {
+    const { machine, closed } = await two();
+    closed.program.ignoresSignals = true;
+    // The history does not come before the kill.
+    vi.spyOn(closed.program, 'history').mockImplementationOnce(() => {
+      throw new Error('too late');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await machine.call('session.close', { session: closed.id });
+    machine.kill();
+    await machine.start();
+    await vi.waitFor(() => expect(closed.program.ended).toBe(true));
+    await machine.call('session.reopen', { session: closed.id });
+    expect(await machine.read(closed.id)).toMatch(/^output\n\n?── reopened · /);
+  });
+
+  it('is ended all the same when it does not give its history', async () => {
+    const { machine, closed } = await two();
+    closed.program.isSilent = true;
+    await machine.call('session.close', { session: closed.id });
+    machine.kill();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await machine.start();
+    await vi.waitFor(() => expect(closed.program.ended).toBe(true), 5_000);
+  });
+});
+
 describe('a session that was closed and reopened while its process is being ended', () => {
   /** A machine whose Claude session was closed, and whose process takes its time to end. */
   const closed = async () => {

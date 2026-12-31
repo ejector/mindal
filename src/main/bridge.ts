@@ -171,6 +171,8 @@ interface Attachment {
   unacked: number;
   /** Output is only counted, not sent: a snapshot that is asked for, or will be, contains it. */
   resyncing: boolean;
+  /** Asks for a snapshot again after one failed. */
+  retry: NodeJS.Timeout | undefined;
   /** Rejects the snapshots still being taken (the session closed or the window reloaded). */
   cancels: Set<() => void>;
 }
@@ -269,6 +271,7 @@ interface OpenQuestion {
 /** Stops an attachment's output and rejects the snapshots it is still taking. */
 function detach(a: Attachment): void {
   a.unsubscribe();
+  clearTimeout(a.retry);
   for (const cancel of a.cancels) cancel();
   a.cancels.clear();
 }
@@ -437,6 +440,7 @@ export class WindowBridge {
   private async snapshot(params: Params): Promise<SnapshotResult> {
     const session = this.core.model.resolveSession(params);
     const a = this.attach(session.id, this.hostedSession(session));
+    clearTimeout(a.retry);
     // Everything received until the answer is in the snapshot: it is dropped instead of sent.
     a.pending = [];
     a.pendingChars = 0;
@@ -462,7 +466,11 @@ export class WindowBridge {
       return { ...screen, seq: a.seq };
     } catch (error) {
       // The window waits for a resync then: it tries again, unless it was cancelled.
-      if (a.cancels.delete(cancel)) setTimeout(() => this.attached.get(session.id) === a && this.resync(a), SNAPSHOT_RETRY_MS);
+      // Another one that is still being taken makes it needless.
+      if (a.cancels.delete(cancel) && a.cancels.size === 0) {
+        clearTimeout(a.retry);
+        a.retry = setTimeout(() => this.attached.get(session.id) === a && this.resync(a), SNAPSHOT_RETRY_MS);
+      }
       throw error;
     }
   }
@@ -472,7 +480,7 @@ export class WindowBridge {
     const present = this.attached.get(id);
     if (present?.hosted === hosted) return present;
     if (present) detach(present);
-    const a: Attachment = { hosted, unsubscribe: () => {}, seq: 0, pending: [], pendingChars: 0, unacked: 0, resyncing: false, cancels: new Set() };
+    const a: Attachment = { hosted, unsubscribe: () => {}, seq: 0, pending: [], pendingChars: 0, unacked: 0, resyncing: false, retry: undefined, cancels: new Set() };
     a.unsubscribe = hosted.onOutput(
       (data) => this.onOutput(a, data),
       () => this.resync(a),
@@ -706,7 +714,7 @@ export class WindowBridge {
    * For each Claude session id: where it is open, else null. A Claude session that runs under
    * Claude's background supervisor is open in the most recently started Mindal session with a
    * `claude attach` client of it (it runs nowhere else); any other in the most recent Mindal
-   * session that holds it and still runs a program. Also gives the job id of each background
+   * session that holds it and still runs a program, or may (nobody can tell yet). Also gives the job id of each background
    * session (for `claude attach`). Best effort: when the process table cannot be read, a background
    * session counts as open nowhere (resuming it types another `claude attach`).
    */
@@ -720,7 +728,7 @@ export class WindowBridge {
     const others = claudeIds.filter((id) => !jobs.has(id));
     const holders = new Map(others.map((id) => [id, this.core.model.findClaudeSessions(id)] as const));
     const all = [...new Set([...holders.values()].flat())];
-    const running = all.length === 0 ? new Map<SessionId, string>() : await this.core.runningPrograms(all);
+    const running = all.length === 0 ? new Map<SessionId, string | null>() : await this.core.runningPrograms(all);
     const open = new Map(
       claudeIds.map((id) => [id, jobs.has(id) ? (attached.get(id) ?? null) : (holders.get(id)!.findLast((sid) => running.has(sid)) ?? null)] as const),
     );
@@ -779,7 +787,7 @@ export class WindowBridge {
     // Checked again: the session may have closed while the programs were looked up.
     const current = this.core.model.getSession(session.id);
     if (!current) throw new MindalError('not_found', `Session not found: ${session.id}`);
-    // A locked session belongs to an agent: never typed into, a new session opens beside it.
+    // One where nobody can tell counts as busy. A locked session belongs to an agent: never typed into, a new session opens beside it.
     if (running.has(session.id) || current.state !== 'running' || current.userInput === 'locked') {
       return { target: this.core.model.createSession({ workspace: workspace.id, cwd }).id, clear: false };
     }
@@ -906,7 +914,12 @@ export class WindowBridge {
     const workspace = this.core.model.resolveWorkspace(params?.workspace);
     const close = (): Promise<CloseResult> => this.close(() => this.core.dispatch('workspace.close', { workspace: workspace.id }));
     let asked = false; // not asked yet
-    let named = new Set<string>();
+    let named = new Map<SessionId, string | null>();
+    /** Whether the user confirmed this: the same program, or that one may run there. */
+    const isNamed = (id: SessionId, program: string | null): boolean => {
+      const before = named.get(id);
+      return before !== undefined && (before === program || before === null || program === null);
+    };
     for (;;) {
       const sessions = this.core.model.listSessions({ workspace: workspace.id });
       const running = await this.core.runningPrograms(sessions.map((s) => s.id));
@@ -914,15 +927,14 @@ export class WindowBridge {
         const program = running.get(s.id);
         return program === undefined ? [] : [{ id: s.id, session: s.name, program }];
       });
-      const keys = programs.map((p) => `${p.id}\0${p.program}`);
       // Asked already, and nothing runs but what the user confirmed (closed meanwhile: `close` finds nothing).
-      if (asked && keys.every((key) => named.has(key))) return close();
+      if (asked && programs.every((p) => isNamed(p.id, p.program))) return close();
       const name = this.core.model.getWorkspace(workspace.id)?.name ?? workspace.name;
       const answer = await this.ask(workspace.id, closeWorkspaceQuestion(name, programs, sessions.length));
       if (typeof answer !== 'number') return { closed: answer === 'gone' };
       if (!this.options.confirmClose) return close();
       asked = true;
-      named = new Set(keys);
+      named = new Map(programs.map((p) => [p.id, p.program]));
     }
   }
 

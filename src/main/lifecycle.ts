@@ -86,20 +86,23 @@ export const CLOSE_BUTTONS = ['Close', 'Cancel'];
 /** The buttons of the question before closing a session with helpers (`closeHelpersQuestion`). */
 export const CLOSE_HELPERS_BUTTONS = ['Close All', 'Close Only This Session', 'Cancel'];
 
-/** A program that runs in a session; `program` is `''` when its name is unknown. */
+/** A program that runs in a session; `program` is `''` when its name is unknown, null when nobody can tell whether one runs. */
 export interface RunningProgram {
   session: string;
-  program: string;
+  program: string | null;
 }
+
+/** Whether the programs of a question run for certain: one that surely runs is enough. */
+const areCertain = (running: readonly { program: string | null }[]): boolean => running.some(({ program }) => program !== null);
 
 /**
  * The question before closing session `session` while `program` runs in it (`''`: a program
- * whose name is unknown, e.g. on Windows).
+ * whose name is unknown, e.g. on Windows; null: nobody can tell whether one runs).
  */
-export function closeSessionQuestion(session: string, program: string): CloseQuestion {
+export function closeSessionQuestion(session: string, program: string | null): CloseQuestion {
   return {
     message: `Close session "${session}"?`,
-    detail: program === '' ? 'A program is still running.' : `"${program}" is still running.`,
+    detail: program ? `"${program}" is still running.` : `A program ${program === null ? 'may still be' : 'is still'} running.`,
     buttons: [...CLOSE_BUTTONS],
   };
 }
@@ -149,12 +152,12 @@ export function closeWorkspaceQuestion(
 function runningLine(running: RunningProgram[]): string {
   const [only] = running;
   if (running.length === 1 && only) {
-    return only.program === ''
-      ? `A program is still running in session "${only.session}".`
-      : `"${only.program}" is still running in session "${only.session}".`;
+    return only.program
+      ? `"${only.program}" is still running in session "${only.session}".`
+      : `A program ${only.program === null ? 'may still be' : 'is still'} running in session "${only.session}".`;
   }
-  const list = running.map((r) => (r.program === '' ? `"${r.session}"` : `"${r.session}" (${r.program})`)).join(', ');
-  return `Programs are still running in ${running.length} sessions: ${list}.`;
+  const list = running.map((r) => (r.program ? `"${r.session}" (${r.program})` : `"${r.session}"`)).join(', ');
+  return `Programs ${areCertain(running) ? 'are still' : 'may still be'} running in ${running.length} sessions: ${list}.`;
 }
 
 /** The buttons of the quit question. */
@@ -194,7 +197,7 @@ export function quitQuestion(running: QuitProgram[]): CloseQuestion | null {
   const [only] = running;
   if (!only) return null;
   const isOne = running.length === 1;
-  const isCertain = running.some(({ program }) => program !== null);
+  const isCertain = areCertain(running);
   const labels = running.flatMap(({ session, program }) => (session === null ? [] : [`"${shortName(session)}"${program ? ` (${shortName(program)})` : ''}`]));
   const unknown = running.length - labels.length;
   let programs: string;

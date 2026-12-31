@@ -120,6 +120,7 @@ describe('lifecycle', () => {
       detail: 'A program is still running.',
       buttons: ['Close', 'Cancel'],
     });
+    expect(closeSessionQuestion('shell', null).detail).toBe('A program may still be running.');
   });
 
   it('asks before closing a workspace, naming the sessions and what runs in them', () => {
@@ -148,6 +149,10 @@ describe('lifecycle', () => {
         { session: 'ssh', program: 'ssh' },
       ], 3).detail,
     ).toBe('Programs are still running in 3 sessions: "agent", "build" (npm), "ssh" (ssh).');
+    const [first, second] = [{ session: 'agent', program: null }, { session: 'build', program: null }];
+    expect(closeWorkspaceQuestion('main', [first], 1).detail).toBe('A program may still be running in session "agent".');
+    expect(closeWorkspaceQuestion('main', [first, second], 2).detail).toBe('Programs may still be running in 2 sessions: "agent", "build".');
+    expect(closeWorkspaceQuestion('main', [first, { ...second, program: 'npm' }], 2).detail).toBe('Programs are still running in 2 sessions: "agent", "build" (npm).');
   });
 
   it('asks before closing a workspace where nothing runs, without saying a program runs', () => {

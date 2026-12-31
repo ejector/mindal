@@ -386,8 +386,10 @@ own, `mindal-host`, which outlives Mindal.
   `commandActivity()` whether a session runs a command now (an exec session while it runs; a shell
   session by the terminal's foreground, read with a 1 s cache that any session's OSC 133 C or D/A
   clears, else the OSC 133 marks), or null where the session cannot tell (no known foreground, no
-  pending OSC 133 C: cmd.exe, PowerShell without PSReadLine); `session.route` uses `rootPids()` and
+  pending OSC 133 C: cmd.exe, PowerShell without PSReadLine, a session that is unknown); `session.route` uses `rootPids()` and
   `commandActivity()`. `runningProgram()` (the close confirmation) always reads the foreground anew.
+  A session is unknown (`isUnknown`) while its process is still looked for or its connection is being made
+  again: nobody can tell then what runs in it, and `whenKnown()` waits for the end of that.
 - **A session's shell:** the SessionHost has no shell of its own: `SessionHostOptions.shellFor(spec)`
   (`SessionSpec` carries the session's `shell`) gives `ShellStart = {shell, notice}` at once or
   as a promise; the spawn waits for a promise with the same checks as an exec session waiting for
@@ -645,7 +647,7 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   another program, `vim` after a detach), one fresh process-table read (`readFresh`) per check
   decides: a session
   with no `claude attach` client of its routed job (the job of the latest applied report) under its
-  root is reset (a client of another job does not keep it), an unreadable table keeps it. A check
+  root is reset (a client of another job does not keep it), an unreadable table keeps it, and so does an unknown session. A check
   skips a session routed again or with a command end while it awaited.
 - Settings: the data folder is watched (`fs.watch` on the folder, not the file: an editor's save
   and `atomicWrite` replace it by a rename) for changes to `settings.yaml`, and so is the linked
@@ -698,6 +700,10 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   - a process that is found when Mindal is already going: it goes on, or is ended, like the others; nothing is
     restored any more. One whose session the state does not know is ended only when the quit
     question named it (`askedUnknown`), else it goes on.
+  - one whose session was closed (`endClosed`: it is not in the Model, or was reopened and starts anew): it is
+    ended. While the session can be reopened, the history that the process has is kept first, for at most 1 s.
+  A process whose session the state names as closed (`closed`, `retiredIds`) goes the last way too, with or without
+  the note.
   A process whose session is not in the state (the state was lost, or Mindal was killed before it
   was saved) becomes a session at the end of the first workspace (`Model.addFoundSession`: name and
   kind from the note, owned by the user); one that cannot be used is logged and left alone. When
@@ -849,10 +855,11 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   token belongs to, null otherwise: where a viewer's popup goes) and `openViewers()`
   (`{session, kind, target}` of each viewer, from the Model's `openViewers()`, which clones no
   session). The watchers stop at shutdown.
-- `runningPrograms(ids)` → `Map<SessionId, string>` (not in `dispatch`, so not in the agent API):
+- `runningPrograms(ids, timeoutMs = 3000)` → `Map<SessionId, string | null>` (not in `dispatch`, so not in the agent API):
   what closing those sessions would stop, checked in parallel: a running exec session's program
   (`programName(exec)`), a shell session's `runningProgram()`; sessions with nothing running,
-  exited or unknown ones are left out.
+  exited ones and IDs that do not exist are left out. Null: nobody can tell (the session is unknown for longer than
+  `timeoutMs`, or does not answer); whoever asks takes it for a program that may run.
 - `programsToLose(timeoutMs = 3000)` → `Map<SessionId, string | null>` (not in `dispatch` either): what
   a quit would end, of all sessions in the order of `session list`: an exec session's program (the first
   word of a simple command line, else `programToLose()`), a shell's `programToLose()`. It waits for the
@@ -1152,7 +1159,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down, leaves the programs running and exits
     labels as buttons; it resolves with the chosen button's index; a sheet on the window on
     macOS, which is shown first when hidden or minimized: ⌘W reaches the app menu while the
     window is closed to the tray) with the texts from `lifecycle.ts`: `Close session "shell"?` / `"claude" is still
-    running.` (`A program is still running.` when the name is unknown), or `Close workspace
+    running.` (`A program is still running.` when the name is unknown, `A program may still be running.` where
+    nobody can tell; the other questions say it the same way), or `Close workspace
     "main"?` / `"claude" is still running in session "agent".` (nothing running: `The workspace has no
     sessions.`, `Its session will be closed.` or `Its 3 sessions will be closed.`; several programs: `Programs are still
     running in 2 sessions: "agent" (claude), "build" (npm).`). A session with helpers
@@ -1511,7 +1519,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down, leaves the programs running and exits
   session of the split (`split.resize` takes a size for each). Panes clip their content
   (`overflow: hidden`). Each pane's terminal view (xterm.js with the fit addon and
   the WebGL renderer, falling back to the DOM renderer when WebGL fails or its context is lost) is
-  fitted before its first snapshot (so main's terminal already has the pane's size), sends size
+  fitted before its first snapshot (so the session's screen already has the pane's size), sends size
   changes (`session.resize`) and keystrokes (`session.input`), and re-attaches on `resync`. One
   `ResizeObserver` on every pane's `.terminal-view` refits the shown terminals once per frame:
   window resizes, the sidebar's and the dividers' drags, a bar coming or going. Files dropped on

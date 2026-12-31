@@ -157,7 +157,7 @@ export class TerminalView {
       },
     });
     useCharWidths(this.terminal);
-    // Main's terminal answers the program's queries, shown or not, locked or not: this one answers none.
+    // The session's `mindal-host` answers the program's queries, shown or not, locked or not: this terminal answers none.
     swallowQueries(this.terminal.parser);
     this.terminal.loadAddon(this.fitAddon);
     this.terminal.open(host);

@@ -285,6 +285,21 @@ describe('WindowBridge', () => {
     await vi.waitFor(() => expect(dataMessages(output).map((m) => m.data)).toEqual(['after']));
   });
 
+  it('sends no late resync when the window got its snapshot after one that failed', async () => {
+    const { core, backend, bridge, output, session, program } = await setup();
+    await bridge.invoke('session.snapshot', { session: session.id });
+    backend.slow.set(session.id, new Promise((resolve) => setTimeout(resolve, 20)));
+    const failing = expect(bridge.invoke('session.snapshot', { session: session.id })).rejects.toMatchObject({ code: 'internal' });
+    void program.loseConnection();
+    await failing;
+    // The connection is there again: whoever shows the session asks for the screen.
+    await vi.waitFor(() => expect(output).toEqual([{ kind: 'resync', session: session.id }]));
+    await bridge.invoke('session.snapshot', { session: session.id });
+    await new Promise((resolve) => setTimeout(resolve, 1_300));
+    expect(output).toHaveLength(1);
+    expect(core.host.get(session.id)!.state).toBe('running');
+  });
+
   it('pauses sending while too much output is unacknowledged and resumes on ack', async () => {
     const { bridge, output, session, program } = await setup({ maxUnackedChars: 10 });
     await bridge.invoke('session.snapshot', { session: session.id });
