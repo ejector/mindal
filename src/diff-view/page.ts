@@ -94,7 +94,7 @@ header .find { min-width: 0; }
 .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; font-weight: bold; }
 .mark { flex: none; box-sizing: border-box; max-width: 60%; overflow: hidden; text-overflow: ellipsis; padding: 0 0.7ch; border: 1px solid var(--border); border-radius: 3px; color: var(--muted); font-size: 0.85em; line-height: 1.4; }
 .path ~ .counts { margin-left: auto; }
-.files { position: fixed; z-index: 1; inset: 1.7em auto auto 0; box-sizing: border-box; min-width: min(40ch, 100%); max-width: 100%; max-height: 70%; overflow: auto; border: 1px solid var(--border); border-width: 0 1px 1px 0; outline: none; background: var(--background); }
+.files { position: fixed; z-index: 1; inset: 1.7em auto auto 0; box-sizing: border-box; min-width: min(40ch, 100%); max-width: 100%; max-height: 70%; overflow: auto; border: 1px solid var(--border); border-width: 0 1px 1px 0; outline: none; background: var(--background); user-select: none; }
 .files[hidden] { display: none; }
 .files .row { display: flex; align-items: center; gap: 1ch; height: 1.7em; padding: 0 min(2ch, 3vw); white-space: nowrap; cursor: default; }
 .files .row:hover { background: color-mix(in srgb, var(--background), var(--foreground) 6%); }

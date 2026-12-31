@@ -6,11 +6,15 @@
 // for a word made of the page's own keys, closed at its match and opened again without moving; the
 // command again, in the same page with the reader's place and choices, also without the reader's file
 // or line and in a hidden session; what is refused; the page's isolation; a narrow split, a session
-// hidden while its diff arrives, and the last line in reach with a larger font.
+// hidden while its diff arrives, and the last line in reach with a larger font. Selecting by
+// dragging, also beyond the view's edge, by a click and Shift+click, by a double click and Select All,
+// in one and two columns: the code alone is copied, also once its rows are out of view, over a
+// collapsed file and after the command's next run (screenshots of both).
 import { expect, test, type Frame, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import { ansiColor, DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
 import {
+  copied,
   expectTerminalText,
   knownViewer,
   launchApp,
@@ -72,7 +76,12 @@ async function open(window: Page, dataDir: string, session: string, diff: string
   expect(result, result.stderr).toMatchObject({ code: 0 });
   await expect(viewerFrame(window, session).locator('.file').first()).toBeVisible();
   const handle = await window.locator(`.pane[data-session="${session}"] .viewer-frame`).elementHandle();
-  return (await handle!.contentFrame())!;
+  const frame = (await handle!.contentFrame())!;
+  // The keyboard comes to the page a moment after its files: a key pressed before that can be lost.
+  if (await window.locator(`.pane.focused[data-session="${session}"]`).count()) {
+    await expect.poll(() => frame.evaluate(() => document.hasFocus() && document.activeElement?.id === 'diff')).toBe(true);
+  }
+  return frame;
 }
 
 interface View {
@@ -233,7 +242,11 @@ test('goes through files and changes by mouse and keys, which never reach the te
   // Over the last screen too the list opens at the file whose name is at the top, not at a lower one.
   await window.keyboard.press('End');
   await expect.poll(() => at(frame)).toBe('30 of 30');
+  // Each scroll is drawn a frame later; a wheel turned before that would call End's off.
+  const lastLine = async (): Promise<string | undefined> => (await view(frame)).lines.at(-1);
+  await expect.poll(lastLine).toBe("const third205 = compute(205, 'text');");
   await window.mouse.wheel(0, -40);
+  await expect.poll(lastLine).not.toBe("const third205 = compute(205, 'text');");
   await window.keyboard.press('f');
   await expect(frame.locator('#files .row[aria-selected="true"]')).toContainText((await view(frame)).files[0]!);
   await window.keyboard.press('Escape');
@@ -559,4 +572,171 @@ test('fits a narrow split, shows a diff that came while its session was hidden, 
   await window.keyboard.press('End');
   await expect.poll(async () => (await view(shown)).lines.at(-1)).toBe("const third205 = compute(205, 'text');");
   await screenshot(window, 'view-diff-large-font');
+});
+
+/** The code of a diff's lines as they show in one column, or of one side: no marks; each further file under its path. */
+function codeOf(diff: string, without: '+' | '-' | '' = ''): string {
+  const files = diff.split(/^(?=diff --git )/m).map((file) => {
+    const lines = file.trimEnd().split('\n').filter((line) => !/^(diff --git|index|---|\+\+\+|@@) /.test(line) && (without === '' || !line.startsWith(without)));
+    return { path: /^\+\+\+ b\/(.*)$/m.exec(file)![1]!, code: lines.map((line) => line.slice(1)).join('\n') };
+  });
+  return files.map(({ path, code }, i) => (i === 0 ? '' : `${path}\n`) + code).join('\n\n');
+}
+
+/** The part of a text from where one string begins to where another one does. */
+const between = (text: string, from: string, to: string): string => text.slice(text.indexOf(from), text.indexOf(to));
+
+/** Where a line of the diff begins in the window: the point just left of its first character. */
+async function lineStart(frame: Frame, text: string, side = ''): Promise<{ x: number; y: number }> {
+  const box = (await frame.locator(`${side} [data-content] > [data-line]`, { hasText: text }).first().boundingBox())!;
+  return { x: box.x + 5, y: box.y + box.height / 2 };
+}
+
+/** What the browser shows as selected, which is only the drawn part. */
+const highlighted = (frame: Frame): Promise<string> => frame.evaluate(() => document.getSelection()!.toString());
+
+async function selectAll(launched: LaunchedApp): Promise<void> {
+  // Off macOS the menu has no such role, and the key is the page's.
+  if (mac) await launched.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.selectAll());
+  else await launched.window.keyboard.press('Control+A');
+}
+
+test('copies the code alone of any selection: dragged over screens, by Shift+click, over a collapsed file, all of it', async () => {
+  const { app, window, dataDir, id } = await start();
+  const frame = await open(window, dataDir, id, LONG);
+  const code = codeOf(LONG);
+  const { mouse } = window;
+
+  // Dragged while the wheel turns, and released at a line's start. The mouse is the frame's own
+  // meanwhile, so that a drag beyond the frame's edge goes on.
+  await window.locator('.viewer-close').focus();
+  const from = await lineStart(frame, 'value18 =');
+  await mouse.move(from.x, from.y);
+  await mouse.down();
+  await mouse.move(from.x + 60, from.y + 40);
+  expect(await frame.evaluate(() => document.querySelector('#diff')!.hasPointerCapture(1))).toBe(true);
+  for (let i = 0; i < 12 && (await view(frame)).files[0] !== 'src/two.ts'; i++) {
+    const { lines } = await view(frame);
+    await mouse.wheel(0, 500);
+    await expect.poll(async () => (await view(frame)).lines[0]).not.toBe(lines[0]);
+  }
+  const target = (await view(frame)).lines.filter((line) => line.startsWith('const other'))[3]!;
+  const to = await lineStart(frame, target);
+  await mouse.move(to.x, to.y);
+  await mouse.up();
+  expect(await copied(app)).toBe(between(code, 'const value18 =', target));
+  expect(await highlighted(frame)).toContain(' = compute(');
+  await screenshot(window, 'view-diff-selection');
+  // The press gave the page the keyboard, which the viewer's strip had.
+  await window.keyboard.press('w');
+  await expect.poll(async () => (await view(frame)).wrapping).toBe(true);
+  await window.keyboard.press('w');
+  await expect.poll(async () => (await view(frame)).wrapping).toBe(false);
+
+  // Neither end nor any selected line is drawn: the selection is the same, and is shown again on the way back.
+  await window.keyboard.press('End');
+  await expect.poll(async () => (await view(frame)).files[0]).toBe('src/three.ts');
+  await expect.poll(() => highlighted(frame)).toBe('');
+  expect(await copied(app)).toBe(between(code, 'const value18 =', target));
+  await window.keyboard.press('Home');
+  await expect.poll(() => highlighted(frame)).toMatch(/^const value18 = /);
+
+  // Dragged up to the page's bar and held there, beyond the text's edge: the view goes on to the diff's start.
+  await window.keyboard.press('End');
+  await expect.poll(async () => (await view(frame)).files[0]).toBe('src/three.ts');
+  const bottom = await lineStart(frame, 'third199 =');
+  await mouse.move(bottom.x, bottom.y);
+  await mouse.down();
+  await mouse.move(bottom.x, bottom.y - 60);
+  await mouse.move(bottom.x, (await frame.locator('header').boundingBox())!.y + 4);
+  // Another window takes the focus meanwhile.
+  await frame.evaluate(() => globalThis.dispatchEvent(new Event('blur')));
+  await expect.poll(() => frame.evaluate(() => document.querySelector('#diff')!.scrollTop), { timeout: 30_000 }).toBe(0);
+  await mouse.up();
+  expect(await copied(app)).toBe(between(code, 'const value15 =', 'const third199 ='));
+
+  // A click and, a folded file further, Shift+click. The folded file's lines are a part of it.
+  const first = await lineStart(frame, 'value16 =');
+  await mouse.click(first.x, first.y);
+  await expect.poll(() => highlighted(frame)).toBe('');
+  await window.keyboard.press('f');
+  await window.keyboard.press('ArrowDown');
+  await window.keyboard.press('Enter');
+  await expect.poll(async () => (await view(frame)).files[0]).toBe('src/two.ts');
+  await header(frame, 'src/two.ts').click();
+  await expect.poll(async () => (await view(frame)).files).toContain('▸ src/two.ts');
+  const last = await lineStart(frame, 'third37 =');
+  await window.keyboard.down('Shift');
+  await mouse.click(last.x, last.y);
+  await window.keyboard.up('Shift');
+  const over = between(code, 'const value16 =', 'const third37 =');
+  expect(over).toContain('\n\nsrc/two.ts\nconst other15 = ');
+  expect(await copied(app)).toBe(over);
+  await screenshot(window, 'view-diff-selection-files');
+
+  // Another run: the selection stays where its text is the same, also with another file before it, and goes with a changed text.
+  const more = changedFile('src/zero.ts', [30], 'zero') + LONG;
+  expect((await viewDiff(dataDir, id, more)).code).toBe(0);
+  await expect(frame.locator('.show-files')).toHaveText(/^4 files/);
+  expect(await copied(app)).toBe(over);
+  expect((await viewDiff(dataDir, id, more.replace('other101', 'other_')))).toMatchObject({ code: 0 });
+  await expect.poll(() => highlighted(frame)).toBe('');
+  expect(await copied(app)).toBe('nothing copied');
+
+  // Select All, of the folded file too.
+  await selectAll(launched!);
+  await expect.poll(() => highlighted(frame)).not.toBe('');
+  expect(await copied(app)).toBe(codeOf(more.replace('other101', 'other_')));
+
+  // A double click takes a word, with which the search begins; its field has the keyboard then, and a selection of its own.
+  await window.keyboard.press('Home');
+  const word = await lineStart(frame, 'zero26 =');
+  await mouse.dblclick(word.x + 70, word.y);
+  expect(await copied(app)).toBe('zero26');
+  await find(window);
+  await expect(frame.locator('.find input')).toHaveValue('zero26');
+  await expect(frame.locator('.find .count')).toHaveText('1 of 1');
+  await selectAll(launched!);
+  expect(await copied(app)).toBe('zero26');
+});
+
+test('keeps a selection in two columns on the side it began on', async () => {
+  const { app, window, dataDir, id } = await start();
+  const frame = await open(window, dataDir, id, LONG);
+  const { mouse } = window;
+  await window.keyboard.press('s');
+  await expect.poll(async () => (await view(frame)).twoColumns).toBe(true);
+
+  // Dragged over the other side, and released there at the height of a line.
+  const from = await lineStart(frame, 'value16 =', '[data-additions]');
+  const beside = await lineStart(frame, 'value38 =', '[data-deletions]');
+  await mouse.move(from.x, from.y);
+  await mouse.down();
+  await mouse.move(from.x + 60, from.y + 40);
+  await mouse.move(beside.x, beside.y);
+  await mouse.up();
+  const added = codeOf(LONG, '-');
+  expect(await copied(app)).toBe(between(added, 'const value16 =', 'const value38 ='));
+  await expect.poll(() => highlighted(frame)).toMatch(/fresh\(20\)/);
+  await screenshot(window, 'view-diff-selection-two-columns');
+
+  // The old side, by a click and Shift+click two files further.
+  const old = await lineStart(frame, 'old(20)', '[data-deletions]');
+  await mouse.click(old.x, old.y);
+  await window.keyboard.press('End');
+  await expect.poll(async () => (await view(frame)).files[0]).toBe('src/three.ts');
+  const end = await lineStart(frame, 'third204 =', '[data-deletions]');
+  await window.keyboard.down('Shift');
+  await mouse.click(end.x, end.y);
+  await window.keyboard.up('Shift');
+  const removed = codeOf(LONG, '+');
+  expect(await copied(app)).toBe(between(removed, '  return old(20)', 'const third204 ='));
+
+  await selectAll(launched!);
+  await expect.poll(async () => (await copied(app)).length).toBe(codeOf(LONG).length);
+  expect(await copied(app)).toBe(codeOf(LONG));
+  // Other columns show other lines: nothing is selected then.
+  await window.keyboard.press('s');
+  await expect.poll(async () => (await view(frame)).twoColumns).toBe(false);
+  await expect.poll(() => highlighted(frame)).toBe('');
 });

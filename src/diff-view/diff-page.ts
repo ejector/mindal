@@ -10,6 +10,7 @@ import type { TextLook } from '../viewer-page/page-data';
 import { ChangeSteps, DIFF_START, diffEnd, nearestLine, placeBelowTop, placeWithoutFile, startOf, type Change, type LinePlace } from './changes';
 import { DiffBar } from './diff-bar';
 import { diffFiles, type DiffFile } from './diff-files';
+import { DiffSelection } from './diff-selection';
 import { element, fileLine } from './file-line';
 import { FileList } from './file-list';
 import type { DiffInfo } from './page-data';
@@ -38,6 +39,9 @@ pre, code, [data-diffs-header], [data-separator] { font-family: inherit; font-va
 [data-line] ~ [data-no-newline]::before { content: none; }
 [data-column-number], [data-separator] { cursor: default; }
 [data-line] { cursor: text; }
+[data-no-newline] { user-select: none; }
+[data-deletions] [data-content] { user-select: var(--select-old); }
+[data-additions] [data-content] { user-select: var(--select-new); }
 [data-selected-line] { --diffs-computed-selected-line-bg: var(--diffs-computed-diff-line-bg); }
 [data-column-number][data-selected-line] { box-shadow: inset 3px 0 var(--yellow); color: var(--foreground); }
 ::selection { background: var(--selection); }
@@ -99,6 +103,9 @@ function options(): CodeViewOptions<undefined, undefined> {
     hunkSeparators: 'metadata',
     stickyHeaders: true,
     unsafeCSS: SHADOW_CSS,
+    // Else a click soon after the wheel would land on no line.
+    pointerEventsOnScroll: true,
+    onPostRender: () => selection.drawn(),
     layout: { paddingTop: 0, paddingBottom: FILE_GAP, gap: FILE_GAP },
     itemMetrics: { lineHeight, diffHeaderHeight: headerHeight, hunkSeparatorHeight: lineHeight },
     renderCustomHeader: (_diff, { item }) => header(item.id),
@@ -126,6 +133,8 @@ interface LibrarySearch {
   readonly state: { pendingNavigation?: 'jump' | 'select' | 'reveal'; readonly current?: object };
 }
 const { search } = view as unknown as { search: LibrarySearch };
+
+const selection: DiffSelection = new DiffSelection(root, view, { headerHeight: () => headerHeight, focus: focusText });
 
 /** Where to scroll once the page has a size: the library ignores a scroll while its session is hidden. */
 let wanted: CodeViewScrollTarget | null = null;
@@ -194,6 +203,7 @@ function show(next: string): void {
   for (const id of collapsed) if (!ids.has(id)) collapsed.delete(id);
   movedByPage = true;
   version++;
+  selection.show(files);
   view.setItems(files.map(itemOf));
   // The library keeps the view at its line or, when the file is gone, at the next one that is left.
   // For the page to find are a line that the file no longer has, and the place when no file is next.
@@ -321,6 +331,7 @@ const andFocusText = (act: () => void) => () => {
 
 function toggleColumns(): void {
   twoColumns = !twoColumns;
+  selection.setColumns(twoColumns);
   choicesChanged();
 }
 

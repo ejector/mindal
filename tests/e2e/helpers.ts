@@ -255,6 +255,25 @@ export function selectedSession(window: Page): Promise<string | null> {
   return window.evaluate(() => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.selected());
 }
 
+/** The text Copy gives (`webContents.copy()`, as the menu's role does it), the user's clipboard put back. */
+export async function copied(app: ElectronApplication): Promise<string> {
+  return app.evaluate(async ({ BrowserWindow, clipboard }) => {
+    const saved = await clipboard.readText();
+    try {
+      await clipboard.writeText('nothing copied');
+      BrowserWindow.getAllWindows()[0]!.webContents.copy();
+      let text = 'nothing copied';
+      for (let i = 0; i < 40 && text === 'nothing copied'; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        text = await clipboard.readText();
+      }
+      return text;
+    } finally {
+      await clipboard.writeText(saved);
+    }
+  });
+}
+
 /** What the session's terminal in the window shows (null when the window has not opened it). */
 export async function terminalText(window: Page, session: string): Promise<string> {
   const lines = await window.evaluate(

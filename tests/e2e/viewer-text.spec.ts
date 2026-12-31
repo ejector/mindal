@@ -26,6 +26,7 @@ import { expect, test, type ElectronApplication, type Frame, type Page } from '@
 import type { Session } from '../../src/core/protocol';
 import { ansiColor, DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
 import {
+  copied,
   expectTerminalText,
   isolatedEnv,
   launchApp,
@@ -110,25 +111,6 @@ async function wheel(window: Page, session: string, x: number, y: number): Promi
 async function clickText(window: Page, session: string): Promise<void> {
   const box = (await window.locator(`.pane[data-session="${session}"] .viewer-frame`).boundingBox())!;
   await window.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-}
-
-/** The text Copy gives (`webContents.copy()`, as the menu's role does it), the user's clipboard put back. */
-async function copied(app: ElectronApplication): Promise<string> {
-  return app.evaluate(async ({ BrowserWindow, clipboard }) => {
-    const saved = await clipboard.readText();
-    try {
-      await clipboard.writeText('nothing copied');
-      BrowserWindow.getAllWindows()[0]!.webContents.copy();
-      let text = 'nothing copied';
-      for (let i = 0; i < 40 && text === 'nothing copied'; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        text = await clipboard.readText();
-      }
-      return text;
-    } finally {
-      await clipboard.writeText(saved);
-    }
-  });
 }
 
 /** `#rrggbb` as CSS's computed `rgb(r, g, b)`. */

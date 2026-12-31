@@ -364,6 +364,11 @@ they would stop after the first new file, as `--no-index` ends with exit code 1)
   wraps long lines.
 - The search (⌘F / Ctrl+F) works as in a text file, over the whole diff; going to a match in a
   folded file unfolds it. After Esc the page stays at the match.
+- Select with the mouse over any distance: by dragging, also past the page's edge, or by a click at
+  one end and Shift+click at the other; a double click selects a word, a triple click a line, and
+  Select All (⌘A / Ctrl+A) the whole diff, folded files too. What is copied is the code alone, without
+  the line numbers and without `+` and `-`; between two files their lines are parted by the next
+  file's path. In two columns a selection stays in the column it began in.
 - When the agent runs the command again, the open page shows the new diff and stays where you are,
   with the same files folded, the same columns and the same wrapping.
 - The diff is kept in memory only, until the page is closed. The page can read that diff alone, and

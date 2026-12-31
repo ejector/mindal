@@ -1,7 +1,7 @@
 // The diff page's changes and the steps between them, and the text copied from a diff.
 import { describe, expect, it } from 'vitest';
 import { ChangeSteps, changesOf, changesUpTo, DIFF_START, diffEnd, nearestLine, placeBelowTop, placeWithoutFile, startOf, stepFrom, type LinePlace, type Side } from '../../src/diff-view/changes';
-import { copiedText, type TextPlace } from '../../src/diff-view/diff-copy';
+import { copiedText, lineOf, wholeDiff, wordAt, type TextPlace } from '../../src/diff-view/diff-copy';
 import { diffFiles } from '../../src/diff-view/diff-files';
 
 // a.ts: lines 10-15 → 10-15, and at the end 40 → 40-41; b.png binary; c.ts new; d.ts loses its last line.
@@ -228,5 +228,36 @@ describe('copiedText', () => {
     const crlf = diffFiles('diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n one\r\n-two\r\n+2\r\n');
     expect(copiedText(crlf, at(0, 'additions', 1), at(0, 'additions', 2, 9), 'additions')).toBe('one\n2');
     expect(copiedText(crlf, at(0, 'additions', 1, 2), at(0, 'additions', 1, 2))).toBe('');
+  });
+
+  it('copies the whole diff, on both sides or on one', () => {
+    const [first, last] = wholeDiff(FILES);
+    const all = 'ten\neleven\ntwelve\nELEVEN\nTWELVE\nthirteen\nfourteen\nFOURTEEN\nforty\nforty-one\n\nb.png\n\nc.ts\nconst c = 1;\nc;\n\nd.ts\nfive';
+    expect(copiedText(FILES, first, last)).toBe(all);
+    expect(copiedText(FILES, last, first)).toBe(all);
+    expect(copiedText(FILES, first, last, 'additions')).toBe('ten\nELEVEN\nTWELVE\nthirteen\nFOURTEEN\nforty\nforty-one\n\nb.png\n\nc.ts\nconst c = 1;\nc;\n\nd.ts');
+    // A file without lines has its path, also as the only one.
+    const pictures = FILES.slice(1, 2);
+    expect(copiedText(pictures, ...wholeDiff(pictures))).toBe('b.png');
+  });
+});
+
+describe('lineOf and wordAt', () => {
+  it('gives a line’s text by its number on either side, and nothing for a line the diff does not have', () => {
+    expect(lineOf(FILES[0]!, place(0, 'deletions', 12))).toBe('twelve');
+    expect(lineOf(FILES[0]!, place(0, 'additions', 12))).toBe('TWELVE');
+    expect(lineOf(FILES[0]!, place(0, 'deletions', 40))).toBe('forty');
+    expect(lineOf(FILES[0]!, place(0, 'additions', 20))).toBe('');
+    expect(lineOf(FILES[1]!, place(1, 'additions', 0))).toBe('');
+  });
+
+  it('finds the word, the spaces or the signs at a character', () => {
+    const word = (text: string, index: number): string => text.slice(...wordAt(text, index));
+    expect(word('  naïve_2.run(x) ', 4)).toBe('naïve_2');
+    expect(word('  naïve_2.run(x) ', 9)).toBe('.');
+    expect(word('  naïve_2.run(x) ', 0)).toBe('  ');
+    expect(word('a === b', 3)).toBe('===');
+    expect(word('слово дело', 7)).toBe('дело');
+    expect(word('ab', 2)).toBe('');
   });
 });

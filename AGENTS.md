@@ -342,7 +342,9 @@ src/
                         diff-files.ts (the files: names, kinds, counts, parsed hunks), languages.ts
                         (the languages in the bundle, a file's language), changes.ts (the runs of
                         changed lines, `ChangeSteps`: the reader's way through them), diff-copy.ts
-                        (the text between two places); with DOM: diff-page.ts (the entry),
+                        (the text between two places, a word, the whole diff); with DOM:
+                        diff-page.ts (the entry), diff-selection.ts (the selection as places in the
+                        diff, by the mouse and Select All, shown on the drawn rows, copied from the diff),
                         diff-bar.ts (the bar at the top), file-list.ts (the list of files),
                         file-line.ts (a file in one line, for its header and the list); and page.ts (Node,
                         for the core: the page's HTML and CSP, its `?info` and `?diff`), page-data.ts
@@ -704,7 +706,11 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   uses again: their order in the document is not the order on the page. `view(frame)` gives what is in
   view from top to bottom (files, lines, the bar's `3 of 41`, columns, wrapping); find a file's header
   by its path (`header(frame, path)`). A step moves the view a frame after the bar's number: poll for
-  the lines.
+  the lines. A selection is checked by what Copy gives (`copied(app)` in the helpers, which puts the
+  user's clipboard back) against `codeOf(diff)`, and by `highlighted(frame)`, the drawn part alone.
+  Its `open()` waits until a focused pane's page has the keyboard: a key pressed before is lost.
+  Playwright's mouse reaches a frame only while it is over it, whatever the frame has captured: a drag
+  beyond the text's edge goes up to the page's bar, never out of the frame.
 - Terminal links E2E (`tests/e2e/terminal-links.spec.ts`): `start()` replaces
   `shell.openExternal`, `openPath` and `showItemInFolder` in main before anything is clicked (a
   real call opens a browser tab or a file manager window on the desktop) and puts the session into
