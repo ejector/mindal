@@ -2328,12 +2328,16 @@ its own files there too.
   ended only when its creation time on that handle is the one that was told; the handles keep the numbers
   of those that have ended, so their children are still known. The console is gone by then, so its
   programs are told by the number of the process that served it (`console_of`: `NtQueryInformationProcess`,
-  `ProcessConsoleHostProcess`), which the host holds open too. `programs.rs` chooses them from a process
-  table. On macOS and Linux `Killer` ends the program for a HANGUP with `kill`: `targets` names the groups that
-  are certainly its own, and the lock of `Held` keeps the program from being waited for between that
+  `ProcessConsoleHostProcess`), which the host holds open too. Windows keeps that number after a close, so
+  one that is older than this server may have it from an earlier console: it counts only when the console
+  lists it (`in_console`). `programs.rs` chooses them from a process table. At its end the host waits for the
+  process that serves the console, and ends it after half a second (`Killer::finish`).
+  On macOS and Linux `Killer` ends the program for a HANGUP with `kill`: `targets` names the groups that
+  are certainly its own (the one in the foreground when a living process of it is in the program's session:
+  `sessions_in` asks `proc_listpids` or `/proc`; its leader may have ended, as in a pipeline), and the lock of `Held` keeps the program from being waited for between that
   choice and the signals. After a hangup, a program that ended while its former foreground group goes on stays a zombie, so
   that the session's number stays its own. `mindal-host --end <pid> <ms since 1970>` (Windows) ends a process only when it was there at
-  that time, and exits with 1 when it cannot tell. `socket/` listens: a Unix socket or a named pipe that only the user can open.
+  that time, and exits with 1 when it cannot tell; `--running <pid>:<ms>…` prints those that were and still run (for tests). `socket/` listens: a Unix socket or a named pipe that only the user can open.
 - Mindal's side of `mindal-host` (`src/core/session-backend.ts`; `SessionHost` is its only user):
   - `HostBackend.start` copies the program into the data folder once per run of Mindal
     (`copyHostProgram`: `<dataDir>/host/<hash of the content>/`, written beside its place and
@@ -2446,7 +2450,11 @@ tests/
                         bundled CLI against it; `leave(signal)` lets the programs go on, `stop()` ends them
   host-process.ts       `startHost()` / `startHostFrom()`: the real `mindal-host` as a process;
                         `HostClient`: a client that keeps every frame and sends anything; `readPid()`,
-                        `parsePid()`, `isAlive()`
+                        `parsePid()`
+  processes.ts          `TestProcesses`: the processes that a test asks about or ends, each noted with its
+                        start (on Windows with the time of the note, asked through `mindal-host --running`
+                        and `--end`), so that no later one with its PID is taken for it; `removeFolder()`:
+                        waits until nobody holds a test's folder, and says on Windows who does
   fake-backend.ts       `FakeBackend`, a `SessionBackend` without processes: a test says what a
                         session's program does (`FakeProcess`)
   machine.ts            `Machine`: a data folder with a `FakeBackend`, on which one core after the other runs
@@ -2611,7 +2619,7 @@ The rules on isolation and on processes that a test leaves behind are in `AGENTS
   the test's own. `stubMessageBox(app, response)` replaces `dialog.showMessageBox` in main and records
   the questions (`askedQuestions(app)`); with null the question stands until `answerQuestion(app,
   button)`: 0 Leave Running, 1 Stop, 2 Cancel. A test that quits while a program runs and does not
-  replace the message box waits for ever. What stays or goes is checked by PID; `endHosts()` ends
+  replace the message box waits for ever. What stays or goes is checked with `TestProcesses`; `endHosts()` ends
   what a test left running. What counts as running, with real shells on every OS:
   `tests/integration/quit.test.ts`.
 - Lifecycle E2E (`tests/e2e/lifecycle.spec.ts`): after `forcefullyCrashRenderer()` Playwright's page stays

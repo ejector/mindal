@@ -1,6 +1,6 @@
 // Mindal's side of `mindal-host`: starting, finding and ending real hosts, and what
 // `SessionProcess` promises, for the real backend and for the fake one of the unit tests.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -11,8 +11,9 @@ import type { HostFile } from '../../src/core/host-protocol';
 import { HostBackend, type HostBackendOptions, type SessionBackend, type SessionProcess, type SessionProcessEvents, type SessionStart } from '../../src/core/session-backend';
 import { LIGHT_THEME } from '../../src/core/terminal-theme';
 import { FakeBackend } from '../fake-backend';
-import { HOST_PROGRAM, isAlive, readPid, until, wait } from '../host-process';
+import { HOST_PROGRAM, readPid, until, wait } from '../host-process';
 import { leftovers } from '../leftovers';
+import { removeFolder, TestProcesses } from '../processes';
 import { XtermScreen } from '../screen-check';
 import { sanitizedEnv } from '../test-env';
 
@@ -23,7 +24,7 @@ const ID = 's_test';
 let dir: string;
 let dataDir: string;
 /** Everything that a test started, to end what a failed one leaves. */
-let started: number[];
+const processes = new TestProcesses();
 let sockets: string[];
 let backends: HostBackend[];
 
@@ -31,32 +32,16 @@ beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-back-')));
   dataDir = join(dir, 'data');
   mkdirSync(dataDir);
-  started = [];
   sockets = [];
   backends = [];
 });
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const pid of started.filter(isAlive)) {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Gone meanwhile.
-    }
-  }
-  await until('the processes are gone', () => !started.some(isAlive));
+  await processes.endAll();
   // A killed host leaves its socket, which may be in a folder that all hosts share.
   if (!windows) for (const socket of sockets) rmSync(socket, { force: true });
-  // Windows lets go of the folder of a process a little after its end.
-  await until('the folder is removed', () => {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-      return true;
-    } catch {
-      return false;
-    }
-  });
+  await removeFolder(dir);
 });
 
 function backend(options: Partial<HostBackendOptions> = {}): HostBackend {
@@ -67,11 +52,14 @@ function backend(options: Partial<HostBackendOptions> = {}): HostBackend {
 
 const hostFile = (id = ID): HostFile => JSON.parse(readFileSync(join(dataDir, 'hosts', `${id}.json`), 'utf8')) as HostFile;
 
-/** Notes what belongs to a session's process. */
-function note(process: SessionProcess, id = ID): SessionProcess {
-  started.push(process.facts.pid, ...(process.facts.programPid === null ? [] : [process.facts.programPid]));
-  if (existsSync(join(dataDir, 'hosts', `${id}.json`))) sockets.push(hostFile(id).socket);
-  return process;
+/** Notes what belongs to a session's process; there are no processes of the fake backend. */
+function note(session: SessionProcess, id = ID): SessionProcess {
+  if (!existsSync(join(dataDir, 'hosts', `${id}.json`))) return session;
+  const { pid, programPid, exit } = session.facts;
+  processes.note(pid, { commandLine: id });
+  if (programPid !== null && !exit) processes.note(programPid, { parent: pid });
+  sockets.push(hostFile(id).socket);
+  return session;
 }
 
 const PROGRAM_START: SessionStart = { id: ID, program: process.execPath, args: [PROGRAM], cols: 80, rows: 24 };
@@ -139,17 +127,14 @@ async function child(session: SessionProcess, log: Log): Promise<number> {
   // Whole: a part of the number would be another process.
   await log.printed(/child=\d+\s/);
   const pid = Number(/child=(\d+)\s/.exec(log.output())![1]);
-  started.push(pid);
-  return pid;
+  return processes.note(pid, { parent: session.facts.programPid! });
 }
 
-async function expectGone(...pids: number[]): Promise<void> {
-  await until(`${pids.join(', ')} are gone`, () => !pids.some(isAlive));
-}
+const expectGone = (...pids: number[]): Promise<void> => processes.untilEnded(pids);
 
 /** Stops a process (not on Windows); it goes on for a moment after the signal. */
 async function stop(pid: number): Promise<void> {
-  process.kill(pid, 'SIGSTOP');
+  processes.signal(pid, 'SIGSTOP');
   await until(`${pid} is stopped`, () => execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim().startsWith('T'));
 }
 
@@ -452,12 +437,12 @@ describe('a host of Mindal', () => {
       bundle: true, platform: 'node', format: 'cjs', outfile: script, logLevel: 'error',
     });
     const starter = spawn(process.execPath, [script], { env: sanitizedEnv(), stdio: ['ignore', 'pipe', 'inherit'] });
-    started.push(starter.pid!);
+    processes.note(starter.pid, { parent: process.pid });
     let output = '';
     starter.stdout.on('data', (data: Buffer) => (output += data.toString()));
     await until('the host runs', () => output.includes('started'));
     const file = hostFile();
-    started.push(file.pid);
+    processes.note(file.pid, { commandLine: ID });
     sockets.push(file.socket);
     starter.kill('SIGKILL');
     await expectGone(starter.pid!);
@@ -481,6 +466,19 @@ describe('a host of Mindal', () => {
     expectNoFiles();
   });
 
+  it.runIf(windows).each(['runs', 'has ended'])('goes after the process that serves its console, when the program %s', async (when) => {
+    const { session, log } = await run();
+    const server = (await leftovers('conhost', 0)).find((entry) => entry.ppid === session.facts.pid);
+    processes.note(server?.pid, server);
+    if (when === 'has ended') {
+      type(session, 'exit 0');
+      await log.has('onExit');
+    }
+    await session.end();
+    await expectGone(session.facts.pid);
+    expect(processes.alive([server!.pid])).toEqual([]);
+  });
+
   it('is told to end its program: a signal, or on Windows the end of its console', async () => {
     const { session, log } = await run();
     const pid = await child(session, log);
@@ -488,7 +486,7 @@ describe('a host of Mindal', () => {
     await log.has('onExit');
     await session.kill('SIGKILL');
     await expectGone(session.facts.programPid!, pid);
-    expect(isAlive(session.facts.pid)).toBe(true);
+    expect(processes.isAlive(session.facts.pid)).toBe(true);
     await session.end();
   });
 
@@ -513,7 +511,7 @@ describe('a host of Mindal', () => {
     };
     for (const first of [0, 10, 20, 30]) await Promise.all([0, 40, 80, 120, 160, 240].map((delay) => close(first + delay)));
     const left = await leftovers(chain);
-    started.push(...left.map((entry) => entry.pid));
+    for (const entry of left) processes.note(entry.pid, { ...entry, commandLine: chain });
     expect(left.map((entry) => entry.commandLine)).toEqual([]);
   }, 120_000);
 
@@ -536,7 +534,7 @@ describe('a host of Mindal', () => {
     await wait(300);
     await session.end();
     const left = await leftovers(leaf);
-    started.push(...left.map((entry) => entry.pid));
+    for (const entry of left) processes.note(entry.pid, { ...entry, commandLine: leaf });
     expect(left).toEqual([]);
   }, 60_000);
 
@@ -547,10 +545,10 @@ describe('a host of Mindal', () => {
     const log = new Log(session);
     await log.printed(/job=\d+\s/);
     const job = Number(/job=(\d+)\s/.exec(log.output())![1]);
-    started.push(job);
+    processes.note(job, { parent: session.facts.programPid! });
     await session.kill('SIGHUP');
     await log.has('onExit');
-    expect(isAlive(job)).toBe(true);
+    expect(processes.isAlive(job)).toBe(true);
     await session.kill('SIGKILL');
     await expectGone(job);
     await session.end();
@@ -561,10 +559,10 @@ describe('a host of Mindal', () => {
     const { session, log } = await run(backend(), program);
     // Harmless; its program is known afterwards.
     await session.kill('SIGCONT');
-    process.kill(session.facts.pid, 'SIGKILL');
+    processes.signal(session.facts.pid, 'SIGKILL');
     await log.has('onClosed');
     await wait(100);
-    expect(isAlive(session.facts.programPid!)).toBe(true);
+    expect(processes.isAlive(session.facts.programPid!)).toBe(true);
     await session.kill('SIGKILL');
     await expectGone(session.facts.programPid!);
     await session.end();
@@ -596,7 +594,7 @@ describe('a host of Mindal', () => {
       const { session, log } = await run(backend(), bash(`trap '' HUP; echo ready; while :; do sleep 0.1; done`));
       await killWithoutPs(session, 'SIGHUP');
       await wait(300);
-      expect(isAlive(session.facts.programPid!)).toBe(true);
+      expect(processes.isAlive(session.facts.programPid!)).toBe(true);
       await killWithoutPs(session, 'SIGKILL');
       await log.has('onExit');
       expect(log.events.at(-1)).toEqual(['onExit', { code: 0, signal: 9 }]);
@@ -608,13 +606,35 @@ describe('a host of Mindal', () => {
       const job = `(trap '' HUP; echo "job=${shellPid} ready"; while :; do sleep 0.1; done)`;
       const { session, log } = await run(backend(), bash(`set -m; ${job}; true`));
       const pid = Number(/job=(\d+)/.exec(log.output())![1]);
-      started.push(pid);
+      processes.note(pid, { parent: session.facts.programPid! });
       expect(pid).not.toBe(session.facts.programPid);
       if (when !== 'the shell runs') {
         await killWithoutPs(session, 'SIGHUP');
         await log.has('onExit');
         expect(log.events.at(-1)).toEqual(['onExit', { code: 0, signal: 1 }]);
-        expect(isAlive(pid)).toBe(true);
+        expect(processes.isAlive(pid)).toBe(true);
+      }
+      await killWithoutPs(session, 'SIGKILL');
+      await expectGone(pid);
+      await session.end();
+      await expectGone(session.facts.programPid!);
+    });
+
+    it.each(['the shell runs', 'the shell has ended at the hangup'])('kills what is left of a pipeline whose first program has ended when %s', async (when) => {
+      const job = `(trap '' HUP; echo "job=${shellPid} ready"; while :; do sleep 0.1; done)`;
+      const { session, log } = await run(backend(), bash(`set -m; true | ${job}; true`));
+      const pid = Number(/job=(\d+)/.exec(log.output())![1]);
+      processes.note(pid, { parent: session.facts.programPid! });
+      // The group has the number of its first program. Nobody else gets that number while the group is there.
+      const groupOf = (one: number): number => Number(spawnSync('ps', ['-o', 'pgid=', '-p', String(one)], { encoding: 'utf8' }).stdout);
+      const leader = groupOf(pid);
+      expect(leader).toBeGreaterThan(1);
+      expect(leader).not.toBe(pid);
+      await until('its first program has ended', () => groupOf(leader) !== leader);
+      if (when !== 'the shell runs') {
+        await killWithoutPs(session, 'SIGHUP');
+        await log.has('onExit');
+        expect(processes.isAlive(pid)).toBe(true);
       }
       await killWithoutPs(session, 'SIGKILL');
       await expectGone(pid);
@@ -627,8 +647,8 @@ describe('a host of Mindal', () => {
     const made = backend();
     const { session: other } = await run(made, { id: 's_other' });
     const { session, log } = await run(made);
-    const question = until('it is dead', () => !isAlive(session.facts.pid)).then(() => session.readText());
-    process.kill(session.facts.pid, 'SIGKILL');
+    const question = processes.untilEnded([session.facts.pid]).then(() => session.readText());
+    processes.signal(session.facts.pid, 'SIGKILL');
     await expect(question).rejects.toThrow(/went away/);
     await log.has('onClosed');
     expect(log.events.at(-1)).toEqual(['onClosed']);
@@ -672,9 +692,9 @@ describe('a host that does not answer', () => {
     await expect(made.start(programStart())).rejects.toThrow(/has a process already/);
     await expect(backend(options).start(programStart())).rejects.toThrow(/its process does not answer/);
     expect(existsSync(socket)).toBe(true);
-    expect(isAlive(session.facts.programPid!)).toBe(true);
+    expect(processes.isAlive(session.facts.programPid!)).toBe(true);
 
-    process.kill(session.facts.pid, 'SIGCONT');
+    processes.signal(session.facts.pid, 'SIGCONT');
     const again = await connected(made);
     expect(await again.session.readText()).toContain('ready');
     await stop(session.facts.pid);
@@ -699,7 +719,7 @@ describe('a host that does not answer', () => {
     const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
     await expect(session.end()).rejects.toThrow(/does not end/);
     kill.mockRestore();
-    expect(isAlive(session.facts.pid)).toBe(true);
+    expect(processes.isAlive(session.facts.pid)).toBe(true);
     await session.end();
     await expectGone(session.facts.pid, session.facts.programPid!);
     expectNoFiles();
@@ -746,14 +766,13 @@ describe.skipIf(windows)('a host that does not get as far as a session', () => {
   const pidOf = (): number => {
     const pid = readPid(join(dir, 'pid'))!;
     expect(pid).not.toBeNull();
-    started.push(pid);
-    return pid;
+    return processes.note(pid, { commandLine: dir });
   };
 
   it('is killed when it says that it listens and does not answer', async () => {
     const made = scripted('listen();', { connectTimeoutMs: 300 });
     await expect(made.start(programStart())).rejects.toThrow('its process does not answer');
-    expect(isAlive(pidOf())).toBe(false);
+    expect(processes.isAlive(pidOf())).toBe(false);
     sockets.push(join(dir, 'x.sock'));
     expectNoFiles();
     expect(await made.connect(ID)).toBeNull();
@@ -814,7 +833,7 @@ describe('what hosts leave', () => {
     // These are alive, and no hosts; one of them has the session's ID in its command line.
     write('s_reused', { ...gone, pid: process.pid });
     const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 's_named'], { stdio: 'ignore', env: sanitizedEnv() });
-    started.push(other.pid!);
+    processes.note(other.pid, { parent: process.pid });
     write('s_named', { ...gone, pid: other.pid! });
     writeFileSync(join(dataDir, 'hosts', `s_a.json.${2 ** 22 + 1}-0.tmp`), '{');
     writeFileSync(join(dataDir, 'hosts', `s_b.json.${process.pid}-0.tmp`), '{');
@@ -822,7 +841,7 @@ describe('what hosts leave', () => {
     expect(await made.connect('s_gone')).toBeNull();
     expect(await made.connect('s_reused')).toBeNull();
     expect(await made.connect('s_named')).toBeNull();
-    expect(isAlive(other.pid!)).toBe(true);
+    expect(processes.isAlive(other.pid!)).toBe(true);
     expect(await made.connect('s_none')).toBeNull();
     expect(readdirSync(join(dataDir, 'hosts'))).toEqual([`s_b.json.${process.pid}-0.tmp`]);
   });
@@ -856,7 +875,7 @@ describe('what hosts leave', () => {
     const made = backend();
     const { session } = await run(made);
     const { token } = hostFile();
-    process.kill(session.facts.pid, 'SIGKILL');
+    processes.signal(session.facts.pid, 'SIGKILL');
     await expectGone(session.facts.pid);
     const { session: next } = await run(made);
     expect(hostFile().token).not.toBe(token);

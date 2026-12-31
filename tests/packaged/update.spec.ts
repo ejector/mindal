@@ -11,10 +11,10 @@ import { promisify } from 'node:util';
 import { expect, test } from '@playwright/test';
 import { createProcessTableReader } from '../../src/core/process-table';
 import { askedQuestions, removeTempDir, screenshot, sessionRow, stubMessageBox, tempDir, type LaunchedApp } from '../e2e/helpers';
-import { isAlive, until, wait } from '../host-process';
+import { until, wait } from '../host-process';
 import { endHosts } from '../leftovers';
 import { sanitizedEnv } from '../test-env';
-import { Agent, checkCopies, copies, launchPackaged, leave, mindal, quarantine, release, sessions, stop } from './helpers';
+import { Agent, checkCopies, copies, launchPackaged, leave, mindal, processes, quarantine, release, sessions, stop } from './helpers';
 
 const run = promisify(execFile);
 const isCi = !!process.env.CI;
@@ -160,7 +160,7 @@ for (const [way, make] of Object.entries(ways)) {
         await leave(launched!);
       }
       launched = null;
-      expect([first.pid, hostPid].map(isAlive), 'the program and its host go on').toEqual([true, true]);
+      expect(processes.alive([first.pid, hostPid]), 'the program and its host go on').toEqual([first.pid, hostPid]);
       // Mindal is closed.
       await first.callsMore(3);
       if (!installation.isOverRunning) {
@@ -172,7 +172,7 @@ for (const [way, make] of Object.entries(ways)) {
       expect(await versionIn(launched!)).not.toBe(version);
       const second = await Agent.start(launched!, dataDir, 'second');
       await first.callsMore(3);
-      expect([first.pid, first.hostPid, hostPid].map(isAlive)).toEqual([true, true, true]);
+      expect(processes.alive([first.pid, hostPid])).toEqual([first.pid, hostPid]);
       expect(first.hostPid).toBe(hostPid);
       const [fresh, ...others] = copies(dataDir).filter((name) => name !== old);
       expect([copies(dataDir).includes(old!), others]).toEqual([true, []]);
@@ -191,7 +191,8 @@ for (const [way, make] of Object.entries(ways)) {
 
       // The shell that the first start made goes on in an old host too: Leave Running keeps every session.
       for (const { id } of await sessions(dataDir)) if (id !== second.id) expect((await mindal(dataDir, ['session', 'close', id])).code).toBe(0);
-      await until('the old hosts are gone', () => ![first.pid, hostPid].some(isAlive) && readdirSync(join(dataDir, 'hosts')).filter((name) => name.endsWith('.json')).length === 1);
+      await processes.untilEnded([first.pid, hostPid]);
+      await until('the old hosts are gone', () => readdirSync(join(dataDir, 'hosts')).filter((name) => name.endsWith('.json')).length === 1);
       await leave(launched!);
       launched = null;
       await launch();
@@ -200,7 +201,7 @@ for (const [way, make] of Object.entries(ways)) {
       const { pid } = second;
       await stop(launched!);
       launched = null;
-      await until('the program has ended', () => !isAlive(pid));
+      await processes.untilEnded([pid]);
     } finally {
       // Where the test failed.
       if (launched) await stop(launched).catch(console.error);

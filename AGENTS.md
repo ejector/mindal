@@ -75,13 +75,17 @@ Tests must never touch the real user setup:
 - A PID that a test reads from a file or a program's output comes through `readPid()` / `parsePid()`
   (`tests/host-process.ts`), or from a pattern that ends behind the number: a file that is still empty reads as 0, and a signal to 0
   goes to the test's own process group; half a number is somebody else's process.
+- A test asks about a process and ends it only through `TestProcesses` (`tests/processes.ts`), which notes
+  it with its start while it certainly runs (`note(pid, {parent, commandLine})`) and refuses every other
+  PID: the number of one that has ended may be a program of the user. Never `process.kill(pid)`; only a
+  child of the test itself is ended with its own `kill()`.
 - No test leaves a process behind: a run of integration, E2E, perf or packaged tests has a temp
   folder of its own (`tests/leftovers.ts`, `TMPDIR`/`TEMP`), and at its end whatever still runs with
-  that folder in its command line is ended, by PID, and the run fails. So everything a test starts
+  that folder in its command line is ended, and the run fails. So everything a test starts
   gets its folders from `tmpdir()`. A `mindal-host` outlives the Mindal that a test kills or signals:
   end what is left with `endHosts(dataDir)` (E2E: `launchApp().close()` does it), and check a quit that
-  must leave nothing with `checkHostsEnded(dataDir)`. A test that starts a host itself ends it and its
-  program by PID, also when the test fails.
+  must leave nothing with `checkHostsEnded(dataDir)`. A test that starts a host itself notes it and
+  its program and calls `endAll()`, also when the test fails.
 - Remove `ELECTRON_RUN_AS_NODE`, `ELECTRON_RENDERER_URL`, `CLAUDECODE`, `CLAUDE_CODE_*` and `CLAUDE_JOB_DIR` from
   the environment of launched apps and child processes: use `sanitizedEnv()` from
   `tests/test-env.ts` (`tests/e2e/helpers.ts` uses it).

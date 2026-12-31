@@ -7,6 +7,7 @@ import { delimiter, join } from 'node:path';
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
 import type { Viewer } from '../../src/core/types';
 import { checkHostsEnded, endHosts } from '../leftovers';
+import { TestProcesses } from '../processes';
 import { sanitizedEnv } from '../test-env';
 
 // Playwright loads tests as CommonJS here (no "type": "module"), so `__dirname` is used.
@@ -164,7 +165,9 @@ export async function killApp({ app }: LaunchedApp, signal: NodeJS.Signals = 'SI
   // Not `app.process()`: on Windows Playwright starts the app through cmd.exe, and that is the shell.
   const pid = await app.evaluate(() => process.pid);
   const exited = app.waitForEvent('close');
-  process.kill(pid, signal);
+  const processes = new TestProcesses();
+  processes.note(pid);
+  processes.signal(pid, signal);
   await exited;
 }
 

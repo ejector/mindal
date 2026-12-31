@@ -62,7 +62,7 @@ one that connected later: a connection without a HELLO is closed when a client c
 | 9 | TEXT | `{id, lines?}`: only the last `lines` lines |
 | 10 | PRINT | `{text}`: Mindal's own text, shown as if the program had printed it; queries in it are not answered |
 | 11 | SYNC | `{id}` |
-| 12 | HANGUP | nothing or `{kill}`: closes the pseudo terminal. macOS and Linux send the program SIGHUP, and one that ignores it goes on without a terminal, unless `kill` is true: then the program's process group and the one in the foreground of its terminal get SIGKILL first, also when the terminal was closed before. On Windows, with or without `kill`, the processes of its console are told to end, and ended after 2 seconds, with those that they start meanwhile. EXIT follows when the program is gone |
+| 12 | HANGUP | nothing (an empty payload is as good as `{}`) or `{kill}`: closes the pseudo terminal. macOS and Linux send the program SIGHUP, and one that ignores it goes on without a terminal, unless `kill` is true: then the program's process group and the one in the foreground of its terminal, also when the first program of that has ended, get SIGKILL first, also when the terminal was closed before. On Windows, with or without `kill`, the processes of its console are told to end, and ended after 2 seconds, with those that they start meanwhile. EXIT follows when the program is gone |
 | 13 | END | ends the host, with a HANGUP before it if the program still runs (or after the one that is under way). No answer: the connection closes |
 
 ### From the host

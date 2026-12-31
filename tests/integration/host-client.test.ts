@@ -12,7 +12,8 @@ import { HostClient, type HostEvents } from '../../src/core/host-client';
 import { encodeFrame, FrameDecoder, FROM, TO, type Frame, type HostFile } from '../../src/core/host-protocol';
 import { HostBackend } from '../../src/core/session-backend';
 import type { TerminalTheme } from '../../src/core/terminal-theme';
-import { HOST_PROGRAM, isAlive, until } from '../host-process';
+import { HOST_PROGRAM, until } from '../host-process';
+import { TestProcesses } from '../processes';
 import { sanitizedEnv } from '../test-env';
 
 const windows = process.platform === 'win32';
@@ -358,6 +359,8 @@ describe('a host that does not answer', () => {
     const silent = spawn(process.execPath, ['-e', `require('node:net').createServer(() => {}).listen(${JSON.stringify(socket)}, () => console.log('listens'))`], {
       env: sanitizedEnv(), stdio: ['ignore', 'pipe', 'inherit'], detached: true,
     });
+    const processes = new TestProcesses();
+    const pid = processes.note(silent.pid, { parent: process.pid });
     try {
       await new Promise((resolve) => silent.stdout.once('data', resolve));
       writeFileSync(join(dir, 'hosts', 's_hung.json'), JSON.stringify({ protocol: 1, version: '', pid: silent.pid, socket, token: 'x' }));
@@ -368,10 +371,10 @@ describe('a host that does not answer', () => {
       const { atime, mtime } = statSync(path);
       utimesSync(path, atime, new Date(mtime.getTime() - 60_000));
       await expect(found.kill()).rejects.toThrow('Cannot tell which process holds session s_hung');
-      expect(isAlive(silent.pid!)).toBe(true);
+      expect(processes.isAlive(pid)).toBe(true);
       utimesSync(path, atime, mtime);
       await found.kill();
-      await until('it is gone', () => !isAlive(silent.pid!));
+      await processes.untilEnded([pid]);
       expect(existsSync(join(dir, 'hosts', 's_hung.json'))).toBe(false);
     } finally {
       silent.kill('SIGKILL');

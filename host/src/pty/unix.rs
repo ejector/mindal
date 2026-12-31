@@ -90,12 +90,15 @@ impl Killer {
         self.0.note_front();
         // The lock keeps the program from being waited for between the choice and the signals.
         let mut state = self.0.lock();
-        for group in targets(self.0.pid, state.is_reaped, state.front, session_of) {
+        for group in targets(self.0.pid, state.is_reaped, state.front, sessions_in) {
             // SAFETY: a plain system call; the group is none of 0 and 1, which mean others.
             unsafe { libc::kill(-group, libc::SIGKILL) };
         }
         state.front = None;
     }
+
+    /// The terminal has no process of its own.
+    pub fn finish(&self) {}
 }
 
 /// The program's process. Until this one, its parent, has waited for it, the system gives its number
@@ -132,7 +135,7 @@ impl Held {
     fn wait(&self, mut child: Child) -> Exit {
         let seen = when_ended(self.pid);
         let mut state = self.lock();
-        if let Some(how) = seen.filter(|_| targets(self.pid, false, state.front, session_of).len() > 1) {
+        if let Some(how) = seen.filter(|_| targets(self.pid, false, state.front, sessions_in).len() > 1) {
             return how;
         }
         let status = child.wait().unwrap_or_default();
@@ -142,21 +145,52 @@ impl Held {
 }
 
 /// The process groups that are certainly the program's: its own, which it leads and cannot leave, and
-/// the one in the foreground of its terminal, while the leader of that is in the program's session.
-/// Only who the program started can be in its session. None once the program was waited for: its number
-/// may be another's by then.
-fn targets(pid: libc::pid_t, is_reaped: bool, front: Option<libc::pid_t>, session_of: impl Fn(libc::pid_t) -> Option<libc::pid_t>) -> Vec<libc::pid_t> {
+/// the one in the foreground of its terminal, while a process of that is in the program's session. The
+/// leader need not be there: it may have been the first program of a pipeline. All of a group are in one
+/// session, and only who the program started can be in its session, so one shows it for all; the number
+/// alone may be another group's by now. None once the program was waited for: its number may be
+/// another's by then. `sessions_in`: the sessions of the processes that a group has.
+fn targets(pid: libc::pid_t, is_reaped: bool, front: Option<libc::pid_t>, sessions_in: impl Fn(libc::pid_t) -> Vec<libc::pid_t>) -> Vec<libc::pid_t> {
     if is_reaped || pid <= 1 {
         return Vec::new();
     }
-    let front = front.filter(|front| *front > 1 && *front != pid && session_of(*front) == Some(pid));
+    let front = front.filter(|front| *front > 1 && *front != pid && sessions_in(*front).contains(&pid));
     std::iter::once(pid).chain(front).collect()
 }
 
-/// The session of a process; none when there is no such process.
-fn session_of(pid: libc::pid_t) -> Option<libc::pid_t> {
-    // SAFETY: a plain system call.
-    Some(unsafe { libc::getsid(pid) }).filter(|session| *session > 0)
+/// The sessions of the processes in a group, asked without `ps`; none when there is no process or it cannot be told.
+#[cfg(target_os = "macos")]
+fn sessions_in(group: libc::pid_t) -> Vec<libc::pid_t> {
+    /// `PROC_PGRP_ONLY` of `sys/proc_info.h`.
+    const OF_GROUP: u32 = 2;
+    let mut pids = [0 as libc::pid_t; 1024];
+    // SAFETY: the list is written up to its size, which is in bytes, as the answer is.
+    let length = unsafe { libc::proc_listpids(OF_GROUP, group as u32, pids.as_mut_ptr().cast(), size_of_val(&pids) as _) };
+    let count = length.max(0) as usize / size_of::<libc::pid_t>();
+    // SAFETY: plain system calls. One that has ended since is in no session, and one that got its number is hardly in this group.
+    let session = |pid: &libc::pid_t| unsafe { (libc::getpgid(*pid) == group).then(|| libc::getsid(*pid)) };
+    pids.iter().take(count).filter(|pid| **pid > 0).filter_map(session).collect()
+}
+
+/// The sessions of the processes in a group, asked without `ps`; none when there is no process or it cannot be told.
+#[cfg(not(target_os = "macos"))]
+fn sessions_in(group: libc::pid_t) -> Vec<libc::pid_t> {
+    let Ok(processes) = std::fs::read_dir("/proc") else { return Vec::new() };
+    let is_process = |name: &std::ffi::OsStr| name.to_str().is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit()));
+    let of_processes = processes.flatten().filter(|entry| is_process(&entry.file_name()));
+    // A name of any bytes may be in it.
+    let session = |entry: std::fs::DirEntry| session_in(&String::from_utf8_lossy(&std::fs::read(entry.path().join("stat")).ok()?), group);
+    of_processes.filter_map(session).collect()
+}
+
+/// The session that `/proc/<pid>/stat` tells of a process that is in this group and has not ended.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn session_in(stat: &str, group: libc::pid_t) -> Option<libc::pid_t> {
+    // `<pid> (<name>) <state> <parent> <group> <session> ...`: the name may hold spaces and brackets.
+    let mut fields = stat[stat.rfind(')')? + 1..].split_ascii_whitespace();
+    let has_ended = matches!(fields.next()?, "Z" | "X" | "x");
+    let is_in = fields.nth(1)?.parse() == Ok(group);
+    fields.next()?.parse().ok().filter(|_| is_in && !has_ended)
 }
 
 /// Returns when a child has ended, and how, without waiting for it: its number stays its own. None when that cannot be told.
@@ -399,26 +433,62 @@ mod tests {
 
     #[test]
     fn only_what_is_certainly_the_programs_is_killed() {
-        // Nothing is signalled here. 100 is the program; 200 and 201 are in its session, 300 is not.
-        let session_of = |pid| match pid {
-            100 | 200 | 201 => Some(100),
-            300 => Some(300),
-            _ => None,
+        // Nothing is signalled here. 100 is the program, and the groups 200 and 201 are in its session.
+        let sessions_in = |group| match group {
+            100 | 200 => vec![100],
+            201 => vec![100, 100],
+            300 => vec![300, 7],
+            _ => Vec::new(),
         };
-        let targets = |is_reaped, front| targets(100, is_reaped, front, session_of);
+        let targets = |is_reaped, front| targets(100, is_reaped, front, sessions_in);
         assert_eq!(targets(false, None), [100]);
         assert_eq!(targets(false, Some(100)), [100]);
         assert_eq!(targets(false, Some(200)), [100, 200]);
+        assert_eq!(targets(false, Some(201)), [100, 201]);
         // Somebody else has the number by now, or nobody.
         assert_eq!(targets(false, Some(300)), [100]);
         assert_eq!(targets(false, Some(400)), [100]);
         // Numbers with which `kill` means other processes.
         for front in [-1, 0, 1] {
-            assert_eq!(super::targets(100, false, Some(front), |_| Some(100)), [100]);
-            assert_eq!(super::targets(front, false, Some(200), |_| Some(front)), [0; 0]);
+            assert_eq!(super::targets(100, false, Some(front), |_| vec![100]), [100]);
+            assert_eq!(super::targets(front, false, Some(200), |_| vec![front]), [0; 0]);
         }
         // The program was waited for: its number may be another's.
         assert_eq!(targets(true, Some(200)), [0; 0]);
+    }
+
+    #[test]
+    fn the_system_tells_the_sessions_of_a_group() {
+        // SAFETY: plain system calls.
+        let (group, session) = unsafe { (libc::getpgrp(), libc::getsid(0)) };
+        let sessions = sessions_in(group);
+        assert!(!sessions.is_empty() && sessions.iter().all(|one| *one == session), "{sessions:?}, not {session}");
+        // One whose leader has ended: `sh` starts `sleep` in the group that it leads itself.
+        let mut leader = Command::new("/bin/sh").args(["-c", "sleep 600 >/dev/null 2>&1 & echo $!"]).process_group(0).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let group = leader.id() as libc::pid_t;
+        let mut member = String::new();
+        leader.stdout.take().unwrap().read_to_string(&mut member).unwrap();
+        leader.wait().unwrap();
+        let sessions = sessions_in(group);
+        // SAFETY: the group is that of `sleep`, which was started here and runs for minutes.
+        assert_eq!(unsafe { libc::kill(-group, libc::SIGKILL) }, 0, "{member}");
+        assert_eq!(sessions, [session]);
+        let end = Instant::now() + Duration::from_secs(10);
+        while !sessions_in(group).is_empty() {
+            assert!(Instant::now() < end, "{member} is still there");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_process_of_linux_says_its_group_and_session() {
+        assert_eq!(session_in("42 (a) b) S 1) S 7 200 100 34816 42 4194304", 200), Some(100));
+        assert_eq!(session_in("42 (sh) R 7 200 100 34816 42 4194304", 201), None);
+        // It has ended, and only waits to be noticed.
+        assert_eq!(session_in("42 (sh) Z 7 200 100 34816 42 4194304", 200), None);
+        for broken in ["", "42 (sh", "42 (sh) S", "42 (sh) S 7 200", "42 (sh) S 7 x y"] {
+            assert_eq!(session_in(broken, 200), None, "{broken}");
+        }
     }
 
     #[test]

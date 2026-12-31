@@ -6,13 +6,13 @@
 // `MINDAL_PACKAGED_APP` names the executable; the default is the unpacked build in `release/`.
 // Its PATH has no Rust and no Zig, which nobody needs who installs Mindal.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { _electron as electron, expect, test } from '@playwright/test';
 import { checkHostsEnded, endHosts } from '../leftovers';
+import { removeFolder } from '../processes';
 import { expectTerminalText, isolatedEnv, removeTempDir, screenshot, selectedSession, tempDir, type LaunchedApp } from '../e2e/helpers';
-import { isAlive } from '../host-process';
-import { Agent, checkCopies, copies, defaultExecutable, launchPackaged, leave, mindal, quarantine, stop, withoutBuildTools } from './helpers';
+import { Agent, checkCopies, copies, defaultExecutable, launchPackaged, leave, mindal, processes, quarantine, stop, withoutBuildTools } from './helpers';
 
 test('the packaged app starts a shell and its mindal shim works', async () => {
   const dataDir = tempDir('mindal-pkg-');
@@ -72,7 +72,7 @@ test('the packaged app starts a shell and its mindal shim works', async () => {
     checkHostsEnded(dataDir);
   } finally {
     await app.close().catch(() => {});
-    rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
+    await removeFolder(dataDir);
   }
 });
 
@@ -98,7 +98,7 @@ test('a session of the packaged app goes on while the app is closed', async () =
     checkCopies(dataDir);
     await leave(launched);
     launched = null;
-    expect(isAlive(agent.pid)).toBe(true);
+    expect(processes.isAlive(agent.pid)).toBe(true);
     await agent.callsMore(2);
 
     launched = await launchPackaged(executable, dataDir);
@@ -110,7 +110,7 @@ test('a session of the packaged app goes on while the app is closed', async () =
     await screenshot(launched.window, 'packaged-left-running');
     await stop(launched);
     launched = null;
-    expect(isAlive(agent.pid)).toBe(false);
+    expect(processes.isAlive(agent.pid)).toBe(false);
   } finally {
     if (launched) await stop(launched).catch(console.error);
     await endHosts(dataDir);

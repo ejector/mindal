@@ -9,8 +9,9 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { RESTARTED_EXITED_LINE, startCore, type Core, type CoreOptions } from '../../src/core/core';
 import type { Session, Workspace } from '../../src/core/protocol';
 import { hostedSessions } from '../../src/core/host-files';
-import { hostBackend, isAlive, until } from '../host-process';
+import { hostBackend } from '../host-process';
 import { endHosts } from '../leftovers';
+import { TestProcesses } from '../processes';
 import { XtermScreen } from '../screen-check';
 import { sanitizedEnv } from '../test-env';
 
@@ -25,6 +26,7 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const fixedNow = new Date(2026, 11, 7, 15, 30, 0);
 const started: Core[] = [];
+const processes = new TestProcesses();
 let counter = 0;
 
 function newDataDir(): string {
@@ -56,6 +58,7 @@ async function stop(core: Core): Promise<void> {
 
 afterEach(async () => {
   for (const core of started.splice(0)) await core.shutdown();
+  await processes.endAll();
 });
 
 async function call<T>(core: Core, method: string, params?: Record<string, unknown>): Promise<T> {
@@ -333,12 +336,13 @@ describe.runIf(posix)('core (real hosts, clean bash)', () => {
     const dataDir = newDataDir();
     const core = await start(dataDir);
     const [session] = await call<Session[]>(core, 'session.list');
-    const pid = core.host.get(session!.id)!.pid!;
+    await core.host.get(session!.id)!.whenSpawned();
+    const pid = processes.note(core.host.get(session!.id)!.pid);
     mkdirSync(join(dataDir, `state.json.${process.pid}.tmp`)); // a folder where the temp file must go: the write fails
     await expect(core.shutdown()).rejects.toThrow();
     started.splice(started.indexOf(core), 1);
     expect(core.host.ids()).toEqual([]);
-    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5000 });
+    await processes.untilEnded([pid], 5000);
   });
 
   it('saves snapshots periodically for sessions with new output, keeps them for a reopen on close, deletes them on a workspace close; saves structural changes debounced', async () => {
@@ -437,9 +441,9 @@ describe.runIf(posix)('a host that does not answer', () => {
     }
     const pids = [silent!, other].flatMap(({ id }) => {
       const { pid, programPid } = backend.connections.get(id)!.facts;
-      return [pid, programPid!];
+      return [processes.note(pid, { commandLine: id }), processes.note(programPid, { parent: pid })];
     });
-    process.kill(pids[0]!, 'SIGSTOP');
+    processes.signal(pids[0]!, 'SIGSTOP');
     // A name is saved with a delay.
     await call(core, 'session.rename', { session: other.id, name: 'renamed' });
     const begin = Date.now();
@@ -450,7 +454,7 @@ describe.runIf(posix)('a host that does not answer', () => {
     await done;
     // Not the 15 seconds that an answer may take, nor the 10 for the end of a host.
     expect(Date.now() - begin).toBeLessThan(8_000);
-    await until('all have ended', () => !pids.some(isAlive));
+    await processes.untilEnded(pids);
     expect(readdirSync(join(dataDir, 'hosts'))).toEqual([]);
     error.mockRestore();
   });

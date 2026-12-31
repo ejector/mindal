@@ -17,6 +17,8 @@ fn main() {
         #[cfg(windows)]
         ["--programs", ref program @ ..] => std::process::exit(if mindal_host::pty::print_programs(program) { 0 } else { 1 }),
         #[cfg(windows)]
+        ["--running", ref processes @ ..] => std::process::exit(if mindal_host::pty::print_running(processes) { 0 } else { 1 }),
+        #[cfg(windows)]
         ["--end", pid, time] => {
             let is_gone = pid.parse().is_ok_and(|pid| time.parse().is_ok_and(|time| mindal_host::pty::end_process(pid, time)));
             std::process::exit(if is_gone { 0 } else { 1 });
