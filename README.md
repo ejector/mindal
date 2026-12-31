@@ -343,8 +343,16 @@ git diff --no-color --no-ext-diff --submodule=short --src-prefix=a/ --dst-prefix
 ```
 
 `HEAD` in place of `--merge-base main` shows the uncommitted changes alone. The options keep your git
-settings from changing what git writes. `git diff` leaves out new files that git does not track; add
-one with `git diff --no-index /dev/null <file>`.
+settings from changing what git writes. `git diff` leaves out new files that git does not track. Add
+each with a `git diff --no-index` of its own, in one group with the first command (joined by `&&`
+they would stop after the first new file, as `--no-index` ends with exit code 1):
+
+```bash
+{ git diff --no-color --no-ext-diff --submodule=short --src-prefix=a/ --dst-prefix=b/ --merge-base main
+  git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-index /dev/null src/new.ts
+  git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ --no-index /dev/null src/other.ts
+} | mindal view diff "$MINDAL_SESSION_ID" --title "What changed"
+```
 
 - The files stand under each other, each under its name, which stays at the top while you read the
   file: `New`, `Deleted`, `Renamed`, `Binary` and the like beside it, the added and removed lines
@@ -354,8 +362,8 @@ one with `git diff --no-index /dev/null <file>`.
   click go to one, Esc closes the list. `]` and `[` go to the next and the previous change, and pass
   the changes of folded files by. `s` shows the old and the new file side by side and back, `w`
   wraps long lines.
-- The search (⌘F / Ctrl+F) works as in a text file, over the whole diff; a match in a folded file
-  unfolds it.
+- The search (⌘F / Ctrl+F) works as in a text file, over the whole diff; going to a match in a
+  folded file unfolds it. After Esc the page stays at the match.
 - When the agent runs the command again, the open page shows the new diff and stays where you are,
   with the same files folded, the same columns and the same wrapping.
 - The diff is kept in memory only, until the page is closed. The page can read that diff alone, and

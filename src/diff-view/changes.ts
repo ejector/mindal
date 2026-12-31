@@ -110,18 +110,49 @@ export function nearestLine({ diff }: DiffFile, side: Side, line: number): Pick<
 /** The diff's start: before every change. */
 export const DIFF_START: LinePlace = { file: 0, side: 'additions', line: 0 };
 
+/** The diff's end: after every change. */
+export function diffEnd(files: readonly DiffFile[]): LinePlace {
+  return { file: files.length - 1, side: 'additions', line: Infinity };
+}
+
+/**
+ * Where a reader goes whose file (`gone`, an index in `before`) another diff no longer has: to the
+ * next file that is left, else behind the last one that is left before it; to the start when none is.
+ */
+export function placeWithoutFile(before: readonly DiffFile[], gone: number, files: readonly DiffFile[]): LinePlace {
+  const indexes = new Map(files.map(({ id }, index) => [id, index]));
+  const left = (each: DiffFile): boolean => indexes.has(each.id);
+  const next = before.slice(gone + 1).find(left);
+  const previous = before.slice(0, gone).findLast(left);
+  const file = next ? indexes.get(next.id)! : previous ? indexes.get(previous.id)! + 1 : 0;
+  return file < files.length ? { file, side: 'additions', line: 0 } : diffEnd(files);
+}
+
+/**
+ * How far below the view's top the reader's place is when the view is scrolled to `top`: nothing,
+ * but over the last screen of the way to `furthest` it runs on to the view's bottom, as the changes
+ * there can come no higher. On a shorter way it runs all the way.
+ */
+export function placeBelowTop(top: number, furthest: number, height: number): number {
+  const from = Math.max(0, furthest - height);
+  return top <= from ? 0 : Math.min(1, (top - from) / (furthest - from)) * height;
+}
+
 /** The reader's way through the changes: which one they are at, and the steps from there. */
 export class ChangeSteps {
   private files: readonly DiffFile[] = [];
   private changes: readonly Change[] = [];
   private place = DIFF_START;
 
-  /** Takes a new diff, or the same one with other files collapsed. The reader stays in the file they are in. */
+  /**
+   * Takes a new diff, or the same one with other files collapsed. The reader stays in the file they
+   * are in, or goes on from where it was (`placeWithoutFile`).
+   */
   show(files: readonly DiffFile[], collapsed: ReadonlySet<string>): void {
     const id = this.files[this.place.file]?.id;
     if (id !== undefined && files !== this.files) {
       const file = files.findIndex((candidate) => candidate.id === id);
-      this.place = file === -1 ? DIFF_START : { ...this.place, file };
+      this.place = file === -1 ? placeWithoutFile(this.files, this.place.file, files) : { ...this.place, file };
     }
     this.files = files;
     this.changes = changesOf(files, collapsed);

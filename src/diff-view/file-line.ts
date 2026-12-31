@@ -18,12 +18,15 @@ export function counts(added: number, removed: number): HTMLElement {
   return parts;
 }
 
-/** The path, its marks and its counts. In a narrow pane the folders are cut first; the tooltip has all of it. */
+/**
+ * The path, its marks and its counts. In a narrow pane the old path goes first, then the folder: each
+ * is cut, and left out whole when only a few letters of it would stay. The tooltip has all of it.
+ */
 export function fileLine(file: DiffFile): Node[] {
   const { path, oldPath, added, removed } = file;
   const slash = path.lastIndexOf('/') + 1;
-  const name = element('span', 'path', element('span', 'folder', path.slice(0, slash)), element('span', 'name', path.slice(slash)));
-  if (oldPath !== null) name.prepend(element('span', 'folder', `${oldPath} → `));
+  let name = element('span', 'path', element('span', 'folder', path.slice(0, slash)), element('span', 'name', path.slice(slash)));
+  if (oldPath !== null) name = element('span', 'path', element('span', 'folder', `${oldPath} `), element('span', 'new', element('span', 'arrow', '→ '), name));
   const marks = fileMarks(file);
   name.title = [oldPath === null ? path : `${oldPath} → ${path}`, ...marks].join('\n');
   return [name, ...marks.map((mark) => element('span', 'mark', mark)), counts(added, removed)];

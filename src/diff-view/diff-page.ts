@@ -2,12 +2,12 @@
 // process of its own, and asks the page's own URL for the diff. `@pierre/diffs` draws it, only the
 // rows in view. Every 500 ms the page asks whether there is another diff or the terminal's look
 // changed; it takes a new diff in place, with the reader's place and choices kept.
-import { CodeView, registerCustomCSSVariableTheme, type CodeViewDiffItem, type CodeViewOptions, type SearchPanelView, type SearchSession } from '@pierre/diffs';
+import { CodeView, registerCustomCSSVariableTheme, type CodeViewDiffItem, type CodeViewOptions, type CodeViewScrollTarget, type SearchPanelView, type SearchSession } from '@pierre/diffs';
 import { matchesAccelerator } from '../preload/commands';
 import { findControls, findKey } from '../viewer-page/find-bar';
 import { rowHeightOf } from '../viewer-page/row-geometry';
 import type { TextLook } from '../viewer-page/page-data';
-import { ChangeSteps, DIFF_START, nearestLine, startOf, type Change, type LinePlace } from './changes';
+import { ChangeSteps, DIFF_START, diffEnd, nearestLine, placeBelowTop, placeWithoutFile, startOf, type Change, type LinePlace } from './changes';
 import { DiffBar } from './diff-bar';
 import { diffFiles, type DiffFile } from './diff-files';
 import { element, fileLine } from './file-line';
@@ -104,14 +104,44 @@ function options(): CodeViewOptions<undefined, undefined> {
     renderCustomHeader: (_diff, { item }) => header(item.id),
     searchOptions: { disableShortcuts: true, renderSearchPanel: searchPanel },
     // A step of the search went into a collapsed file.
-    onItemCollapsedChange: (_before, { id }) => {
-      collapsed.delete(id);
+    onItemCollapsedChange: (_before, after) => {
+      collapsed.delete(after.id);
+      // The library gave the item a number of its own: the page's next one has to be another.
+      version = Math.max(version, after.version ?? 0);
       collapsedChanged();
     },
   };
 }
 
 const view = new CodeView<undefined, undefined>();
+
+/**
+ * What the library's search has no public call for: to close without going back to where the search
+ * began, to mark the matches without going to one (`select`), and to go to the current one. The E2E
+ * sees when a new version of the library changes them.
+ */
+interface LibrarySearch {
+  closeInPlace(): void;
+  revealCurrentMatch(): void;
+  readonly state: { pendingNavigation?: 'jump' | 'select' | 'reveal'; readonly current?: object };
+}
+const { search } = view as unknown as { search: LibrarySearch };
+
+/** Where to scroll once the page has a size: the library ignores a scroll while its session is hidden. */
+let wanted: CodeViewScrollTarget | null = null;
+
+function scrollWhenShown(target: CodeViewScrollTarget): void {
+  if (root.clientHeight > 0) view.scrollTo(target);
+  else wanted = target;
+}
+
+// Made before the library's own observer (`view.setup`), so that its first drawing is at the place.
+new ResizeObserver(() => {
+  if (!wanted || root.clientHeight === 0) return;
+  movedByPage = true;
+  view.scrollTo(wanted);
+  wanted = null;
+}).observe(root);
 
 /** Has the library lay the text out by the page's choices and font; it keeps the line at the view's top. */
 function applyOptions(): void {
@@ -157,6 +187,7 @@ function show(next: string): void {
   if (next === text) return;
   const before = files;
   const anchor = view.captureScrollAnchor();
+  wanted = null;
   text = next;
   files = diffFiles(next);
   const ids = new Set(files.map(({ id }) => id));
@@ -164,21 +195,31 @@ function show(next: string): void {
   movedByPage = true;
   version++;
   view.setItems(files.map(itemOf));
-  // The library keeps the view at its line or, when the file is gone, at the next one that is left;
-  // only a line that the file no longer has is for the page to find.
+  // The library keeps the view at its line or, when the file is gone, at the next one that is left.
+  // For the page to find are a line that the file no longer has, and the place when no file is next.
   const file = anchor.type === 'line' ? files.find(({ id }) => id === anchor.id) : undefined;
   if (anchor.type === 'line' && file && !collapsed.has(file.id)) {
     const side = anchor.side ?? 'additions';
     const near = nearestLine(file, side, anchor.lineNumber);
     if (near && (near.line !== anchor.lineNumber || near.side !== side)) {
-      view.scrollTo({ type: 'line', id: file.id, lineNumber: near.line, side: near.side, align: 'start', offset: anchor.viewportOffset - headerHeight });
+      scrollWhenShown({ type: 'line', id: file.id, lineNumber: near.line, side: near.side, align: 'start', offset: anchor.viewportOffset - headerHeight });
+    }
+  }
+  if (anchor.type !== 'position' && !ids.has(anchor.id)) {
+    const gone = before.findIndex(({ id }) => id === anchor.id);
+    const { file: index, line } = placeWithoutFile(before, gone, files);
+    if (!before.slice(gone).some(({ id }) => ids.has(id))) {
+      scrollWhenShown(line === 0 ? { type: 'item', id: files[index]!.id, align: 'start' } : { type: 'position', position: Infinity });
     }
   }
   const sum = (count: (file: DiffFile) => number): number => files.reduce((total, each) => total + count(each), 0);
   bar.showFiles(files.length, sum(({ added }) => added), sum(({ removed }) => removed));
   list.replace(before, files);
   markChange(null);
-  collapsedChanged();
+  steps.show(files, collapsed);
+  // At the diff's top the reader stays at its top, whatever file comes first now.
+  if (anchor.type === 'position' && anchor.position === 0 && files[0]?.id !== before[0]?.id) steps.moved(DIFF_START);
+  showChange();
 }
 
 // -------------------------------------------------------------------------------------------
@@ -190,17 +231,21 @@ for (const input of ['wheel', 'pointerdown', 'keydown', 'input']) {
   document.addEventListener(input, () => (movedByPage = false), { capture: true, passive: true });
 }
 
-/** The place in the diff that is `below` the bottom of the stuck file name; the diff's ends at the view's ends. */
+/** The place in the diff that is `below` the bottom of the stuck file name. */
 function placeAt(below: number): LinePlace {
   const top = view.getScrollTop();
-  const furthest = view.getItemTopOffset() + view.getScrollHeight() + FILE_GAP - view.getHeight();
   if (top <= 0) return DIFF_START;
-  // Over the last screen the place moves on to the view's bottom: changes there can come no higher.
-  const beyond = Math.max(0, top - (furthest - view.getHeight()));
-  const anchor = view.getScrollAnchor(top + below + beyond);
-  if (!anchor) return { file: files.length - 1, side: 'additions', line: Infinity };
+  const anchor = view.getScrollAnchor(top + below);
+  if (!anchor) return diffEnd(files);
   const file = files.findIndex(({ id }) => id === anchor.id);
   return anchor.type === 'item' ? { file, side: 'additions', line: 0 } : { file, side: anchor.side ?? 'additions', line: anchor.lineNumber };
+}
+
+/** The place that counts as the reader's: the diff's ends at the view's ends, else some lines below the top. */
+function readerPlace(): LinePlace {
+  const height = view.getHeight();
+  const furthest = view.getItemTopOffset() + view.getScrollHeight() + FILE_GAP - height;
+  return placeAt(LINES_ABOVE * lineHeight + placeBelowTop(view.getScrollTop(), furthest, height));
 }
 
 let scrolled = false;
@@ -211,7 +256,7 @@ view.subscribeToScroll(() => {
   requestAnimationFrame(() => setTimeout(() => {
     scrolled = false;
     if (movedByPage) return;
-    readerAt(placeAt(LINES_ABOVE * lineHeight));
+    readerAt(readerPlace());
   }));
 });
 
@@ -228,11 +273,18 @@ function wentTo(place: LinePlace): void {
   readerAt(place);
 }
 
+/** Scrolls a file back to its left edge; one that is not drawn has no other place. */
+function toLeftEdge({ id }: DiffFile): void {
+  const drawn = view.getRenderedItems().find((item) => item.id === id);
+  drawn?.instance.setCodeScrollLeft(0);
+}
+
 function step(by: 1 | -1): void {
   const change = steps.step(by);
   if (!change) return;
   const { file, side, line } = startOf(change);
   movedByPage = true;
+  toLeftEdge(files[file]!);
   view.scrollTo({ type: 'line', id: files[file]!.id, lineNumber: line, side, align: 'start', offset: LINES_ABOVE * lineHeight });
   markChange(change);
   showChange();
@@ -294,13 +346,14 @@ const bar: DiffBar = new DiffBar(document.body, platform, {
   step: (by) => andFocusText(() => step(by))(),
   columns: andFocusText(toggleColumns),
   wrap: andFocusText(toggleWrapping),
-  find: openSearch,
+  find: () => openSearch(),
 });
 
 const list: FileList = new FileList(document.body, {
   chosen: (index) => {
     const file = files[index]!;
     if (collapsed.has(file.id)) toggleFile(file);
+    toLeftEdge(file);
     view.scrollTo({ type: 'item', id: file.id, align: 'start' });
     wentTo({ file: index, side: 'additions', line: 0 });
     focusText();
@@ -317,20 +370,60 @@ document.addEventListener(
 
 /** The text searched for last: the field starts with it when nothing is selected. */
 let query = '';
+/** Whether the search began with a text selected in the diff, which is its first match. */
+let fromSelection = false;
+/** Whether the matches are only marked: the current one, the first from the view's top on, was not gone to. */
+let onlyMarked = false;
 
-function openSearch(): void {
+/** Gives the search's field the keyboard, and takes a step when `to` says so. */
+function openSearch(to?: 'next' | 'previous'): void {
   list.close();
+  const wasOpen = view.isSearchOpen();
   view.openSearch({ mode: 'find', scope: 'all' });
+  if (!wasOpen && !fromSelection) {
+    // The last text's matches are marked and the view stays. Without that the library goes to the
+    // first one from the view's top on, which is the step to the next.
+    if (!to) {
+      search.state.pendingNavigation = 'select';
+      onlyMarked = true;
+    }
+    if (to === 'next') return;
+  }
+  if (to) stepMatch(to);
+}
+
+function stepMatch(to: 'next' | 'previous'): void {
+  const toCurrent = onlyMarked && search.state.current !== undefined;
+  onlyMarked = false;
+  if (toCurrent && to === 'next') {
+    search.revealCurrentMatch();
+    return;
+  }
+  // The one before is meant, though the library has not gone to the current one yet.
+  if (toCurrent) search.state.pendingNavigation = undefined;
+  view.navigateSearch(to);
+}
+
+/** Closes the search; the view stays at the match, and the text has the keyboard. */
+function closeSearch(): void {
+  search.closeInPlace();
+  focusText();
 }
 
 /** The library's search with the field of the viewer's pages, which stands in the bar. */
 function searchPanel(session: SearchSession): SearchPanelView {
   const { element: controls, field, say } = findControls(platform, {
-    type: (typed) => session.setState({ text: (query = typed) }),
-    step: (to) => session.navigate(to),
-    close: () => view.closeSearch(),
+    type: (typed) => {
+      onlyMarked = false;
+      session.setState({ text: (query = typed) });
+    },
+    step: stepMatch,
+    close: closeSearch,
   });
-  query = session.getSnapshot().text || query;
+  const selected = session.getSnapshot().text;
+  fromSelection = selected !== '';
+  onlyMarked = false;
+  query = selected || query;
   field.value = query;
   session.setState({ text: query });
   bar.showFind(controls);
@@ -371,13 +464,14 @@ function takeKey(event: KeyboardEvent): boolean {
   const { key, altKey, ctrlKey, metaKey, shiftKey, repeat } = event;
   const find = findKey(event, platform);
   if (find) {
-    if (find === 'find' || !view.isSearchOpen()) openSearch();
-    if (find !== 'find') view.navigateSearch(find);
+    if (find === 'find') openSearch();
+    else if (view.isSearchOpen()) stepMatch(find);
+    else openSearch(find);
     return true;
   }
   if (key === 'Escape') {
     if (list.isOpen) toggleList();
-    else if (view.isSearchOpen()) view.closeSearch();
+    else if (view.isSearchOpen()) closeSearch();
     else return false;
     return true;
   }
@@ -403,7 +497,7 @@ function takeKey(event: KeyboardEvent): boolean {
 function goToEnd(end: 'start' | 'end'): void {
   const top = end === 'start';
   view.scrollTo({ type: 'position', position: top ? 0 : Infinity });
-  wentTo(top ? DIFF_START : { file: files.length - 1, side: 'additions', line: Infinity });
+  wentTo(top ? DIFF_START : diffEnd(files));
 }
 
 document.addEventListener(

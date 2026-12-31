@@ -86,8 +86,11 @@ header .find { min-width: 0; }
 #diff { flex: 1; min-height: 0; margin-top: -1px; overflow: auto; outline: none; container-type: inline-size; }
 .file { display: flex; align-items: center; gap: 1ch; box-sizing: border-box; height: var(--header-height); padding: 0 1.5ch; border-block: 1px solid var(--border); background: color-mix(in srgb, var(--background), var(--foreground) 6%); white-space: nowrap; user-select: none; cursor: default; }
 .fold { flex: none; width: 1ch; color: var(--muted); }
-.path { display: flex; min-width: 0; }
-.folder { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; color: var(--muted); }
+/* One line is seen, the last: a folder with room for fewer than 6 letters is on a line above it. */
+.path { display: flex; flex-wrap: wrap-reverse; align-content: flex-end; min-width: 0; height: 1.5em; line-height: 1.5; overflow: hidden; }
+.folder { flex: 1 1 6ch; max-width: max-content; overflow: hidden; text-overflow: ellipsis; white-space: pre; color: var(--muted); }
+.new { display: flex; min-width: 0; }
+.arrow { flex: none; white-space: pre; color: var(--muted); }
 .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; font-weight: bold; }
 .mark { flex: none; box-sizing: border-box; max-width: 60%; overflow: hidden; text-overflow: ellipsis; padding: 0 0.7ch; border: 1px solid var(--border); border-radius: 3px; color: var(--muted); font-size: 0.85em; line-height: 1.4; }
 .path ~ .counts { margin-left: auto; }

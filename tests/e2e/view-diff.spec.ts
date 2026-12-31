@@ -3,9 +3,10 @@
 // (screenshots in dark, light and two columns), HTML in a diff as text, a new theme; the files' list,
 // collapsing, the steps between changes, columns and wrapping by mouse and keys, none of which reach
 // the terminal, and Close Session's key; the search, also from the strip, in a collapsed file and
-// for a word made of the page's own keys; the command again, in the same page with the reader's place
-// and choices; what is refused; the page's isolation; a narrow split, a session hidden while its diff
-// arrives, and the last line in reach with a larger font.
+// for a word made of the page's own keys, closed at its match and opened again without moving; the
+// command again, in the same page with the reader's place and choices, also without the reader's file
+// or line and in a hidden session; what is refused; the page's isolation; a narrow split, a session
+// hidden while its diff arrives, and the last line in reach with a larger font.
 import { expect, test, type Frame, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import { ansiColor, DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
@@ -229,6 +230,14 @@ test('goes through files and changes by mouse and keys, which never reach the te
   await frame.locator('#diff').click({ position: { x: 700, y: 300 } });
   await expect(frame.locator('#files')).toBeHidden();
 
+  // Over the last screen too the list opens at the file whose name is at the top, not at a lower one.
+  await window.keyboard.press('End');
+  await expect.poll(() => at(frame)).toBe('30 of 30');
+  await window.mouse.wheel(0, -40);
+  await window.keyboard.press('f');
+  await expect(frame.locator('#files .row[aria-selected="true"]')).toContainText((await view(frame)).files[0]!);
+  await window.keyboard.press('Escape');
+
   // A file collapsed by its sticking name: the view goes on with the next one below it.
   await window.keyboard.press('Home');
   for (const _ of [1, 2, 3]) await window.keyboard.press(']');
@@ -291,6 +300,136 @@ test('finds text over the whole diff, also in a collapsed file and from the stri
   for (let i = 0; i < 3 && (await count.textContent()) !== '1 of 3'; i++) await window.keyboard.press('Enter');
   await expect.poll(() => view(frame)).toMatchObject({ at: expect.stringMatching(/ of 31$/), files: ['src/one.ts'] });
   await expect.poll(async () => (await view(frame)).lines).toContain('  return fresh(100); // after');
+});
+
+/** How far the files near the view are scrolled sideways, the furthest one. */
+const sideways = (frame: Frame): Promise<number> =>
+  frame.evaluate(() => Math.max(...[...document.querySelectorAll('diffs-container')].flatMap((file) => [...file.shadowRoot!.querySelectorAll('[data-code]')].map((code) => code.scrollLeft))));
+
+test('leaves the view at the match when the search closes, and where it is when the search opens again', async () => {
+  const { window, dataDir, id } = await start();
+  const far = `${'far '.repeat(150)}away`;
+  const frame = await open(window, dataDir, id, LONG.replace('old(140); // before', `old(140); // ${far}`));
+  const field = frame.locator('.find input');
+  const count = frame.locator('.find .count');
+  const showsMatch = (line: string) => expect.poll(async () => (await view(frame)).lines).toContain(line);
+
+  // Typed and closed at once, without Enter; and after a click in the diff.
+  await find(window);
+  await window.keyboard.type('third119');
+  await expect(count).toHaveText('1 of 1');
+  await expect.poll(async () => (await view(frame)).files[0]).toBe('src/three.ts');
+  const there = (await view(frame)).lines;
+  await window.keyboard.press('Escape');
+  await expect(field).toBeHidden();
+  await window.waitForTimeout(300);
+  expect((await view(frame)).lines).toEqual(there);
+  await window.keyboard.press('Home');
+  await find(window);
+  await window.keyboard.type('other119');
+  await showsMatch("const other119 = compute(119, 'text');");
+  await frame.locator('#diff').click({ position: { x: 700, y: 300 } });
+  const clicked = (await view(frame)).lines;
+  await window.keyboard.press('Escape');
+  await expect(field).toBeHidden();
+  await window.waitForTimeout(300);
+  expect((await view(frame)).lines).toEqual(clicked);
+
+  // Opened again: the last text is marked and the view stays, a collapsed file too, until a step.
+  await window.keyboard.press('Home');
+  await header(frame, 'src/one.ts').click();
+  await expect.poll(async () => (await view(frame)).files[0]).toBe('▸ src/one.ts');
+  await find(window);
+  await expect(field).toHaveValue('other119');
+  await expect(count).toHaveText('1 of 1');
+  await window.waitForTimeout(300);
+  expect((await view(frame)).files[0]).toBe('▸ src/one.ts');
+  await window.keyboard.press('Enter');
+  await showsMatch("const other119 = compute(119, 'text');");
+
+  // The step's key opens the field and goes to the first match from the view on.
+  await field.fill('return fresh(');
+  await expect(count).toHaveText(/ of 30$/);
+  await window.keyboard.press('Escape');
+  await window.keyboard.press('Home');
+  await pressShortcut(window, 'Meta+G', 'F3');
+  await expect(count).toHaveText('1 of 30');
+  await window.keyboard.press('Escape');
+
+  // A step to a change shows its lines' beginnings, also after a match far to the right.
+  await find(window);
+  await field.fill('away');
+  await expect(count).toHaveText('1 of 1');
+  await expect.poll(() => sideways(frame)).toBeGreaterThan(500);
+  await window.keyboard.press('Escape');
+  await window.keyboard.press('[');
+  await window.keyboard.press(']');
+  await expect.poll(() => sideways(frame)).toBe(0);
+});
+
+test('takes a second run’s lines into a file that the search unfolded, and folds that file again', async () => {
+  const { window, dataDir, id } = await start();
+  const frame = await open(window, dataDir, id, LONG);
+  const unfoldBySearch = async (): Promise<void> => {
+    await window.keyboard.press('Home');
+    await header(frame, 'src/one.ts').click();
+    await expect.poll(() => view(frame)).toMatchObject({ at: '20 changes', files: ['▸ src/one.ts', 'src/two.ts'] });
+    await find(window);
+    await frame.locator('.find input').fill('fresh(20)');
+    await expect(frame.locator('.find .count')).toHaveText('1 of 3');
+  };
+  await unfoldBySearch();
+  await expect.poll(async () => (await view(frame)).files[0]).toBe('src/one.ts');
+  await window.keyboard.press('Escape');
+  // The same text again only marks its matches: the first step goes to the first one, in the folded file.
+  await unfoldBySearch();
+  expect((await view(frame)).files[0]).toBe('▸ src/one.ts');
+  await window.keyboard.press('Enter');
+  await expect.poll(async () => (await view(frame)).files[0]).toBe('src/one.ts');
+  await expect(frame.locator('.find .count')).toHaveText('1 of 3');
+  await window.keyboard.press('Escape');
+  expect((await viewDiff(dataDir, id, LONG.replace('fresh(20); // after', 'newest(20); // after'))).code).toBe(0);
+  await expect.poll(async () => (await view(frame)).lines).toContain('  return newest(20); // after');
+});
+
+test('stays near the reader’s place when a second run has lost their file or line, also in a hidden session', async () => {
+  const { window, dataDir, id } = await start();
+  const [one, two, three] = [changedFile('src/one.ts', every20(10)), changedFile('src/two.ts', every20(10), 'other'), changedFile('src/three.ts', every20(10), 'third')];
+  const frame = await open(window, dataDir, id, LONG);
+  for (let number = 1; number <= 15; number++) {
+    await window.keyboard.press(']');
+    await expect.poll(() => at(frame)).toBe(`${number} of 30`);
+  }
+  // The reader's file is gone: on to the next one, and `]` goes to its first change.
+  expect((await viewDiff(dataDir, id, one + three)).code).toBe(0);
+  await expect.poll(() => view(frame)).toMatchObject({ at: '10 of 20', files: ['src/three.ts'] });
+  await window.keyboard.press(']');
+  await expect.poll(() => at(frame)).toBe('11 of 20');
+  await expect.poll(async () => (await view(frame)).lines).toContain('  return fresh(20); // after');
+  // No file is next: on behind the one before, here the diff's end.
+  expect((await viewDiff(dataDir, id, one)).code).toBe(0);
+  await expect.poll(() => at(frame)).toBe('10 of 10');
+  await expect.poll(async () => (await view(frame)).lines.at(-1)).toBe("const value205 = compute(205, 'text');");
+  // At the top the reader stays at the top, whatever comes first.
+  await window.keyboard.press('Home');
+  expect((await viewDiff(dataDir, id, two + one)).code).toBe(0);
+  await expect.poll(() => view(frame)).toMatchObject({ at: '20 changes', files: ['src/two.ts'] });
+
+  // The session is hidden when its reader's line goes: the page is at the nearest one once it is shown.
+  for (let number = 1; number <= 15; number++) {
+    await window.keyboard.press(']');
+    await expect.poll(() => at(frame)).toBe(`${number} of 20`);
+  }
+  await expect.poll(async () => (await view(frame)).lines).toContain('  return fresh(100); // after');
+  await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'other-one']);
+  await sessionRow(window, 'other-one').click();
+  await expect(window.locator(`.pane[data-session="${id}"]`)).toBeHidden();
+  const shorter = every20(40).filter((line) => line < 80 || line > 120);
+  expect((await viewDiff(dataDir, id, two + changedFile('src/one.ts', shorter))).code).toBe(0);
+  await expect.poll(() => frame.evaluate(() => document.querySelector('.show-files')!.textContent)).toContain('+47');
+  await window.locator('.session').first().click();
+  await expect.poll(async () => (await view(frame)).lines[0]).toBe("const value135 = compute(135, 'text');");
+  expect((await view(frame)).files[0]).toBe('src/one.ts');
 });
 
 test('shows the diff of a second run in the same page, at the same place and with the same choices', async () => {
@@ -384,6 +523,24 @@ test('fits a narrow split, shows a diff that came while its session was hidden, 
   await expect(frame.locator('.find .count')).toHaveText('1 of 32');
   expect(await bar()).toEqual({ inside: true, apart: true });
   await screenshot(window, 'view-diff-narrow-search');
+
+  // A renamed file among three panes: a folder is there with an ellipsis or not at all, never as a few letters.
+  const { id: third } = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'third', '--split-of', narrow]);
+  await expect.poll(() => shownPanes(window)).toEqual([id, narrow, third]);
+  const renamed = (from: string, to: string): string => `diff --git a/${from} b/${to}\nsimilarity index 100%\nrename from ${from}\nrename to ${to}\n`;
+  const names = await open(window, dataDir, third, renamed('a.ts', 'b.ts') + renamed('src/activity.ts', 'src/line.ts') + renamed('src/activity.ts', 'src/activity-line.ts') + renamed('src/activity.ts', 'src/renderer/activity-line-of-a-row-in-the-sidebar.ts'));
+  await names.locator('.show-files').click();
+  const seen = await names.evaluate(() =>
+    [...document.querySelectorAll('#files .row, #diff .file')].map((file) => {
+      const box = file.querySelector('.path')!.getBoundingClientRect();
+      const parts = [...file.querySelectorAll<HTMLElement>('.folder, .arrow, .name')].filter((part) => part.textContent !== '' && part.getBoundingClientRect().top < box.bottom - 1);
+      return parts.map((part) => (part.scrollWidth > part.clientWidth + 1 ? (part.clientWidth < 40 ? 'letters' : `${part.className}…`) : part.textContent)).join('');
+    }),
+  );
+  await screenshot(window, 'view-diff-narrow-renamed');
+  expect(seen.every((name) => name.includes('→ ') && !name.includes('letters')), seen.join('\n')).toBe(true);
+  expect(seen[0]).toBe('a.ts → b.ts');
+  expect(seen[2]).toMatch(/→ (src\/)?activity-line\.ts$/);
 
   // A session that is not shown gets its diff: it is there, from its start, once the session is shown.
   const hidden = (await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'hidden-one'])).id;

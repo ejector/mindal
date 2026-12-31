@@ -1,6 +1,6 @@
 // The diff page's changes and the steps between them, and the text copied from a diff.
 import { describe, expect, it } from 'vitest';
-import { ChangeSteps, changesOf, changesUpTo, nearestLine, startOf, stepFrom, type LinePlace, type Side } from '../../src/diff-view/changes';
+import { ChangeSteps, changesOf, changesUpTo, DIFF_START, diffEnd, nearestLine, placeBelowTop, placeWithoutFile, startOf, stepFrom, type LinePlace, type Side } from '../../src/diff-view/changes';
 import { copiedText, type TextPlace } from '../../src/diff-view/diff-copy';
 import { diffFiles } from '../../src/diff-view/diff-files';
 
@@ -142,13 +142,39 @@ describe('ChangeSteps', () => {
     expect(steps.step(1)).toMatchObject({ file: 3 });
   });
 
-  it('stays in the reader’s file when another diff comes, and starts again when the file is gone', () => {
+  it('stays in the reader’s file when another diff comes, and goes on from where the file was when it is gone', () => {
     const steps = shown();
     steps.moved(place(2, 'additions', 1));
     steps.show(FILES.slice(2), new Set());
     expect([steps.number, steps.count]).toEqual([1, 2]);
+    steps.show(FILES, new Set());
+    steps.show([FILES[0]!, FILES[3]!], new Set());
+    expect([steps.number, steps.next(1)?.file]).toEqual([3, 1]);
     steps.show(FILES.slice(0, 1), new Set());
-    expect(steps.number).toBe(0);
+    expect([steps.number, steps.count]).toEqual([3, 3]);
+  });
+});
+
+describe('placeWithoutFile', () => {
+  const [a, b, c, d] = FILES as [(typeof FILES)[0], (typeof FILES)[0], (typeof FILES)[0], (typeof FILES)[0]];
+
+  it('is the next file that is left, else behind the last one before, else the start', () => {
+    expect(placeWithoutFile([a, b, c, d], 1, [a, d])).toEqual(place(1, 'additions', 0));
+    expect(placeWithoutFile([a, b, c], 1, [d, a])).toEqual(diffEnd([d, a]));
+    expect(placeWithoutFile([a, b, c], 1, [a, d])).toEqual(place(1, 'additions', 0));
+    expect(placeWithoutFile([a, b], 1, [c, d])).toEqual(DIFF_START);
+  });
+});
+
+describe('placeBelowTop', () => {
+  it('stays at the top until the last screen of the way, and runs on to the view’s bottom there', () => {
+    expect([0, 1200, 1600, 2000].map((top) => placeBelowTop(top, 2000, 800))).toEqual([0, 0, 400, 800]);
+  });
+
+  it('runs evenly over a way shorter than a screen', () => {
+    expect([0, 1, 40, 80].map((top) => placeBelowTop(top, 80, 800))).toEqual([0, 10, 400, 800]);
+    expect(placeBelowTop(81, 80, 800)).toBe(800);
+    expect(placeBelowTop(0, 0, 800)).toBe(0);
   });
 });
 
