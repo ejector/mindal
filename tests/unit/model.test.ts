@@ -460,14 +460,14 @@ describe('statuses', () => {
     }
   });
 
-  it('knows whether a status or a bar was changed since the start, but for kept reports and ends', () => {
+  it('knows whether a status or a bar was changed after a kept report', () => {
     const items = [{ type: 'text', text: 'x' }];
     const changed = (change: (ctx: ReturnType<typeof withSession>) => void): [status: boolean, bar: boolean] => {
       const ctx = withSession();
       change(ctx);
-      return [ctx.model.changedNow(ctx.id, 'status'), ctx.model.changedNow(ctx.id, 'bar')];
+      return [ctx.model.isOutdated(ctx.id, 'status', kept), ctx.model.isOutdated(ctx.id, 'bar', kept)];
     };
-    const kept = { keptAt: 500 };
+    const kept = { at: 500_000, isLive: false };
     expect(changed(({ model, id }) => model.setStatus({ session: id, state: 'done' }, kept))).toEqual([false, false]);
     expect(changed(({ model, id }) => model.setBar({ session: id, items }, kept))).toEqual([false, false]);
     expect(changed(({ model, id }) => (model.setStatus({ session: id, state: 'idle' }, 'ended'), model.setBar({ session: id, items: [] }, 'ended')))).toEqual([false, false]);
@@ -476,6 +476,28 @@ describe('statuses', () => {
     expect(changed(({ model, id }) => model.agentInput(id))).toEqual([true, false]);
     expect(changed(({ model, id }) => model.setStatus({ session: id, state: 'done' }))).toEqual([true, false]);
     expect(changed(({ model, id }) => model.setBar({ session: id, items }))).toEqual([false, true]);
+  });
+
+  it('compares the times of what came since the start: live changes and kept reports', () => {
+    let nowMs = 7000;
+    const model = new Model({ now: () => 7, nowMs: () => nowMs });
+    model.createWorkspace({ name: 'w' });
+    const { id } = model.createSession({ workspace: 'w' });
+    const outdated = (what: 'status' | 'bar'): boolean[] => [6999, 7000, 7001].map((at) => model.isOutdated(id, what, { at, isLive: true }));
+    const items = [{ type: 'text', text: 'x' }];
+    expect([outdated('status'), outdated('bar')]).toEqual([[false, false, false], [false, false, false]]);
+    model.setStatus({ session: id, state: 'working' });
+    expect([outdated('status'), outdated('bar')]).toEqual([[true, false, false], [false, false, false]]);
+    model.setBar({ session: id, items });
+    expect(outdated('bar')).toEqual([true, false, false]);
+    // It counts from when it was made, not from when it is applied.
+    nowMs = 9000;
+    model.setStatus({ session: id, state: 'done' }, { at: 7001, isLive: true });
+    model.setBar({ session: id, items }, { at: 7001, isLive: true });
+    expect([outdated('status'), outdated('bar')]).toEqual([[true, true, false], [true, true, false]]);
+    // A session that is gone leaves nothing.
+    model.closeSession({ session: id });
+    expect([outdated('status'), outdated('bar')]).toEqual([[false, false, false], [false, false, false]]);
   });
 
   it('agent write/press clears reported and resets blocked/done', () => {

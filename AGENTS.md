@@ -222,8 +222,8 @@ src/
                         parsers and a 1 s cached reader with one shared read (`session.route`);
                         hook-guard reuses the `ps` arguments and parser
     api-server.ts       unix socket / named pipe server: dispatch, events.subscribe, session.wait
-    cli-shim.ts         writes the `mindal` shims into `<dataDir>/bin` (a report goes through
-                        `mindal-host keep` first)
+    cli-shim.ts         writes the `mindal` shims into `<dataDir>/bin` (a report goes to
+                        `mindal-host keep`, which runs the CLI)
     persistence.ts      state.json, history snapshots
     atomic-write.ts     atomicWrite() / atomicWriteAsync(): temp file, fsync, mode, rename,
                         folder fsync (state, shims, setup claude; history snapshots async)
@@ -332,7 +332,7 @@ host/                   `mindal-host` (Rust): one process per session with its p
                         unix.rs, windows.rs with ConPTY, programs.rs: which processes are a
                         session's), socket/ (Unix socket, named pipe),
                         files.rs (atomic writes, private folders), win.rs,
-                        keep.rs (`mindal-host keep`: keeps a report while Mindal is closed),
+                        keep.rs (`mindal-host keep`: runs the CLI for a report, or keeps it),
                         screen.rs (a session's screen and history over
                         libghostty-vt: what the window, the history file and `session read` get),
                         parser.rs (splits output into text and sequences by xterm.js's rules),
@@ -635,7 +635,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   folder. `launchApp().close()` ends the programs of an app that was killed; a test that sets
   `launched = null` after a kill calls `endHosts(dataDir)` itself.
 - Reports while Mindal is closed: `tests/unit/core-kept-reports.test.ts` writes the files as `mindal-host keep` does and
-  looks at what the start makes of them; `tests/integration/kept-reports.test.ts` goes the whole way with
+  looks at what the start makes of them (one that is to be from before the start needs an `at` before it: from then on it counts as live); `tests/integration/kept-reports.test.ts` goes the whole way with
   the installed hook commands under fake `claude` / `codex` programs, on Windows through `mindal.cmd` and, where Git Bash is, the sh
   shim; the E2E test's programs call `mindal` from their session's PATH. A test that ends the programs of a closed
   Mindal may leave `hosts/*.reports` folders: `checkHostsEnded()` does not count them.
@@ -702,7 +702,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
 - Packaged tests (`tests/packaged/helpers.ts`): `launchPackaged()` starts the app with a PATH without
   the folders that hold Rust or Zig, and with its questions on; `leave()` and `stop()` answer the quit
   question. `Agent` is a program in a session that prints `tick N` and, when told to, calls `mindal
-  status set` without a pause and notes the exit code and output of every call: a change to the shims,
+  status set` without a pause, every second time as a hook with its JSON on stdin, and notes the exit code and output of every call: a change to the shims,
   to `keep` or to the start must leave each of them at 0 and silent. The update test installs into a
   temp folder (the `.dmg` copied out, the AppImage file replaced, the Windows installer with `/D=`);
   the `.deb` and the Windows installer change the machine and run only in CI. On a developer's Mac only
@@ -713,7 +713,9 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   the build. After a change of the Rust version compare `rust.txt` with that version's notices
   (`tests/integration/host-build.test.ts` names a crate of the standard library that it lacks).
 - A change to the packaging is checked by the Release workflow on its pull request: it builds
-  and tests on every OS without publishing (see `## Releasing`).
+  and tests on every OS without publishing (see `## Releasing`). It also runs for the sources that an update
+  depends on (`src/core/cli-shim.ts`, `host-files.ts`, `session-backend.ts`, `kept-reports.ts`, `src/main/`): another
+  file that the update tests check goes into `pull_request.paths` of `release.yml`.
 
 ## Releasing
 

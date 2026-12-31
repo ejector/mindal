@@ -93,7 +93,8 @@ export interface Call {
 
 /**
  * A program in a session of its own that prints `tick N`. One that reports calls `mindal status set`
- * again and again, one call after the other, until there is a file `stop`.
+ * again and again, one call after the other, until there is a file `stop`; every second one as an
+ * agent's hook does it, with its JSON on stdin.
  */
 export class Agent {
   private constructor(
@@ -122,7 +123,10 @@ setInterval(() => (tick || existsSync(name + '.go')) && console.log('tick ' + ++
 function report(step) {
   if (existsSync('stop')) return writeFileSync('stopped', '');
   const began = Date.now();
-  const child = spawn(\`mindal status set \${process.env.MINDAL_SESSION_ID} working --msg "step \${step}"\`, { shell: true, windowsHide: true });
+  const isHook = step % 2 === 0;
+  const child = spawn(\`mindal status set \${process.env.MINDAL_SESSION_ID} working --msg "step \${step}"\${isHook ? ' --hook' : ''}\`, { shell: true, windowsHide: true });
+  child.stdin.on('error', () => {});
+  child.stdin.end(isHook ? JSON.stringify({ hook_event_name: 'PostToolUse', transcript_path: '/t', tool_response: 'x'.repeat(200000) }) : '');
   let output = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (data) => (output += data));
   child.on('close', (code) => {

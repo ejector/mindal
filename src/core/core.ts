@@ -14,7 +14,7 @@ import { promises as fsp, realpathSync, statSync, unwatchFile, watch, watchFile,
 import { constants as osConstants, homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
-import { Model, programName, type ClosedEntry, type ClosedSession, type ModelState, type Params, type ReopenLine, type RestoreLine, type SavedSession } from './model';
+import { Model, programName, type ClosedEntry, type ClosedSession, type KeptAt, type ModelState, type Params, type ReopenLine, type RestoreLine, type SavedSession } from './model';
 import { hasRunLine } from './command-marks';
 import { isId } from './ids';
 import { Persistence, STATE_FILE } from './persistence';
@@ -324,6 +324,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const dataDir = options.dataDir;
   const home = options.home ?? homedir();
   const now = options.now ?? (() => new Date());
+  // Its socket answers since a moment ago.
+  const openedAt = now().getTime();
   // Claude in a session runs with the login shell's environment, so its CLAUDE_CONFIG_DIR is read from there.
   const loginEnv = options.loginEnv ?? captureLoginEnv();
   /** The login environment once captured (null before, and when the capture failed): a shell's bare name is looked up on its PATH. */
@@ -372,6 +374,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const model = new Model({
     defaultCwd: home,
     now: () => Math.floor(now().getTime() / 1000),
+    nowMs: () => now().getTime(),
     onSavedChange: () => persistence.scheduleSave(),
     onKeptChange: (id) => noteChanged(id),
     // Entries that left the list without a reopen lose their history (after any write of it).
@@ -1158,13 +1161,14 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   const letAlone = new Set<SessionId>();
   const keptReports = new KeptReports({
     dataDir,
-    now: () => Math.floor(now().getTime() / 1000),
-    call: (method, params, at) => reportHandlers.handle(method, params, { keptAt: at }),
-    fate: (id) => (letAlone.has(id) ? 'leave' : takenOn.has(id) && model.getSession(id) ? 'apply' : 'drop'),
+    now: () => now().getTime(),
+    openedAt,
+    call: (method, params, kept) => reportHandlers.handle(method, params, kept),
+    fate: (id) => (letAlone.has(id) ? 'leave' : !model.getSession(id) ? 'drop' : takenOn.has(id) ? 'apply' : 'live'),
     keepNote: async (id) => host.get(id)?.keepNote(),
     isStopping: () => stopping,
   });
-  /** `app.takeReports`: `mindal-host keep` found Mindal closed, and open once it had kept a report. */
+  /** `app.takeReports`: `mindal-host keep` has kept a report, and found Mindal open after that. */
   const takeReports = async (params: Params): Promise<object> => {
     const name = requiredText(params, 'name');
     if (name !== BACKGROUND && !isId('s', name)) throw new MindalError('invalid_params', `${name} is no session ID`);
@@ -2022,10 +2026,10 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 /** The methods that a hook's or status line's report calls, besides `session.route`. */
 interface ReportHandlers {
   /**
-   * Applies one. A report that was kept while Mindal was closed (`kept`) is dropped, `{ skipped: true }`,
-   * where what it would change (or, for `getBar`, reads) was changed since the start: it is older.
+   * Applies one. A report that `mindal-host keep` had kept (`kept`) is dropped, `{ skipped: true }`,
+   * where what it would change (or, for `getBar`, reads) was changed after it (`Model.isOutdated`).
    */
-  handle(method: string, params: Params, kept?: { keptAt: number }): unknown;
+  handle(method: string, params: Params, kept?: KeptAt): unknown;
 }
 
 const REPORT_METHODS = ['session.setStatus', 'session.setBar', 'session.getBar', 'session.route'] as const;
@@ -2068,7 +2072,7 @@ function createReportHandlers(model: Model, host: SessionHost, route: RouteConte
     return host.get(session.id)?.runId === runId ? apply() : { skipped: true };
   };
 
-  const handlers: Record<(typeof REPORT_METHODS)[number], (params: Params, kept?: { keptAt: number }) => unknown> = {
+  const handlers: Record<(typeof REPORT_METHODS)[number], (params: Params, kept?: KeptAt) => unknown> = {
     'session.setStatus': (p, kept) => currentRun(p, () => applyReport(p, () => model.setStatus(p, kept))),
     // A routed report's Claude session belongs to the background job, not to the attach session,
     // and a Claude session the attach session recorded earlier (an interactive claude) is not open
@@ -2080,8 +2084,8 @@ function createReportHandlers(model: Model, host: SessionHost, route: RouteConte
   };
   return {
     handle: (method, params, kept) => {
-      const isOlder = kept !== undefined && method !== 'session.route' && model.changedNow(String(params?.session), method === 'session.setStatus' ? 'status' : 'bar');
-      return isOlder ? { skipped: true } : handlers[method as keyof typeof handlers](params, kept);
+      const isOutdated = kept !== undefined && method !== 'session.route' && model.isOutdated(String(params?.session), method === 'session.setStatus' ? 'status' : 'bar', kept);
+      return isOutdated ? { skipped: true } : handlers[method as keyof typeof handlers](params, kept);
     },
   };
 }

@@ -155,14 +155,17 @@ describe('reports that were kept while Mindal was closed', () => {
   it('that were written during the start are taken when they are told, but never over a live one', async () => {
     const { machine, id } = await closed();
     machine.kill();
+    const at = Date.now() - 1000;
     const core = await machine.start();
     await core.whenRestored();
-    keep(machine, id, { state: 'blocked' });
+    keep(machine, id, { state: 'blocked', at });
     await machine.call('app.takeReports', { name: id });
     expect(machine.get(id).status.state).toBe('blocked');
     await machine.call('session.setStatus', { session: id, state: 'done' });
-    keep(machine, id, { state: 'working' });
-    keep(machine, id, bar(1));
+    keep(machine, id, { state: 'working', at });
+    // Its time says nothing: the clock was set back since.
+    keep(machine, id, { state: 'working', at: LATER * 1000 });
+    keep(machine, id, bar(1, { at }));
     await machine.call('app.takeReports', { name: id });
     // Nobody had drawn the bar yet.
     expect([machine.get(id).status.state, barOf(machine, id).includes('$1.00')]).toEqual(['done', true]);
@@ -180,12 +183,13 @@ describe('reports that were kept while Mindal was closed', () => {
     ];
     for (const [how, change, state, reported] of ways) {
       machine.kill();
-      keep(machine, id, { state: 'blocked' });
+      const at = Date.now() - 1000;
+      keep(machine, id, { state: 'blocked', at });
       const core = await machine.start();
       await core.whenRestored();
       expect(machine.get(id).status.state, how).toBe('blocked');
       await change();
-      keep(machine, id, { state: 'done' });
+      keep(machine, id, { state: 'done', at });
       await machine.call('app.takeReports', { name: id });
       expect([machine.get(id).status.state, core.model.getReported(id)], how).toEqual([state, reported]);
       expect(hosts(machine), how).toEqual([]);
@@ -196,16 +200,89 @@ describe('reports that were kept while Mindal was closed', () => {
   it('change the status after what changes none', async () => {
     const { machine, id } = await closed();
     machine.kill();
+    const at = Date.now() - 1000;
     const core = await machine.start();
     await core.whenRestored();
     // There was nothing to see, and the bar is another matter.
     await machine.call('session.markSeen', { session: id });
     await machine.call('session.setBar', { session: id, items: [] });
     await machine.call('session.rename', { session: id, name: 'other' });
-    keep(machine, id, { state: 'done' });
-    keep(machine, id, bar(1));
+    keep(machine, id, { state: 'done', at });
+    keep(machine, id, bar(1, { at }));
     await machine.call('app.takeReports', { name: id });
     expect([machine.get(id).status.state, machine.get(id).bar]).toEqual(['done', []]);
+  });
+
+  it('are as good as live ones when they were made since the start, each at its own time', async () => {
+    const { machine, id } = await closed(NOTIFY);
+    // One session went on without Mindal, the other one was started by it.
+    machine.kill();
+    const core = await machine.start();
+    await core.whenRestored();
+    const { id: fresh } = await machine.open();
+    const events: string[] = [];
+    const messages: string[] = [];
+    core.model.subscribe((message) => {
+      if (message.event === 'session.updated') events.push('updated');
+      if (message.event === 'session.status') events.push(message.data.status.state);
+    });
+    const watch = new AttentionWatch({
+      sessions: () => core.model.listSessions(),
+      workspaceName: () => 'default',
+      settings: () => core.model.getSettings().values,
+      look: () => ({ focused: false, visible: false, selected: 's_none' }) as never,
+      show: (notice) => messages.push(notice.body),
+      setBadge: () => {},
+    });
+    core.model.subscribe((message) => watch.onEvent(message));
+    const take = (name: string): Promise<unknown> => machine.call('app.takeReports', { name });
+    const status = (one: SessionId): object => {
+      const { state, msg } = machine.get(one).status;
+      return { state, msg };
+    };
+    for (const one of [id, fresh]) {
+      messages.length = events.length = 0;
+      await turn();
+      const early = Date.now();
+      await turn();
+      await machine.call('session.setStatus', { session: one, state: 'working', msg: 'live' });
+      await machine.call('session.setBar', { session: one, items: [{ type: 'text', text: 'live' }] });
+      await turn();
+      const late = Date.now();
+      // In one reading: from before the start, from before the live one, and two from after it.
+      keep(machine, one, { state: 'error', at: early - 60_000 });
+      keep(machine, one, { state: 'error', at: early });
+      keep(machine, one, bar(1, { at: early }));
+      keep(machine, one, { state: 'blocked', msg: 'first', at: late, hook: false });
+      keep(machine, one, { state: 'done', msg: 'second', at: late, hook: false });
+      await take(one);
+      expect(status(one)).toEqual({ state: 'done', msg: 'second' });
+      expect(machine.get(one).status.at).toBe(Math.floor(late / 1000));
+      expect(events).toEqual(['working', 'blocked', 'done']);
+      expect(messages).toHaveLength(2);
+      expect(barOf(machine, one)).toBe('live');
+      keep(machine, one, bar(2, { at: late }));
+      await take(one);
+      expect(barOf(machine, one)).toContain('$2.00');
+      // One that was slower than the next, and one from before the user has looked.
+      keep(machine, one, { state: 'working', at: late - 1 });
+      await take(one);
+      expect(status(one)).toEqual({ state: 'done', msg: 'second' });
+      await turn();
+      await machine.call('session.markSeen', { session: one });
+      keep(machine, one, { state: 'done', at: late });
+      await take(one);
+      expect(status(one)).toEqual({ state: 'idle', msg: null });
+      expect(hosts(machine)).toEqual([]);
+    }
+  });
+
+  it('from before the start are not for a session that this Mindal has started', async () => {
+    const { machine } = await closed();
+    const { id } = await machine.open();
+    keep(machine, id, { state: 'done', at: Date.now() - 60_000 });
+    await machine.call('app.takeReports', { name: id });
+    expect([machine.get(id).status.state, hosts(machine)]).toEqual(['idle', []]);
   });
 
   it('are applied again when Mindal is killed before their files are gone, with the same result', async () => {
@@ -309,6 +386,6 @@ describe('reports that were kept while Mindal was closed', () => {
 describe('parseKeptReport', () => {
   it('takes what it knows and leaves out the rest', () => {
     const report = parseKeptReport('/p', JSON.stringify({ kind: 'status', session: 's_1', at: 1999, state: 'done', msg: 5, hook: 'yes', input: [], env: { A: '1', B: 2 }, parents: { start: 1 } }));
-    expect(report).toEqual({ path: '/p', kind: 'status', session: 's_1', at: 1, state: 'done', msg: undefined, hook: false, input: undefined, env: { A: '1' }, cwd: null, parents: null });
+    expect(report).toEqual({ path: '/p', kind: 'status', session: 's_1', at: 1999, state: 'done', msg: undefined, hook: false, input: undefined, env: { A: '1' }, cwd: null, parents: null });
   });
 });
