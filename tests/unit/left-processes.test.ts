@@ -177,8 +177,10 @@ describe.concurrent.each(['found', 'not looked up: `find` fails'] as const)('a p
     await turn();
     expect(program.isRunning && !program.ended).toBe(expectedProgram === 'goes on');
 
-    // What the next start makes of the session: a quit shows nothing.
-    if (isQuit) {
+    // A quit shows nothing, and its last save may come before the process is gone: the next start tells.
+    const isRunning = !isQuit || expectedProgram === 'ended';
+    if (isQuit && isRunning) await machine.start();
+    if (!isRunning) {
       expect(machine.savedSession(id) !== undefined).toBe(expectedShown !== 'not there');
     } else if (expectedShown === 'not there') {
       expect(machine.get(id)).toBeUndefined();
@@ -193,7 +195,7 @@ describe.concurrent.each(['found', 'not looked up: `find` fails'] as const)('a p
       if (expectedShown === 'exited') expect(await machine.read(id)).toContain('may still be running');
     }
     // The other session is none of its business.
-    if (!isQuit) {
+    if (isRunning) {
       expect(machine.get(other).state).toBe('running');
       machine.core.persistence.saveNow();
     }
