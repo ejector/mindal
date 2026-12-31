@@ -182,7 +182,8 @@ describe.each(shims)('a report through %s', (_name, shell) => {
 
   it('and the JSON on stdin are kept when the CLI is ended together with Mindal', async () => {
     const { id, env } = await open();
-    const script = join(at, 'ended.js');
+    // cmd.exe reads the path of the CLI from `mindal.cmd`: without other characters than its code page has.
+    const script = join(newRoot(), 'ended.js');
     // An installer ends it without a word, after it has read its input.
     writeFileSync(
       script,
@@ -244,12 +245,14 @@ setInterval(() => fs.existsSync(${JSON.stringify(join(at, 'go'))}) && process.ki
     expect(reportFolders(dataDir)).toEqual([]);
   }, 120_000);
 
-  it.runIf(shell.separator === '\\' || !windows)('that the CLI refuses says why, also in a terminal', async () => {
+  it('that the CLI refuses says why, also in a terminal', async () => {
     const { id, env } = await open();
     const no = "mindal: stdin is not JSON: bar report reads Claude Code's status line JSON";
     const result = await shell.run(`"${shim}${shell.extension}" bar report`, env, 'no json');
     expect(result).toMatchObject({ code: 2, stdout: '' });
     expect(result.stderr).toContain(no);
+    // The session's shell is cmd.exe there.
+    if (windows && shell !== cmdExe) return;
     await core!.dispatch('session.write', { session: id, text: `echo no json| "${shim}${shell.extension}" bar report` });
     await core!.dispatch('session.press', { session: id, key: 'enter' });
     await until('it is shown', async () => ((await core!.dispatch('session.read', { session: id })) as { text: string }).text.replace(/\s+/g, ' ').includes(no));
