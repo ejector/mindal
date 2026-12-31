@@ -12,6 +12,7 @@ import { HostBackend, type HostBackendOptions, type SessionBackend, type Session
 import { LIGHT_THEME } from '../../src/core/terminal-theme';
 import { FakeBackend } from '../fake-backend';
 import { HOST_PROGRAM, isAlive, until, wait } from '../host-process';
+import { leftovers } from '../leftovers';
 import { XtermScreen } from '../screen-check';
 import { sanitizedEnv } from '../test-env';
 
@@ -489,6 +490,30 @@ describe('a host of Mindal', () => {
     expect(isAlive(session.facts.pid)).toBe(true);
     await session.end();
   });
+
+  it('leaves nothing behind when it is closed while its programs still start', async () => {
+    // Each starts the next one as soon as it runs; the closes come at different moments of that.
+    const chain = join(dir, 'chain.cjs');
+    writeFileSync(chain, `const [, , name, more] = process.argv;
+      if (more > 0) require('node:child_process').spawn(process.execPath, [__filename, name, more - 1], { stdio: 'inherit' });
+      setInterval(() => {}, 1000);`);
+    const made = backend();
+    const close = async (delay: number): Promise<void> => {
+      const line = `"${process.execPath}" "${chain}" x 2`;
+      const start = windows ? { program: 'cmd.exe', args: `/d /s /c "${line}"` } : { program: '/bin/sh', args: ['-c', `${line}; true`] };
+      const session = note(await made.start(programStart({ ...start, id: `s_${delay}` })), `s_${delay}`);
+      session.listen({});
+      await wait(delay);
+      void session.kill('SIGHUP');
+      await wait(300);
+      await session.kill('SIGKILL');
+      await session.end();
+    };
+    for (const first of [0, 40, 80, 120]) await Promise.all([0, 160, 320, 480, 640].map((delay) => close(first + delay)));
+    const left = await leftovers(chain);
+    started.push(...left.map((entry) => entry.pid));
+    expect(left.map((entry) => entry.commandLine)).toEqual([]);
+  }, 120_000);
 
   it.skipIf(windows)('reaches jobs that its program left behind', async () => {
     // The shell gives the job a group of its own, and the job ignores a hangup.

@@ -1,0 +1,24 @@
+# Temporary: facts about processes and consoles of Windows.
+name: Probe
+on:
+  push:
+    branches: [live-sessions]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: ./.github/actions/host-toolchain
+      - run: npm ci
+      - run: node scripts/build-host.mjs
+      - run: cd host && cargo build --release --locked --bin probe --target x86_64-pc-windows-msvc && mkdir -p target/release && cp target/x86_64-pc-windows-msvc/release/probe.exe target/release/
+        shell: bash
+      - run: npx vitest run --project integration tests/integration/probe.test.ts
+      - if: always()
+        run: npx vitest run --project integration tests/integration/session-backend.test.ts tests/integration/quit.test.ts tests/integration/host-programs.test.ts
