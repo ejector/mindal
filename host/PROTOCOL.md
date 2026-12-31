@@ -134,7 +134,7 @@ SIGTERM and SIGINT write it once more, if no client is there, and end the host; 
 
 `mindal-host keep <data folder> <arguments of the CLI>` holds no session: the `mindal` shims run it
 in place of the CLI for `status set` and `bar report` inside a session, so that a report made while Mindal
-is closed waits for its next start. While Mindal is open it runs the CLI, whose program and script the shim
+is closed waits for its next start. While Mindal is open, or nobody can tell in time whether it is, it runs the CLI, whose program and script the shim
 names (`MINDAL_RUNTIME`, `MINDAL_SCRIPT`), and passes stdin on to it as it comes: an installer may end the
 CLI together with Mindal after it has read a hook's JSON, which is then still here. The report is kept after
 all when the CLI
@@ -150,7 +150,7 @@ It ends with
 | 0 | the CLI made the report, or it is kept |
 | 4 | Mindal is closed and the report cannot be kept: the session's host is gone, the folder cannot be written, a status line's stdin did not end, a hook of a background Claude session gave no JSON |
 | 100 + n | the CLI ran and refused the report with the exit code n (1 to 9; 1 for others): it must not run again |
-| any other | this is no report of the session itself (`MINDAL_SESSION_ID`), or nobody can tell whether Mindal is open: the shim is to run the CLI. Stdin is unread, unless Mindal is closed and a status line's stdin held no JSON object: the CLI says so |
+| any other | this is no report of the session itself (`MINDAL_SESSION_ID`): the shim is to run the CLI. Stdin is unread, unless Mindal is closed and a status line's stdin held no JSON object: the CLI says so |
 
 It prints only what the CLI printed, when the report is not kept: errors to descriptor 3, so that the shim can hide what the
 shell says of a program that was killed or cannot run, or to stderr when there is none, as on Windows.

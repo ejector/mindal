@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The CLI has made the report, or it is kept.
 pub const DONE: i32 = 0;
-/// This is nothing to keep, or nobody knows: the CLI is to run as if there were no `keep`.
+/// This is nothing to keep: the CLI is to run as if there were no `keep`.
 pub const GO_ON: i32 = 1;
 /// Mindal is closed and the report cannot be kept. The CLI's own code for that as well.
 pub const NOT_RUNNING: i32 = 4;
@@ -115,8 +115,8 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> i32 {
     };
     let (mut cli_input, mut answer) = (None, Answer::default());
     match look() {
-        None => return GO_ON,
-        Some((true, true)) => {
+        // When that cannot be told in time, the CLI finds out: an installer may hold its program, and Mindal be closed.
+        None | Some((true, true)) => {
             let Some(script) = std::env::var_os("MINDAL_SCRIPT") else { return GO_ON };
             if let Ok(mut cli) = start_cli(&script, &args) {
                 cli_input = Some(Input::read(&report, cli.stdin.take()));

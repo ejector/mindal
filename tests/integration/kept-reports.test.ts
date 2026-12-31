@@ -1,7 +1,7 @@
 // Reports of agents while Mindal is closed, the whole way: the `mindal` shims, `mindal-host keep`
 // and the next start of Mindal, with real processes. On POSIX the hook commands are those that
 // `mindal setup claude` and `mindal setup codex` install, run as the agents run them.
-import { spawn, type SpawnOptionsWithoutStdio } from 'node:child_process';
+import { execFileSync, spawn, type SpawnOptionsWithoutStdio } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -672,5 +672,30 @@ process.exitCode = require('child_process').spawnSync(process.execPath, [${JSON.
     await start(at);
     expect((await shown(id))[0]).toBe('blocked');
     expect(await barOf(id)).toContain('$0.50');
+  }, 60_000);
+
+  it('are made by the CLI, and kept when it finds Mindal closed, when nobody can tell in time whether Mindal is open', async () => {
+    const { at, id, env, shim } = await open();
+    const host = /^MINDAL_KEEP='(.*)'$/m.exec(readFileSync(shim, 'utf8'))![1]!;
+    await core!.leave();
+    // To read this file takes for ever.
+    const address = join(at, 'data', 'socket-path');
+    rmSync(address, { force: true });
+    execFileSync('mkfifo', [address]);
+    const send = async (name: string, code: number, message: string): Promise<ProcessResult> => {
+      const path = join(at, `${name}.js`);
+      writeFileSync(path, `process.stdin.resume().on('end', () => { process.stderr.write(${code} ? 'mindal: ${name}\\n' : ''); process.exitCode = ${code}; });\n`);
+      const by = await writeCliShim({ binDir: join(at, name), dataDir: join(at, 'data'), runtime: process.execPath, script: path, host });
+      return run(by, ['status', 'set', id, 'blocked', '--hook', '--msg', message], env, JSON.stringify({ session_id: UUID }));
+    };
+    const [closed, made, refused] = await Promise.all([send('closed', 4, 'kept'), send('made', 0, 'made'), send('refused', 1, 'refused')]);
+    expectResult(closed, SILENT);
+    expectResult(made, SILENT);
+    expectResult(refused, { code: 1, stdout: '', stderr: 'mindal: refused\n' });
+    const kept = filesIn(join(at, 'data', 'hosts', `${id}.reports`)).map((path) => JSON.parse(readFileSync(path, 'utf8')) as object);
+    expect(kept).toMatchObject([{ msg: 'kept', input: { session_id: UUID } }]);
+    rmSync(address);
+    await start(at);
+    expect(await shown(id)).toEqual(['blocked', 'kept']);
   }, 60_000);
 });
