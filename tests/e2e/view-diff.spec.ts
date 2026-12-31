@@ -5,7 +5,8 @@
 // the terminal, and Close Session's key; the search, also from the strip, in a collapsed file and
 // for a word made of the page's own keys, closed at its match and opened again without moving; the
 // command again, in the same page with the reader's place and choices, also without the reader's file
-// or line and in a hidden session, also over two runs there; a diff that the page fails on; what is
+// or line and in a hidden session, also over two runs there and in a window without frames; a diff
+// that the page cannot read or draw; what is
 // refused; the page's isolation; a narrow split, a session
 // hidden while its diff arrives, and the last line in reach with a larger font. Selecting by
 // dragging, also beyond the view's edge, by a click and Shift+click, by a double click and Select All,
@@ -448,6 +449,14 @@ test('stays near the reader’s place when a second run has lost their file or l
   expect((await view(frame)).files[0]).toBe('src/one.ts');
 });
 
+/** Runs the command again and waits until the page has taken the diff, also out of sight. */
+async function runAgain(frame: Frame, dataDir: string, session: string, diff: string): Promise<void> {
+  expect((await viewDiff(dataDir, session, diff)).code).toBe(0);
+  const files = diff.split('diff --git ').length - 1;
+  const added = diff.split('\n+  return').length - 1;
+  await expect.poll(() => frame.evaluate(() => document.querySelector('.show-files')!.textContent)).toMatch(new RegExp(`^${files} files?\\+${added}−`));
+}
+
 test('stays at the reader’s place over two runs in a hidden session, the first of which lost their file', async () => {
   const { window, dataDir, id } = await start();
   const [one, two] = [changedFile('src/one.ts', every20(10)), changedFile('src/two.ts', every20(10), 'other')];
@@ -455,13 +464,7 @@ test('stays at the reader’s place over two runs in a hidden session, the first
   const oneEnd = "const value205 = compute(205, 'text');";
   const frame = await open(window, dataDir, id, one + two);
   await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'other-one']);
-  /** Runs the command and waits until the page has taken the diff. */
-  const run = async (diff: string): Promise<void> => {
-    expect((await viewDiff(dataDir, id, diff)).code).toBe(0);
-    const files = diff.split('diff --git ').length - 1;
-    const added = diff.split('\n+  return').length - 1;
-    await expect.poll(() => frame.evaluate(() => document.querySelector('.show-files')!.textContent)).toMatch(new RegExp(`^${files} files?\\+${added}−`));
-  };
+  const run = (diff: string): Promise<void> => runAgain(frame, dataDir, id, diff);
   const runs = async (...diffs: string[]): Promise<void> => {
     await sessionRow(window, 'other-one').click();
     await expect(window.locator(`.pane[data-session="${id}"]`)).toBeHidden();
@@ -495,7 +498,74 @@ test('stays at the reader’s place over two runs in a hidden session, the first
   await goToEnd(one + two, 20);
   await runs(later, changedFile('src/a.ts', every20(3), 'first') + later);
   await expect.poll(() => view(frame)).toMatchObject({ at: '33 changes', files: ['src/a.ts'] });
+
+  // Their file goes in the second run, after another one came before it: at the start of the next one.
+  await run(one + two);
+  await window.keyboard.press('Home');
+  for (let number = 1; number <= 4; number++) {
+    await window.keyboard.press(']');
+    await expect.poll(() => at(frame)).toBe(`${number} of 20`);
+  }
+  const before = changedFile('src/a.ts', every20(10), 'first');
+  await runs(before + one + two, before + two);
+  await expect.poll(() => view(frame)).toMatchObject({ at: '10 of 20', files: ['src/two.ts'] });
 });
+
+test('stays at the reader’s place over two runs in a window that draws no frames', async () => {
+  const { window, dataDir, id } = await start();
+  const [one, two] = [changedFile('src/one.ts', every20(10)), changedFile('src/two.ts', every20(10), 'other')];
+  // Each diff has another number of changes, by which it is told that the page took it.
+  const [zero, last] = [changedFile('src/zero.ts', every20(11), 'zero'), changedFile('src/zz.ts', every20(12), 'later')];
+  const frame = await open(window, dataDir, id, one + two);
+  // A hidden, minimized or covered window has none, but under Playwright they keep coming there:
+  // the page's own are held back instead. The page keeps its size, unlike in a hidden session.
+  const runs = async (...diffs: string[]): Promise<void> => {
+    await runAgain(frame, dataDir, id, one + two);
+    await window.keyboard.press('Home');
+    for (let number = 1; number <= 14; number++) {
+      await window.keyboard.press(']');
+      await expect.poll(() => at(frame)).toBe(`${number} of 20`);
+    }
+    await expect.poll(async () => (await view(frame)).lines).toContain('  return fresh(80); // after');
+    await frame.evaluate(() => {
+      const { requestAnimationFrame, cancelAnimationFrame } = globalThis;
+      const held = new Map<number, FrameRequestCallback>();
+      let count = 0;
+      globalThis.requestAnimationFrame = (callback) => (held.set(--count, callback), count);
+      globalThis.cancelAnimationFrame = (frameId) => void (held.delete(frameId) || cancelAnimationFrame(frameId));
+      (globalThis as { drawAgain?: () => void }).drawAgain = () => {
+        Object.assign(globalThis, { requestAnimationFrame, cancelAnimationFrame });
+        for (const callback of held.values()) requestAnimationFrame(callback);
+      };
+    });
+    for (const diff of diffs) await runAgain(frame, dataDir, id, diff);
+    await frame.evaluate(drawAgain);
+    await frames(frame, 3);
+  };
+
+  // Behind the file before theirs, with another one before it.
+  await runs(one, zero + one);
+  await expect.poll(async () => (await view(frame)).lines.at(-1)).toBe("const value205 = compute(205, 'text');");
+  expect(await at(frame)).toBe('21 of 21');
+  // No file of the reader's diff is left: at the start.
+  await runs(one, zero + last);
+  await expect.poll(() => view(frame)).toMatchObject({ at: '23 changes', files: ['src/zero.ts'] });
+  expect(await scrolled(frame)).toBe(0);
+  // Their file goes after another one came before it.
+  await runs(zero + one + two + last, zero + one + last);
+  await expect.poll(() => view(frame)).toMatchObject({ at: '21 of 33', files: ['src/zz.ts'] });
+});
+
+/** In the page: has the library fail where it puts a view's first file into the page, until `drawAgain`. */
+function failDrawing(): void {
+  const { prepend } = Element.prototype;
+  Element.prototype.prepend = function (this: Element, ...nodes) {
+    if (nodes[0] instanceof Element && nodes[0].matches('diffs-container')) throw new Error('cannot draw');
+    prepend.apply(this, nodes);
+  };
+  (globalThis as { drawAgain?: () => void }).drawAgain = () => (Element.prototype.prepend = prepend);
+}
+const drawAgain = (): void => (globalThis as { drawAgain?: () => void }).drawAgain!();
 
 test('says on the page that a diff could not be shown, and shows the command’s next run', async () => {
   const { window, dataDir, id } = await start();
@@ -519,6 +589,53 @@ test('says on the page that a diff could not be shown, and shows the command’s
   await expect.poll(async () => (await view(frame)).lines.length).toBeGreaterThan(10);
   await window.keyboard.press(']');
   await expect.poll(() => at(frame)).toBe('1 of 30');
+
+  // One that fails while it is drawn, with the list of files open.
+  for (let number = 2; number <= 15; number++) {
+    await window.keyboard.press(']');
+    await expect.poll(() => at(frame)).toBe(`${number} of 30`);
+  }
+  await window.keyboard.press('f');
+  await expect(frame.locator('#files')).toBeVisible();
+  await frame.evaluate(failDrawing);
+  expect((await viewDiff(dataDir, id, SMALL)).code).toBe(0);
+  await expect(frame.locator('#failure')).toHaveText('This diff could not be shown: cannot draw');
+  // The keys are not those of the page behind it.
+  for (const key of ['f', 's', 'w', ']']) await window.keyboard.press(key);
+  await find(window);
+  await frame.evaluate(drawAgain);
+  expect((await viewDiff(dataDir, id, LONG)).code).toBe(0);
+  await expect(frame.locator('#failure')).toBeHidden();
+  await expect(frame.locator('.show-files')).toHaveText(/^3 files/);
+  await expect(frame.locator('#files')).toBeHidden();
+  await expect(frame.locator('.find')).toHaveCount(0);
+  expect(await view(frame)).toMatchObject({ twoColumns: false, wrapping: false });
+  await expect.poll(async () => (await view(frame)).lines.length).toBeGreaterThan(10);
+  await window.keyboard.press('Home');
+  await window.keyboard.press(']');
+  await expect.poll(() => at(frame)).toBe('1 of 30');
+
+  // In a hidden session it is said once the session is shown, and the page rests then.
+  await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'other-one']);
+  await sessionRow(window, 'other-one').click();
+  await expect(window.locator(`.pane[data-session="${id}"]`)).toBeHidden();
+  await frame.evaluate(failDrawing);
+  await runAgain(frame, dataDir, id, changedFile('src/four.ts', every20(4)));
+  await window.locator('.session').first().click();
+  await expect(frame.locator('#failure')).toBeVisible();
+  const asked = await frame.evaluate(async () => {
+    const { requestAnimationFrame } = globalThis;
+    let count = 0;
+    globalThis.requestAnimationFrame = (callback) => (count++, requestAnimationFrame(callback));
+    await new Promise((done) => setTimeout(done, 300));
+    globalThis.requestAnimationFrame = requestAnimationFrame;
+    return count;
+  });
+  expect(asked).toBeLessThan(3);
+  await frame.evaluate(drawAgain);
+  await runAgain(frame, dataDir, id, LONG);
+  await expect(frame.locator('#failure')).toBeHidden();
+  await expect.poll(async () => (await view(frame)).lines.length).toBeGreaterThan(10);
 });
 
 test('shows the diff of a second run in the same page, at the same place and with the same choices', async () => {

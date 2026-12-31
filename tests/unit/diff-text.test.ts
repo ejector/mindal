@@ -137,7 +137,14 @@ describe('diffProblem', () => {
   it('refuses the files that diff -r only names, in any place, and leaves git’s own lines and messages alone', () => {
     const plain = 'diff -ru old/a new/a\n--- old/a\t2026-01-01\n+++ new/a\t2026-01-02\n@@ -1 +1 @@\n-x\n+y\n';
     const binaryGit = 'diff --git a/i.png b/i.png\nindex 1..2 100644\nBinary files a/i.png and b/i.png differ\n';
-    for (const line of ['Only in new: c', 'Only in old/my dir: d.txt', 'Binary files old/logo.png and new/logo.png differ']) {
+    for (const line of [
+      'Only in new: c',
+      'Only in old/my dir: d.txt',
+      'Binary files old/logo.png and new/logo.png differ',
+      'File old/x is a directory while file new/x is a regular file',
+      'File old/x is a regular empty file while file new/x is a directory',
+      'Symbolic links old/l and new/l differ',
+    ]) {
       for (const text of [`${plain}${line}\n`, `${plain}${line}`, `${line}\n${plain}`, `${plain}${line}\r\n${plain}`, `${DIFF}${line}\n`, `${binaryGit}${line}\n`]) {
         expect(diffProblem(text), text).toMatch(/diff -r.*git diff --no-index <old folder> <new folder>/);
       }

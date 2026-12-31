@@ -118,7 +118,7 @@ const UNMERGED =
   'Compare the working tree with the last commit: git diff HEAD.';
 
 const NOT_SHOWN =
-  'the input has lines of diff -r that name files without their changes ("Only in ...", "Binary files ... differ"), which cannot be shown. ' +
+  'the input has lines of diff -r that name files without their changes ("Only in ...", "Binary files ... differ", "File ... is a directory while file ..."), which cannot be shown. ' +
   'Compare the folders with git: git diff --no-index <old folder> <new folder>.';
 
 const UNREADABLE =
@@ -128,8 +128,9 @@ const UNREADABLE =
 /** What git writes for a submodule under `diff.submodule=log` or `diff`, in place of a file's header. */
 const SUBMODULE_LINE = /Submodule .+ (?:contains (?:untracked|modified) content|[0-9a-f]{4,}\.{2,3}[0-9a-f]{4,}(?: \([^)\n]*\))?:?)\r?(?:\n|$)/y;
 
-/** What `diff -r` writes for a file in one folder only, and for binary files, where git has a file's header around it. */
-const ONLY_IN = /Only in [^\n]+: [^\n]+/y;
+/** What `diff -r` writes for a file in one folder only, for two of another kind (a file and a folder) and for links to other places. */
+const ONLY_NAMED = /Only in [^\n]+: [^\n]|File [^\n]+ is an? [^\n]+ while file [^\n]+ is an? [^\n]|Symbolic links [^\n]+ and [^\n]+ differ\r?(?:\n|$)/y;
+/** What it writes for binary files, where git has a file's header around it. */
 const BINARY_FILES = /Binary files [^\n]+ and [^\n]+ differ\r?(?:\n|$)/y;
 
 function matchesAt(pattern: RegExp, text: string, start: number): boolean {
@@ -165,7 +166,7 @@ export function diffProblem(text: string): string | null {
       const plain = !git && plainFileAt(text, start);
       inGitHeader ||= git;
       const binary = matchesAt(BINARY_FILES, text, start);
-      if ((binary && !inGitHeader) || matchesAt(ONLY_IN, text, start)) {
+      if ((binary && !inGitHeader) || matchesAt(ONLY_NAMED, text, start)) {
         if (files) problem ??= NOT_SHOWN;
         else namedBefore = true;
       }

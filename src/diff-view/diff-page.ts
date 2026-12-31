@@ -2,12 +2,12 @@
 // process of its own, and asks the page's own URL for the diff. `@pierre/diffs` draws it, only the
 // rows in view. Every 500 ms the page asks whether there is another diff or the terminal's look
 // changed; it takes a new diff in place, with the reader's place and choices kept.
-import { CodeView, registerCustomCSSVariableTheme, type CodeViewDiffItem, type CodeViewOptions, type CodeViewScrollTarget, type SearchPanelView, type SearchSession } from '@pierre/diffs';
+import { CodeView, preloadHighlighter, registerCustomCSSVariableTheme, type CodeViewDiffItem, type CodeViewOptions, type SearchPanelView, type SearchSession } from '@pierre/diffs';
 import { matchesAccelerator } from '../preload/commands';
 import { findControls, findKey } from '../viewer-page/find-bar';
 import { rowHeightOf } from '../viewer-page/row-geometry';
 import type { TextLook } from '../viewer-page/page-data';
-import { ChangeSteps, DIFF_START, diffEnd, nearestLine, placeBelowTop, placeWithoutFile, startOf, type Change, type LinePlace } from './changes';
+import { ChangeSteps, DIFF_START, diffEnd, placeBelowTop, placeInNext, startOf, type Change, type LinePlace, type ViewPlace } from './changes';
 import { DiffBar } from './diff-bar';
 import { diffFiles, type DiffFile } from './diff-files';
 import { DiffSelection } from './diff-selection';
@@ -27,6 +27,9 @@ const FILE_GAP = 10;
 /** The library's theme whose colours are CSS variables: `page.ts` sets them from the terminal's. */
 const THEME = 'mindal';
 registerCustomCSSVariableTheme(THEME, {});
+
+/** Shiki's JavaScript engine: the page's policy runs no WebAssembly, and the bundle has none. */
+const HIGHLIGHTER = 'shiki-js';
 
 /** The page's look inside the library's shadow roots, where the page's own CSS does not reach. */
 const SHADOW_CSS = `
@@ -94,8 +97,8 @@ function applyLook(next: TextLook): void {
 function options(): CodeViewOptions<undefined, undefined> {
   return {
     theme: THEME,
-    // Shiki's JavaScript engine and jsdiff: the page's policy runs no WebAssembly, and the bundle has none.
-    preferredHighlighter: 'shiki-js',
+    preferredHighlighter: HIGHLIGHTER,
+    // No WebAssembly here either.
     parseDiffOptions: { preferredDiffLib: 'jsdiff' },
     diffStyle: twoColumns ? 'split' : 'unified',
     overflow: wrapping ? 'wrap' : 'scroll',
@@ -136,34 +139,46 @@ const { search } = view as unknown as { search: LibrarySearch };
 
 const selection: DiffSelection = new DiffSelection(root, view, { headerHeight: () => headerHeight, lineHeight: () => lineHeight, focus: focusText });
 
-/** Where to scroll once the page has a size: the library ignores a scroll while its session is hidden. */
-let wanted: CodeViewScrollTarget | null = null;
+/**
+ * Where the view goes once the diff is drawn: null when it is there. It stays while the page has no
+ * size, as its session is hidden, and when a diff could not be drawn. The reader's place is this one
+ * then: the library knows only the place in what it drew last.
+ */
+let waiting: ViewPlace | null = null;
 let awaitsFrame = false;
 
-function scrollWhenShown(target: CodeViewScrollTarget): void {
-  if (root.clientHeight > 0) {
-    view.scrollTo(target);
+/**
+ * Draws the diff with the view at a place, at once: a window out of sight has no frames, and what
+ * fails in one of the library's own is only logged.
+ */
+function goTo(place: ViewPlace): void {
+  waiting = place;
+  movedByPage = true;
+  if (root.clientHeight === 0) {
+    // A hidden page draws no frames: the next one comes when the session is shown. A `ResizeObserver`
+    // would not tell, as it compares the sizes of drawn frames, which are the same before and after.
+    if (!awaitsFrame) requestAnimationFrame(goInFrame);
+    awaitsFrame = true;
     return;
   }
-  wanted = target;
-  if (!awaitsFrame) requestAnimationFrame(scrollInFrame);
-  awaitsFrame = true;
+  // The library finds a new diff's lines only once it has laid them out.
+  view.render(true);
+  if (place.type === 'end' || !view.isAtScrollAnchor(place)) {
+    if (place.type === 'end') view.scrollTo({ type: 'item', id: place.id, align: 'end', offset: FILE_GAP });
+    else view.scrollToAnchor(place);
+    view.render(true);
+  }
+  waiting = null;
 }
 
-/**
- * A hidden page draws no frames: the next one comes when the session is shown. A `ResizeObserver`
- * would not tell, as it compares the sizes of drawn frames, which are the same before and after.
- */
-function scrollInFrame(): void {
+function goInFrame(): void {
   awaitsFrame = false;
-  const target = wanted;
-  wanted = null;
-  if (!target) return;
-  scrollWhenShown(target);
-  if (wanted) return;
-  movedByPage = true;
-  // The library may have drawn in this frame already, at another place.
-  view.render(true);
+  if (!waiting) return;
+  try {
+    goTo(waiting);
+  } catch (error) {
+    sayFailed(error);
+  }
 }
 
 /** Has the library lay the text out by the page's choices and font; it keeps the line at the view's top. */
@@ -205,72 +220,58 @@ function collapsedChanged(): void {
   showChange();
 }
 
-/** Where the view goes when the reader's file is gone: to a file's start, behind the last file, or to the diff's start. */
-function targetWithoutFile({ file, line }: LinePlace): CodeViewScrollTarget {
-  if (file === 0 && line === 0) return { type: 'position', position: 0 };
-  // By the file and not as the diff's end, which another diff may move before the session is shown.
-  const { id } = files[file]!;
-  return line === 0 ? { type: 'item', id, align: 'start' } : { type: 'item', id, align: 'end', offset: FILE_GAP };
-}
-
 /** Shows a diff, the first one or another one in its place. */
 function show(next: string): void {
   if (next === text) return;
   const taken = diffFiles(next);
   const before = files;
-  // The library keeps its line while the session is hidden, but has no place once the reader's file
-  // was gone with none after it: where the page has yet to go is the reader's place then.
-  const postponed = wanted?.type === 'item' || wanted?.type === 'position' ? wanted : null;
-  const anchor = postponed ?? view.captureScrollAnchor();
-  wanted = null;
+  // A step's scroll may not be drawn yet.
+  if (!waiting && before.length > 0 && root.clientHeight > 0) view.render(true);
+  const place = placeInNext(waiting ?? view.captureScrollAnchor(), before, taken);
   files = taken;
   const ids = new Set(files.map(({ id }) => id));
   for (const id of collapsed) if (!ids.has(id)) collapsed.delete(id);
-  movedByPage = true;
   version++;
   selection.show(files);
   view.setItems(files.map(itemOf));
-  // The library keeps the view at its line or, when the file is gone, at the next one that is left.
-  // For the page to find are a line that the file no longer has, and the place when no file is next.
-  const file = anchor.type === 'line' ? files.find(({ id }) => id === anchor.id) : undefined;
-  if (anchor.type === 'line' && file && !collapsed.has(file.id)) {
-    const side = anchor.side ?? 'additions';
-    const near = nearestLine(file, side, anchor.lineNumber);
-    if (near && (near.line !== anchor.lineNumber || near.side !== side)) {
-      scrollWhenShown({ type: 'line', id: file.id, lineNumber: near.line, side: near.side, align: 'start', offset: anchor.viewportOffset - headerHeight });
-    }
-  }
-  if (anchor.type !== 'position' && !ids.has(anchor.id)) {
-    const gone = before.findIndex(({ id }) => id === anchor.id);
-    if (postponed || !before.slice(gone).some(({ id }) => ids.has(id))) scrollWhenShown(targetWithoutFile(placeWithoutFile(before, gone, files)));
-  } else if (postponed) scrollWhenShown(postponed);
   const sum = (count: (file: DiffFile) => number): number => files.reduce((total, each) => total + count(each), 0);
   bar.showFiles(files.length, sum(({ added }) => added), sum(({ removed }) => removed));
   list.replace(before, files);
   markChange(null);
   steps.show(files, collapsed);
   // At the diff's top the reader stays at its top, whatever file comes first now.
-  if (anchor.type === 'position' && anchor.position === 0 && files[0]?.id !== before[0]?.id) steps.moved(DIFF_START);
+  if (place.type === 'position' && place.position === 0 && files[0]?.id !== before[0]?.id) steps.moved(DIFF_START);
   showChange();
+  goTo(place);
   text = next;
 }
 
-/** Shows a diff or, when that fails, says so in its place: the one before would stand under the new title. */
-function showOrSay(next: string): void {
-  const { classList } = document.body;
-  const failed = classList.contains('failed');
-  classList.remove('failed');
+const failed = (): boolean => document.body.classList.contains('failed');
+
+/** Shows a diff or, when it cannot be read or drawn, says so in its place. */
+async function showOrSay(next: string): Promise<void> {
   try {
+    // Without it the library would draw later, by itself.
+    await preloadHighlighter({ themes: [THEME], langs: [], preferredHighlighter: HIGHLIGHTER });
     show(next);
+    if (!failed()) return;
+    document.body.classList.remove('failed');
     // What is hidden loses the keyboard.
-    if (failed && document.hasFocus()) focusText();
+    if (document.hasFocus()) focusText();
   } catch (error) {
-    console.error(error);
-    // Whatever diff comes next is shown, also the one before.
-    text = '';
-    document.getElementById('failure')!.textContent = `This diff could not be shown: ${error instanceof Error ? error.message : String(error)}`;
-    classList.add('failed');
+    sayFailed(error);
   }
+}
+
+/** Says that the diff could not be shown: the one before would stand under the new title. */
+function sayFailed(error: unknown): void {
+  console.error(error);
+  // Whatever diff comes next is shown, also the one before, at the reader's place.
+  text = '';
+  waiting ??= view.captureScrollAnchor();
+  list.close();
+  document.getElementById('failure')!.textContent = `This diff could not be shown: ${error instanceof Error ? error.message : String(error)}`;
+  document.body.classList.add('failed');
 }
 
 // -------------------------------------------------------------------------------------------
@@ -429,6 +430,7 @@ let onlyMarked = false;
 
 /** Gives the search's field the keyboard, and takes a step when `to` says so. */
 function openSearch(to?: 'next' | 'previous'): void {
+  if (failed()) return;
   list.close();
   const wasOpen = view.isSearchOpen();
   view.openSearch({ mode: 'find', scope: 'all' });
@@ -513,6 +515,7 @@ function isBracket(event: KeyboardEvent, bracket: '[' | ']'): boolean {
 
 /** Does what a key says; false for a key that is not the page's. */
 function takeKey(event: KeyboardEvent): boolean {
+  if (failed()) return false;
   const { key, altKey, ctrlKey, metaKey, shiftKey, repeat } = event;
   const find = findKey(event, platform);
   if (find) {
@@ -581,7 +584,7 @@ async function follow(info: DiffInfo): Promise<void> {
   const next = await response.text();
   // One try for each run of the command: the same text would fail again.
   revision = info.revision;
-  showOrSay(next);
+  await showOrSay(next);
 }
 
 let asking = false;

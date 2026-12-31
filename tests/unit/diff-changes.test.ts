@@ -1,6 +1,6 @@
 // The diff page's changes and the steps between them, and the text copied from a diff.
 import { describe, expect, it } from 'vitest';
-import { ChangeSteps, changesOf, changesUpTo, DIFF_START, diffEnd, nearestLine, placeBelowTop, placeWithoutFile, startOf, stepFrom, type LinePlace, type Side } from '../../src/diff-view/changes';
+import { ChangeSteps, changesOf, changesUpTo, DIFF_START, diffEnd, nearestLine, placeBelowTop, placeInNext, placeWithoutFile, startOf, stepFrom, type LinePlace, type Side, type ViewPlace } from '../../src/diff-view/changes';
 import { copiedText, lineOf, wholeDiff, wordAt, type TextPlace } from '../../src/diff-view/diff-copy';
 import { diffFiles } from '../../src/diff-view/diff-files';
 
@@ -163,6 +163,30 @@ describe('placeWithoutFile', () => {
     expect(placeWithoutFile([a, b, c], 1, [d, a])).toEqual(diffEnd([d, a]));
     expect(placeWithoutFile([a, b, c], 1, [a, d])).toEqual(place(1, 'additions', 0));
     expect(placeWithoutFile([a, b], 1, [c, d])).toEqual(DIFF_START);
+  });
+});
+
+describe('placeInNext', () => {
+  const [a, b, c, d] = FILES as [(typeof FILES)[0], (typeof FILES)[0], (typeof FILES)[0], (typeof FILES)[0]];
+  const start: ViewPlace = { type: 'position', position: 0 };
+  const line = (id: string, lineNumber: number, side?: Side): ViewPlace => ({ type: 'line', id, lineNumber, side, viewportOffset: 7 });
+
+  it('keeps a height, a file and its end, and takes the nearest line', () => {
+    for (const place of [start, { type: 'position', position: 90 }, { type: 'item', id: 'a.ts', viewportOffset: 5 }, { type: 'end', id: 'a.ts' }] as ViewPlace[]) {
+      expect(placeInNext(place, [a, b], [c, a])).toEqual(place);
+    }
+    expect(placeInNext(line('a.ts', 12, 'deletions'), [a], [a])).toEqual(line('a.ts', 12, 'deletions'));
+    expect(placeInNext(line('a.ts', 20), [a], [a])).toEqual(line('a.ts', 40, 'additions'));
+    // A file without lines now.
+    expect(placeInNext(line('b.png', 3), [b], [b])).toEqual(line('b.png', 3));
+  });
+
+  it('goes to the next file without the reader’s own, else to the end of the one before, else to the start', () => {
+    for (const place of [line('b.png', 3), { type: 'item', id: 'b.png', viewportOffset: 5 }, { type: 'end', id: 'b.png' }] as ViewPlace[]) {
+      expect(placeInNext(place, [a, b, c], [a, c])).toEqual({ type: 'item', id: 'c.ts', viewportOffset: 0 });
+      expect(placeInNext(place, [a, b], [d, a])).toEqual({ type: 'end', id: 'a.ts' });
+      expect(placeInNext(place, [a, b], [c, d])).toEqual(start);
+    }
   });
 });
 

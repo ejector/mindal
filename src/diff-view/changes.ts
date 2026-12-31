@@ -129,6 +129,31 @@ export function placeWithoutFile(before: readonly DiffFile[], gone: number, file
 }
 
 /**
+ * Where the view is, by the diff and not by its height: a line or a file's start that far below the
+ * view's top, or a height (these are the library's anchors), or a file's end at the view's bottom.
+ */
+export type ViewPlace =
+  | { type: 'line'; id: string; lineNumber: number; side: Side | undefined; viewportOffset: number }
+  | { type: 'item'; id: string; viewportOffset: number }
+  | { type: 'position'; position: number }
+  | { type: 'end'; id: string };
+
+/** The view's place in another diff: the nearest line that its file still has, without the file as `placeWithoutFile` says. */
+export function placeInNext(place: ViewPlace, before: readonly DiffFile[], files: readonly DiffFile[]): ViewPlace {
+  if (place.type === 'position') return place;
+  const same = files.find(({ id }) => id === place.id);
+  if (same) {
+    const near = place.type === 'line' ? nearestLine(same, place.side ?? 'additions', place.lineNumber) : null;
+    return near && place.type === 'line' ? { ...place, side: near.side, lineNumber: near.line } : place;
+  }
+  const gone = before.findIndex(({ id }) => id === place.id);
+  const { file, line } = placeWithoutFile(before, gone, files);
+  if (file === 0 && line === 0) return { type: 'position', position: 0 };
+  const { id } = files[file]!;
+  return line === 0 ? { type: 'item', id, viewportOffset: 0 } : { type: 'end', id };
+}
+
+/**
  * How far below the view's top the reader's place is when the view is scrolled to `top`: nothing,
  * but over the last screen of the way to `furthest` it runs on to the view's bottom, as the changes
  * there can come no higher. On a shorter way it runs all the way.
