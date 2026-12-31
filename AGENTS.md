@@ -429,7 +429,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   is an entry of `bundledLanguages` in `src/diff-view/languages.ts`. The page also uses private parts
   of the library: of `DiffHunksRenderer` the methods `renderDiffWithHighlighter` and `layoutResult` and
   the fields `layout` and `rowSource` (`library-rows.ts`: few rows held in memory; E2E "lets go of the
-  rows of a long file …" and "shows a diff of over 100,000 lines in one file …"), of `CodeView`'s
+  rows of …" (two tests) and "shows a diff of over 100,000 lines in one file …"), of `CodeView`'s
   `search` `closeInPlace`, `revealCurrentMatch` and `state.pendingNavigation` (`diff-page.ts`; E2E
   "leaves the view at the match …" and "finds text over the whole diff …"). `tsc` sees none of them:
   the page throws at its start when one is missing, so every diff E2E fails then; when one is there
@@ -726,7 +726,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   100,000 lines measure on the running computer: 2 s from the command to the first line and, on macOS
   only, 500 MB of the page's process, for one file also 420 MB while PageDown is held for 12 s. That the
   page lets go of the rows scrolled away does not depend on time: the script's live heap, read through
-  a CDP session of the frame after a collection, grows by less than 10 MB over 20,000 rows.
+  a CDP session of the frame after a collection, grows by less than 10 MB over 20,000 rows, of one
+  long file and of 900 small ones.
 - The command for showing changes stands in `skill.md`, in `view diff --help` and in the README, word
   for word: change all three. `tests/integration/skill-diff.test.ts` takes it from there and runs it in
   bash and zsh over a scratch repository with git settings of its own (`GIT_CONFIG_GLOBAL`,

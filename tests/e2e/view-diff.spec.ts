@@ -14,8 +14,8 @@
 // collapsed file and after the command's next run (screenshots of both). A line by a triple click, a
 // cut line with its end, wrapped lines; a click selects nothing, and a drag scrolls from inside the edges.
 // A diff of over 100,000 lines, in many files and in one: the time until it shows and the page's memory,
-// also while PageDown is held; the rows of one long file, which the page lets go of. A diff that is
-// slow to come, asked for once.
+// also while PageDown is held; the rows of one long file and of many small ones, which the page lets go
+// of. A diff that is slow to come, asked for once.
 import { expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import { ansiColor, DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
@@ -1191,44 +1191,86 @@ for (const [where, files, changes] of [['800 files', 800, 11], ['one file', 1, 8
   });
 }
 
+/** What the page's script holds, in MB. */
+async function heldMemory(window: Page, frame: Frame): Promise<number> {
+  const cdp = await window.context().newCDPSession(frame);
+  await cdp.send('HeapProfiler.collectGarbage');
+  const { usedSize } = await cdp.send('Runtime.getHeapUsage');
+  await cdp.detach();
+  return usedSize / 1024 / 1024;
+}
+
+interface Pass {
+  /** The rows drawn on the way. */
+  rows: number;
+  /** Changes inside a row's cells, which would take the selection and the marks from it: in the files there at the start. */
+  written: number;
+  /** Rows that were in the page both before and after a step, and those of them with another element after it. */
+  stayed: number;
+  replaced: number;
+}
+
+/** Scrolls on by less than a screen in each frame, so that some rows stay in view, until so many rows were drawn or the diff ends. */
+function pass(frame: Frame, rows: number): Promise<Pass> {
+  return frame.evaluate(
+    (enough) =>
+      new Promise<Pass>((resolve) => {
+        const area = document.querySelector('#diff')!;
+        const passed: Pass = { rows: 0, written: 0, stayed: 0, replaced: 0 };
+        // Rows come and go in the columns themselves.
+        const changes = new MutationObserver((records) => {
+          passed.written += records.filter(({ target }) => !(target as Element).matches('[data-content], [data-gutter]')).length;
+        });
+        for (const file of document.querySelectorAll('diffs-container')) changes.observe(file.shadowRoot!, { childList: true, subtree: true });
+        const seen = new Set<string>();
+        let before = new Map<string, Element>();
+        const step = (): void => {
+          const now = new Map<string, Element>();
+          for (const file of document.querySelectorAll('diffs-container')) {
+            const path = file.querySelector('.path')!.textContent;
+            for (const row of file.shadowRoot!.querySelectorAll('[data-content] > [data-line]')) now.set(`${path} ${row.getAttribute('data-line-index')}`, row);
+          }
+          for (const [key, row] of now) {
+            seen.add(key);
+            const old = before.get(key);
+            if (old) passed.stayed++;
+            if (old && old !== row) passed.replaced++;
+          }
+          before = now;
+          passed.rows = seen.size;
+          const from = area.scrollTop;
+          if (seen.size < enough) area.scrollTop += area.clientHeight * 0.8;
+          if (area.scrollTop === from) resolve(passed);
+          else requestAnimationFrame(step);
+        };
+        step();
+      }),
+    rows,
+  );
+}
+
 test('lets go of the rows of a long file once the view has moved on, and leaves those in view as they are', async () => {
   const { window, dataDir, id } = await start();
   const frame = await open(window, dataDir, id, changedFile('src/long.ts', every20(8800)));
-  const cdp = await window.context().newCDPSession(frame);
-  /** What the page's script holds, in MB. */
-  const held = async (): Promise<number> => {
-    await cdp.send('HeapProfiler.collectGarbage');
-    return (await cdp.send('Runtime.getHeapUsage')).usedSize / 1024 / 1024;
-  };
-  const before = await held();
-  const passed = await frame.evaluate(
-    () =>
-      new Promise<{ rows: number; written: number }>((resolve) => {
-        const area = document.querySelector('#diff')!;
-        const root = document.querySelector('diffs-container')!.shadowRoot!;
-        // Rows come and go in the columns; a change inside a row would take the selection and the marks from it.
-        let written = 0;
-        const changes = new MutationObserver((records) => {
-          written += records.filter(({ target }) => !(target as Element).matches('[data-content], [data-gutter]')).length;
-        });
-        changes.observe(root, { childList: true, subtree: true });
-        const seen = new Set<string>();
-        // Less than a screen in each frame: some rows stay in view whenever the others are let go of.
-        const scroll = (): void => {
-          for (const row of root.querySelectorAll('[data-content] > [data-line]')) seen.add(row.getAttribute('data-line-index')!);
-          if (seen.size >= 20_000) resolve({ rows: seen.size, written });
-          else {
-            area.scrollTop += area.clientHeight * 0.8;
-            requestAnimationFrame(scroll);
-          }
-        };
-        scroll();
-      }),
-  );
-  expect(passed.rows).toBeGreaterThanOrEqual(20_000);
-  expect(passed.written).toBe(0);
+  const before = await heldMemory(window, frame);
+  const passed = await pass(frame, 20_000);
+  expect(passed.stayed).toBeGreaterThan(20_000);
+  expect(passed).toMatchObject({ written: 0, replaced: 0 });
   // By 3 to 4 MB; with every row kept, the library's own way, by 20 MB.
-  expect((await held()) - before).toBeLessThan(10);
+  expect((await heldMemory(window, frame)) - before).toBeLessThan(10);
+});
+
+test('lets go of the rows of each file that has left the view', async () => {
+  const { window, dataDir, id } = await start();
+  // Small files, all of whose rows are drawn at once: what a file drew last is the whole of it.
+  const files = Array.from({ length: 900 }, (_, i) => changedFile(`src/part${i}.ts`, every20(2)));
+  const frame = await open(window, dataDir, id, files.join(''));
+  const before = await heldMemory(window, frame);
+  const passed = await pass(frame, Infinity);
+  expect(passed.rows).toBeGreaterThan(20_000);
+  expect((await view(frame)).files.at(-1)).toBe('src/part899.ts');
+  // By 3 to 4 MB; with what each file drew last kept, by 34 MB.
+  expect((await heldMemory(window, frame)) - before).toBeLessThan(10);
 });
 
 test('asks once for a diff that is slow to come', async () => {

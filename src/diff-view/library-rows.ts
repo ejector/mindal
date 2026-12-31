@@ -44,17 +44,20 @@ library.renderDiffWithHighlighter = function (diff, highlighter, plain, lazy) {
   return renderDiffWithHighlighter.call(this, rowsOf, highlighter, plain, lazy);
 };
 
-/** What each file drew last, and the first line of the view when its rows were dropped last. */
-const last = new WeakMap<FileRows, { drawn: Drawn; keptFrom: number }>();
+/**
+ * What each file drew last, and the first line of the view when its rows were dropped last. By the file's
+ * `rowSource`, which the library drops once the file leaves the view: its renderer lives as long as the diff.
+ */
+const last = new WeakMap<object, { drawn: Drawn; keptFrom: number }>();
 
 // By itself the library keeps every row it has drawn until the file leaves the view: about 1 KB each.
 library.layoutResult = function (diff, range, result, lines) {
-  const before = last.get(this);
+  const before = this.rowSource && last.get(this.rowSource);
   const from = range.startingLine;
   const sameRows = before !== undefined && this.rowSource?.result === result;
   if (!sameRows || Math.abs(from - before.keptFrom) < KEEP_LINES) {
     const drawn = layoutResult.call(this, diff, range, result, lines);
-    last.set(this, { drawn, keptFrom: sameRows ? before.keptFrom : from });
+    last.set(this.rowSource!, { drawn, keptFrom: sameRows ? before.keptFrom : from });
     return drawn;
   }
   this.layout = undefined;
@@ -72,7 +75,7 @@ library.layoutResult = function (diff, range, result, lines) {
       keepChildren(same.content, row.content);
     }
   }
-  last.set(this, { drawn, keptFrom: from });
+  last.set(this.rowSource!, { drawn, keptFrom: from });
   return drawn;
 };
 
