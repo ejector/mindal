@@ -23,6 +23,18 @@ pub enum Place {
     Starting,
 }
 
+/// Which processes are in the console that a process made at the time `server` serves. `noted`: those for
+/// which the system has noted its number, with the times at which they were made. That number stays when a
+/// console is closed, so an older one may have it from an earlier console, whose server had the same
+/// number. Such a process counts only when the console itself lists it (`attached`): it may have come
+/// from another one. The console is asked only for these. One made in the same moment is as good as older.
+pub fn in_console(server: u64, noted: &[(u32, u64)], attached: impl FnOnce() -> Vec<u32>) -> Vec<u32> {
+    let (since, before): (Vec<_>, Vec<_>) = noted.iter().partition(|(_, created)| *created > server);
+    let listed = if before.is_empty() { Vec::new() } else { attached() };
+    let came = before.into_iter().filter(|(pid, _)| listed.contains(pid));
+    since.into_iter().chain(came).map(|(pid, _)| pid).collect()
+}
+
 /// The processes that end with the program `root`, in the order of the list: the others in its
 /// console, and what all these started in a console without a window (`place`). A process is
 /// a child only when it was made after its parent: an older one is a stranger whose own parent had
@@ -77,6 +89,17 @@ mod tests {
     fn found(console: &[u32], list: &[(u32, u32, Option<u64>)], shown: &[u32]) -> Vec<u32> {
         let place = |process: &Process| if shown.contains(&process.pid) { Place::Apart } else { Place::Hidden };
         pids(belonging(SHELL, console, &[], &table(list), place)).0
+    }
+
+    #[test]
+    fn a_process_older_than_the_server_of_a_console_is_in_it_only_when_the_console_lists_it() {
+        let noted = [(101, 60), (102, 40), (103, 50), (104, 51), (105, 10)];
+        // 102 outlived an earlier console, whose server had the same number; 105 came into this one later.
+        assert_eq!(in_console(50, &noted, || vec![101, 105, 106]), [101, 104, 105]);
+        // After the close nobody lists anything: who was found before is held by the host.
+        assert_eq!(in_console(50, &noted, Vec::new), [101, 104]);
+        assert_eq!(in_console(50, &[], || panic!("nobody has to be asked for")), [0; 0]);
+        assert_eq!(in_console(50, &[(101, 60)], || panic!("nobody has to be asked for")), [101]);
     }
 
     #[test]

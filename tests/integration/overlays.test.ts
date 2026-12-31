@@ -3,7 +3,7 @@
 // that no quit and no killed Mindal leaves one behind. Then the same through the bundled CLI:
 // `mindal overlay open` and `close`, their output and exit codes.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,8 +12,9 @@ import { startCore, type Core } from '../../src/core/core';
 import { hostedSessions } from '../../src/core/host-files';
 import { Overlays } from '../../src/core/overlays';
 import type { OverlayEnd, Session } from '../../src/core/protocol';
-import { hostBackend, isAlive, until } from '../host-process';
+import { hostBackend, readPid, until } from '../host-process';
 import { endHosts } from '../leftovers';
+import { removeFolder, TestProcesses } from '../processes';
 import { CLI, runProcess, startRunCore, type ProcessResult, type RunCore } from '../run-core-process';
 import { claudeEnv, sanitizedEnv } from '../test-env';
 
@@ -24,6 +25,7 @@ let cores: Core[] = [];
 let runCore: RunCore | null = null;
 const folders: string[] = [];
 const clients: MindalClient[] = [];
+const processes = new TestProcesses();
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -32,8 +34,9 @@ afterEach(async () => {
   await runCore?.stop();
   runCore = null;
   for (const dataDir of folders.splice(0)) if (existsSync(dataDir)) await endHosts(dataDir);
+  await processes.endAll();
 });
-afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+afterAll(() => removeFolder(root));
 
 function script(name: string, text: string): string {
   const path = join(root, name);
@@ -116,19 +119,18 @@ const isOpen = (core: Core): boolean => first(core).overlay !== null;
 /** A program that runs on with another one (`STAY`): its command line, and both PIDs once they run. */
 function staying(): { command: string; pids: () => Promise<number[]> } {
   const name = join(root, `p${++counter}`);
-  // The file is there, empty, a moment before its text is: 0 is no PID (and always there for `isAlive`).
-  const pidOf = (file: string): Promise<number> => until('it runs', () => existsSync(`${file}.pid`) && (Number(readFileSync(`${file}.pid`, 'utf8')) || false), 60_000);
+  const pidOf = async (file: string): Promise<number> => processes.note(await until('it runs', () => readPid(`${file}.pid`), 60_000), { commandLine: file });
   return { command: node(STAY, name), pids: () => Promise.all([pidOf(name), pidOf(`${name}-child`)]) };
 }
 /** Waits until the processes are gone; the error says what is still there (a zombie counts), and what the last run-core wrote. */
 async function expectGone(pids: number[]): Promise<void> {
   try {
-    await until('they are gone', () => pids.every((pid) => !isAlive(pid)));
+    await processes.untilEnded(pids);
   } catch (error) {
-    const left = pids.filter(isAlive);
+    const left = processes.alive(pids);
     const ps = windows ? null : spawnSync('ps', ['-ww', '-o', 'pid,ppid,pgid,stat,args', '-p', left.join(',')], { encoding: 'utf8' });
     const said = [ps && `ps:\n${ps.stdout}${ps.stderr}`, runCore && `run-core's stderr:\n${runCore.stderr()}`].filter(Boolean);
-    throw new Error([`${(error as Error).message}: ${left.join(', ')} of ${pids.join(', ')} still there`, ...said].join('\n'));
+    throw new Error([(error as Error).message, ...said].join('\n'));
   }
 }
 
@@ -228,11 +230,11 @@ describe('an overlay with a real program', () => {
     const told = expect(end).rejects.toThrow('Mindal is shutting down');
     const running = await pids();
     const { id } = first(core);
-    const shell = core.host.get(id)!.pid!;
+    const shell = processes.note(core.host.get(id)!.pid);
     await quit(core, how);
     await told;
     await expectGone(running);
-    expect(isAlive(shell)).toBe(how === 'leave');
+    expect(processes.isAlive(shell)).toBe(how === 'leave');
     expect(await hostedSessions(core.dataDir)).toEqual(how === 'leave' ? [id] : []);
   }, 90_000);
 
@@ -252,7 +254,7 @@ describe('an overlay with a real program', () => {
     const running = await pids();
     await runCore.leave(signal);
     await told;
-    if (signal === 'SIGKILL') expect(running.map(isAlive)).toEqual([true, true]);
+    if (signal === 'SIGKILL') expect(processes.alive(running)).toEqual(running);
     else await expectGone(running);
 
     runCore = await startRunCore(at, { env });
@@ -397,6 +399,6 @@ describe('mindal overlay', () => {
     await exited;
     await until('the server has let go of the wait', () => waits.mock.calls[0]![1]!.aborted);
     expect(first(core).overlay).toMatchObject({ command, state: 'running' });
-    expect(running.map(isAlive)).toEqual([true, true]);
+    expect(processes.alive(running)).toEqual(running);
   }, 90_000);
 });

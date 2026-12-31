@@ -4,8 +4,9 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
-import { isAlive, readPid } from '../host-process';
+import { readPid } from '../host-process';
 import { checkHostsEnded, endHosts, leftovers } from '../leftovers';
+import { TestProcesses } from '../processes';
 import {
   answerQuestion,
   askedQuestions,
@@ -31,6 +32,7 @@ const [LEAVE, STOP, CANCEL] = [0, 1, 2];
 
 let launched: LaunchedApp | null = null;
 let dataDir = '';
+const processes = new TestProcesses();
 
 test.beforeEach(() => {
   dataDir = tempDir('mindal-e2e-quit-');
@@ -42,6 +44,7 @@ test.afterEach(async () => {
     await launched?.close();
     // What a test left running and did not find again.
     if (!launched) await endHosts(dataDir);
+    await processes.endAll();
   } finally {
     launched = null;
     removeTempDir(dataDir);
@@ -76,7 +79,7 @@ function writeCounter(): void {
 async function pidOf(name: string): Promise<number> {
   const file = join(dataDir, 'home', `${name}.pid`);
   await expect.poll(() => readPid(file), { timeout: 20_000 }).not.toBeNull();
-  return readPid(file)!;
+  return processes.note(readPid(file), { commandLine: 'count.cjs' });
 }
 
 const newSession = (...args: string[]): Promise<Session> => mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', ...args]);
@@ -124,7 +127,7 @@ test('asks while a program runs, on the window, which it shows for that; Cancel 
 
   const sessions = await mindalJson<Session[]>(dataDir, ['session', 'list']);
   expect(sessions.map((s) => s.state)).toEqual(['running', 'running']);
-  expect(isAlive(pid)).toBe(true);
+  expect(processes.isAlive(pid)).toBe(true);
   await expect(sessionRow(window, 'worker')).toBeVisible();
 });
 
@@ -138,6 +141,8 @@ test('Leave Running: the programs go on, also one that started while the questio
   // An overlay is not counted, and goes with Mindal all the same.
   await mindalJson(dataDir, ['overlay', 'open', idle.id, 'node count.cjs over']);
   const over = await pidOf('over');
+  // While a shell starts, a program of its startup files may run in it.
+  await expect.poll(async () => (await mindalJson<{ text: string }>(dataDir, ['session', 'read', idle.id])).text.trim(), { timeout: 20_000 }).not.toBe('');
   await stubMessageBox(app, null);
   await quit(app);
   await expect
@@ -147,8 +152,8 @@ test('Leave Running: the programs go on, also one that started while the questio
   const late = await newSession('--name', 'late', '--exec', 'node count.cjs b');
   const pids = [await pidOf('a'), await pidOf('b')];
   await exits(launched!, () => answerQuestion(app, LEAVE));
-  expect(pids.map(isAlive)).toEqual([true, true]);
-  await expect.poll(() => isAlive(over)).toBe(false);
+  expect(processes.alive(pids)).toEqual(pids);
+  await processes.untilEnded([over]);
 
   const { window } = await launch();
   await expect(window.locator('.session.selected')).toBeVisible({ timeout: 15_000 });
@@ -161,7 +166,7 @@ test('Leave Running: the programs go on, also one that started while the questio
     expect((await mindalJson<{ text: string }>(dataDir, ['session', 'read', id])).text).not.toContain('──');
   }
   expect(text).not.toContain('──');
-  expect(pids.map(isAlive)).toEqual([true, true]);
+  expect(processes.alive(pids)).toEqual(pids);
 });
 
 test('Stop: no process is left, a job in the background included, and the sessions are restored', async () => {
@@ -177,7 +182,7 @@ test('Stop: no process is left, a job in the background included, and the sessio
   await expect.poll(async () => (await mindalJson<{ text: string }>(dataDir, ['session', 'read', worker.id])).text, { timeout: 20_000 }).toMatch(/^tick 1 *$/m);
   await stubMessageBox(app, STOP);
   await exits(launched!, () => quit(app));
-  await expect.poll(() => pids.filter(isAlive)).toEqual([]);
+  await expect.poll(() => processes.alive(pids)).toEqual([]);
   checkHostsEnded(dataDir);
   expect(await leftovers(dataDir)).toEqual([]);
 
@@ -219,7 +224,7 @@ test('Quit in the menu asks the same question, and a page that hangs does not ke
   await app.evaluate(({ BrowserWindow }) => void BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript('for (;;);').catch(() => {}));
   await stubMessageBox(app, STOP);
   await exits(launched!, () => quit(app));
-  await expect.poll(() => isAlive(pid)).toBe(false);
+  await expect.poll(() => processes.isAlive(pid)).toBe(false);
 });
 
 test('a termination signal while the question stands leaves the programs running', async () => {
@@ -234,5 +239,5 @@ test('a termination signal while the question stands leaves the programs running
   await expect.poll(async () => (await askedQuestions(app)).length).toBe(1);
   await killApp(launched!, 'SIGTERM');
   launched = null;
-  expect(isAlive(pid)).toBe(true);
+  expect(processes.isAlive(pid)).toBe(true);
 });

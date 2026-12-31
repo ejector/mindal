@@ -8,7 +8,8 @@ import { hookCommand } from '../../src/cli/setup-claude';
 import { startCore, type Core } from '../../src/core/core';
 import type { SavedSession } from '../../src/core/model';
 import type { Session } from '../../src/core/protocol';
-import { hostBackend, isAlive, parsePid, until } from '../host-process';
+import { hostBackend, parsePid, until } from '../host-process';
+import { TestProcesses } from '../processes';
 import { RUN_CORE, runProcess, startRunCore, type RunCore } from '../run-core-process';
 import { claudeEnv, sanitizedEnv } from '../test-env';
 
@@ -16,10 +17,12 @@ const posix = process.platform !== 'win32';
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'ml-')));
 let counter = 0;
 let core: RunCore | null = null;
+const processes = new TestProcesses();
 
 afterEach(async () => {
   await core?.stop();
   core = null;
+  await processes.endAll();
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
@@ -103,18 +106,18 @@ describe.runIf(posix)('sessions of a Mindal that is gone', () => {
     const [shell] = (await sessions()) as [Session];
     const other = JSON.parse(await cli('session', 'new', '--workspace', 'default', '--json')) as Session;
     // The process that holds the session, and its shell.
-    const pid = parsePid(await valueOf(other.id, 'MINDAL_APP_PID'))!;
+    const pid = processes.note(parsePid(await valueOf(other.id, 'MINDAL_APP_PID')), { commandLine: other.id });
     await runLine(other.id, 'echo P=$$');
-    const shellPid = Number(await until('its PID is shown', async () => /^P=(\d+)$/m.exec(await read(other.id))?.[1]));
+    const shellPid = processes.note(Number(await until('its PID is shown', async () => /^P=(\d+)$/m.exec(await read(other.id))?.[1])), { parent: pid });
     await until('it is saved', async () => (await runProcess('/usr/bin/grep', ['-c', other.id, join(core!.dataDir, 'state.json')], core!.env)).code === 0);
     await core.leave('SIGKILL');
-    process.kill(pid, 'SIGKILL');
-    await until('it is gone', () => !isAlive(pid));
+    processes.signal(pid, 'SIGKILL');
+    await processes.untilEnded([pid]);
     core = await startRunCore(at);
     expect(await until('it has a new shell', async () => { const text = await read(other.id); return text.includes('── restarted') && text; })).toMatch(/── restarted · /);
     expect(await read(shell.id)).not.toContain('──');
     expect((await sessions()).map((s) => s.state)).toEqual(['running', 'running']);
-    await until('what was left of it has ended', () => !isAlive(shellPid));
+    await processes.untilEnded([shellPid]);
   }, 60_000);
 
   it('get the line of the last run typed once, also when Mindal is killed before their first prompt', async () => {
@@ -167,8 +170,8 @@ describe.runIf(posix)('sessions of a Mindal that is gone', () => {
     const at = newRoot();
     core = await startRunCore(at);
     const [shell] = (await sessions()) as [Session];
-    const pid = parsePid(await valueOf(shell.id, 'MINDAL_APP_PID'))!;
-    process.kill(pid, 'SIGSTOP');
+    const pid = processes.note(parsePid(await valueOf(shell.id, 'MINDAL_APP_PID')), { commandLine: shell.id });
+    processes.signal(pid, 'SIGSTOP');
     try {
       await core.leave('SIGKILL');
       core = await startRunCore(at);
@@ -176,9 +179,9 @@ describe.runIf(posix)('sessions of a Mindal that is gone', () => {
       expect(await read(shell.id)).toContain('its process does not answer. Its program may still be running');
       expect(stateOf(shell.id)?.state).toBe('running');
       await core.leave();
-      expect([isAlive(pid), stateOf(shell.id)?.state]).toEqual([true, 'running']);
+      expect([processes.isAlive(pid), stateOf(shell.id)?.state]).toEqual([true, 'running']);
     } finally {
-      process.kill(pid, 'SIGCONT');
+      processes.signal(pid, 'SIGCONT');
     }
     core = await startRunCore(at);
     expect((await get(shell.id)).state).toBe('running');

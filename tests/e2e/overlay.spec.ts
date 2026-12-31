@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { MindalClient } from '../../src/cli/client';
 import type { Overlay, Session } from '../../src/core/protocol';
-import { isAlive } from '../host-process';
+import { TestProcesses } from '../processes';
 import {
   CLOSE_SESSION,
   expectTerminalText,
@@ -56,6 +56,7 @@ let client: MindalClient;
 let dir: string;
 let program: string;
 let report: string;
+const processes = new TestProcesses();
 
 /** Node runs a script; its path in quotes would be taken apart by cmd.exe. */
 const node = (file: string): string => `${windows ? 'node' : `"${process.execPath}"`} "${file}"`;
@@ -74,6 +75,7 @@ test.beforeEach(async () => {
 test.afterEach(async () => {
   client?.close();
   await launched?.close();
+  await processes.endAll();
   if (dir) removeTempDir(dir);
 });
 
@@ -88,7 +90,7 @@ async function open(session: string, command: string, ...options: string[]): Pro
 async function pidOf(window: Page, overlay: string): Promise<number> {
   await expectTerminalText(window, overlay, /^size \d+x\d+ *$/m);
   await expectTerminalText(window, overlay, /^pid \d+ *$/m);
-  return Number(/^pid (\d+)/m.exec(await terminalText(window, overlay))![1]);
+  return processes.note(Number(/^pid (\d+) *$/m.exec(await terminalText(window, overlay))![1]), { commandLine: 'program.cjs' });
 }
 
 const focused = (window: Page, session: string): Promise<boolean | undefined> => overlayState(window, session).then((overlay) => overlay?.focused);
@@ -211,7 +213,7 @@ test('Close Session closes the overlay, then the viewer under it, then the sessi
   await closeSession(window);
   await expect.poll(() => overlayState(window, id)).toBeNull();
   await expect.poll(() => viewerState(window, id)).toMatchObject({ shown: true, focused: true });
-  await expect.poll(() => isAlive(pid)).toBe(false);
+  await processes.untilEnded([pid]);
 
   // A viewer that opens under an overlay leaves it the keyboard.
   await expect.poll(() => frameFocused(app)).toBe(true);
@@ -225,7 +227,7 @@ test('Close Session closes the overlay, then the viewer under it, then the sessi
   expect(await focused(window, id)).toBe(true);
   await closeSession(window);
   await expect.poll(() => overlayState(window, id)).toBeNull();
-  await expect.poll(() => isAlive(next)).toBe(false);
+  await processes.untilEnded([next]);
   await expect.poll(() => frameFocused(app)).toBe(true);
   await sendKey(app, CLOSE_SESSION);
   await expect.poll(() => viewerState(window, id)).toBeNull();
@@ -351,7 +353,7 @@ test('a second overlay is refused while the first runs, and takes the place of o
   await expectTerminalText(window, next, /^got <second> *$/m);
   expect(await mindal(dataDir, ['overlay', 'close', id])).toEqual({ code: 0, stdout: '', stderr: '' });
   await expect.poll(() => overlayState(window, id)).toBeNull();
-  await expect.poll(() => isAlive(pid)).toBe(false);
+  await processes.untilEnded([pid]);
 });
 
 test('goes with its session, and whoever waits for it with --block is told', async () => {
@@ -368,7 +370,7 @@ test('goes with its session, and whoever waits for it with --block is told', asy
   await sessionRow(window, 'covered').locator('.close').click();
   await expect(sessionRow(window, 'covered')).toHaveCount(0);
   expect(await end).toEqual({ code: 1, stdout: '', stderr: 'mindal: The overlay was closed before its program ended\n' });
-  await expect.poll(() => isAlive(pid)).toBe(false);
+  await processes.untilEnded([pid]);
   await expect.poll(() => shownPanes(window)).toEqual([first]);
   expect(await overlayState(window, first)).toBeNull();
   await typeCommand(launched, 'echo still-here');

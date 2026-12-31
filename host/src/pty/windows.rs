@@ -1,5 +1,5 @@
 //! A pseudo console (ConPTY) of Windows.
-use super::programs::{belonging, Place, Process};
+use super::programs::{belonging, in_console, Place, Process};
 use super::{command_line, thread, Input, Program, LAST_OUTPUT, QUIET};
 use crate::protocol::Exit;
 use crate::win::{check, created, open_process, own, raw, wide};
@@ -39,6 +39,9 @@ const GRACE: Duration = Duration::from_secs(2);
 /// How often it is looked meanwhile for what they have started since.
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
 
+/// How long the process that serves the console may go on when nobody is left in it.
+const SERVER_GRACE: Duration = Duration::from_millis(500);
+
 /// How long a new process may take until it is in its console.
 const STARTING: Duration = Duration::from_millis(500);
 
@@ -55,9 +58,9 @@ pub struct Pty {
 /// The pseudo console, until it is closed.
 struct Console {
     handle: Mutex<Option<HPCON>>,
-    /// The process that serves it. Held open, it keeps its number, which tells the processes in the
-    /// console from all others (`console_of`), also after the close.
-    server: Option<(u32, OwnedHandle)>,
+    /// The process that serves it, and when it was made. Held open, it keeps its number, which with that
+    /// time tells the processes in the console from all others (`in_console`), also after the close.
+    server: Option<(u32, u64, OwnedHandle)>,
 }
 
 impl Console {
@@ -159,7 +162,7 @@ impl Pty {
 
     /// See `Killer`.
     pub fn killer(&self) -> Killer {
-        Killer
+        Killer(self.console.clone())
     }
 
     /// Closes the console, which tells its processes to end, and ends those that do not in time.
@@ -168,7 +171,7 @@ impl Pty {
     pub fn hang_up(self) {
         let Some(time) = created(&self.process) else { return };
         let root = Held { pid: self.pid, time, process: self.process.clone() };
-        let mut programs = Programs { root: self.pid, console: self.console.server.as_ref().map_or(0, |(pid, _)| *pid), held: vec![root], failures: 0 };
+        let mut programs = Programs { root: self.pid, console: self.console.server.as_ref().map(|(pid, time, _)| (*pid, *time)), held: vec![root], failures: 0 };
         // Counted from here: whoever closes the session waits, and a look takes time too.
         let end = Instant::now() + GRACE;
         programs.look();
@@ -189,11 +192,24 @@ impl Pty {
     }
 }
 
-/// Nothing is left for it: a hangup ends everything.
-pub struct Killer;
+/// What can be ended of a program also after its end or a hangup.
+pub struct Killer(Arc<Console>);
 
 impl Killer {
+    /// Nothing is left for it: a hangup ends everything.
     pub fn kill(&self) {}
+
+    /// Returns when the process that serves the console has ended, which it does by itself once the
+    /// console is closed and nobody is in it. It is a process of the session too, made by the host and
+    /// with its folder as the current one: the host goes last. One that takes too long is ended.
+    pub fn finish(&self) {
+        let Some((_, _, server)) = &self.0.server else { return };
+        if !ended(server, SERVER_GRACE) {
+            // SAFETY: the handle is open.
+            unsafe { TerminateProcess(raw(server), 1) };
+            ended(server, GRACE);
+        }
+    }
 }
 
 /// A process of the session. Held open, it keeps its number after its end.
@@ -206,8 +222,8 @@ struct Held {
 /// The program of a session and what is known to end with it.
 struct Programs {
     root: u32,
-    /// The process that serves its console; 0 when that is not known.
-    console: u32,
+    /// The process that serves its console and when it was made, if that is known.
+    console: Option<(u32, u64)>,
     held: Vec<Held>,
     failures: u32,
 }
@@ -232,7 +248,8 @@ impl Programs {
     /// Another process asks: to look into a console, one has to leave its own and be in that.
     fn ask(&self) -> Option<Vec<(u32, u64)>> {
         let mut ask = Command::new(std::env::current_exe().ok()?);
-        ask.args(["--programs", &self.root.to_string(), &self.console.to_string()]);
+        let (console, time) = self.console.unwrap_or_default();
+        ask.args(["--programs", &self.root.to_string(), &format!("{console}:{time}")]);
         ask.args(self.held.iter().map(|held| format!("{}:{}", held.pid, held.time)));
         let answer = ask.creation_flags(CREATE_NO_WINDOW).output().ok().filter(|answer| answer.status.success())?;
         let program = |line: &str| Some((line.split('\t').next()?.parse().ok()?, line.rsplit('\t').next()?.parse().ok()?));
@@ -356,22 +373,25 @@ fn environment(variables: &BTreeMap<String, String>) -> Vec<u16> {
     block
 }
 
-/// `mindal-host --programs <pid> [<console> <pid>:<time>...]`: the programs that end with the program
-/// `pid` of a session, each on a line with its PID, its parent's, its name and when it was made. They
-/// are the others in its console, and what these started in a console without a window (a job of
+/// `mindal-host --programs <pid> [<console>:<time> <pid>:<time>...]`: the programs that end with the
+/// program `pid` of a session, each on a line with its PID, its parent's, its name and when it was made.
+/// They are the others in its console, and what these started in a console without a window (a job of
 /// PowerShell). A program with a window of its own or without any console goes on by itself. False
 /// when they cannot be told.
 ///
-/// The host that closes the session names the process that serves the console, and what it has found
-/// before: the console may be closed by then, and `pid` and others have ended. It holds them all open.
+/// The host that closes the session names the process that serves the console (0 when it does not know
+/// it), and what it has found before: the console may be closed by then, and `pid` and others have
+/// ended. It holds them all open.
 pub fn print_programs(args: &[&str]) -> bool {
     let Some(pid) = args.first().and_then(|pid| pid.parse().ok()) else { return false };
-    let given: Option<u32> = args.get(1).and_then(|pid| pid.parse().ok());
-    let earlier = args.iter().skip(2).filter_map(|one| one.split_once(':'));
-    let earlier: Vec<(u32, u64)> = earlier.filter_map(|(pid, time)| Some((pid.parse().ok()?, time.parse().ok()?))).collect();
+    let mut given = args.iter().skip(1).filter_map(|one| {
+        let (pid, time) = one.split_once(':')?;
+        Some((pid.parse().ok()?, time.parse().ok()?))
+    });
+    let (console, earlier): (Option<(u32, u64)>, Vec<(u32, u64)>) = (given.next(), given.collect());
     let end = Instant::now() + STARTING;
     loop {
-        let Some((lines, is_starting)) = list_programs(pid, given, &earlier) else { return false };
+        let Some((lines, is_starting)) = list_programs(pid, console, &earlier) else { return false };
         // What is starting is asked about again: soon it is in its console, or it has a window or none.
         if is_starting && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));
@@ -382,7 +402,7 @@ pub fn print_programs(args: &[&str]) -> bool {
 }
 
 /// The lines of `print_programs`, and whether something is still starting; none when they cannot be told.
-fn list_programs(pid: u32, console: Option<u32>, earlier: &[(u32, u64)]) -> Option<(String, bool)> {
+fn list_programs(pid: u32, console: Option<(u32, u64)>, earlier: &[(u32, u64)]) -> Option<(String, bool)> {
     // All are held open before the system is asked about them: what it says of a number is then
     // said of the process whose time was read. One that starts meanwhile has no time, and may be
     // started by one of these.
@@ -393,7 +413,12 @@ fn list_programs(pid: u32, console: Option<u32>, earlier: &[(u32, u64)]) -> Opti
     let held: HashMap<u32, (OwnedHandle, u64)> = processes()?.iter().filter_map(open).collect();
     let inside: Vec<u32> = match console {
         // 0 is no process: those without a console are in none together.
-        Some(server) if server != 0 => held.iter().filter(|(_, (process, _))| console_of(process) == Some(server)).map(|(pid, _)| *pid).collect(),
+        Some((server, time)) if server != 0 => {
+            // Those that were found before count anyway, and a console that closes is better not asked.
+            let is_new = |(pid, (process, time)): &(&u32, &(OwnedHandle, u64))| !earlier.contains(&(**pid, *time)) && console_of(process) == Some(server);
+            let noted: Vec<_> = held.iter().filter(is_new).map(|(pid, (_, time))| (*pid, *time)).collect();
+            in_console(time, &noted, || attached(pid))
+        }
         _ => attached(pid),
     };
     let now = processes()?;
@@ -423,24 +448,25 @@ fn serves_a_console(name: &str) -> bool {
 }
 
 /// The process that serves the pseudo console which this process has just made: its newest child.
-fn console_server() -> Option<(u32, OwnedHandle)> {
+fn console_server() -> Option<(u32, u64, OwnedHandle)> {
     // SAFETY: a call without conditions.
     let this = unsafe { GetCurrentProcessId() };
     let start = created(&open_process(this, 0).ok()?)?;
     let servers = processes()?.into_iter().filter(|entry| entry.th32ParentProcessID == this && serves_a_console(&name(entry)));
     let opened = servers.filter_map(|entry| {
-        let process = open_process(entry.th32ProcessID, 0).ok()?;
+        let process = open_process(entry.th32ProcessID, PROCESS_SYNCHRONIZE | PROCESS_TERMINATE).ok()?;
         Some((created(&process).filter(|time| *time >= start)?, entry.th32ProcessID, process))
     });
-    opened.max_by_key(|(time, ..)| *time).map(|(_, pid, process)| (pid, process))
+    opened.max_by_key(|(time, ..)| *time).map(|(time, pid, process)| (pid, time, process))
 }
 
 /// The number of the process that serves the console of a process: 0 when it has no console. None
 /// when it is in none yet, or has a window and is no program for a console, or it cannot be told.
 ///
 /// The system notes that number when a process enters a console, and keeps it when the console is
-/// closed. Windows describes this only in its own code (`AttachConsole` asks for it); without an
-/// answer only what is found through the parents is known here.
+/// closed: alone it does not say which of two consoles, one after the other, is meant (`in_console`).
+/// Windows describes this only in its own code (`AttachConsole` asks for it); without an answer only
+/// what is found through the parents is known here.
 fn console_of(process: &OwnedHandle) -> Option<u32> {
     /// `ProcessConsoleHostProcess`.
     const CONSOLE_HOST: PROCESSINFOCLASS = 49;
@@ -469,7 +495,7 @@ fn place(process: &Process, handle: &OwnedHandle, time: u64) -> Place {
 
 /// `mindal-host --end <pid> <time>`: ends a process that was there at that time, in milliseconds since
 /// 1970, and returns whether it is gone. One that was made later, or whose time cannot be read, is
-/// another one or may be: it is let alone.
+/// another one or may be, and is let alone.
 pub fn end_process(pid: u32, there_at: u64) -> bool {
     /// 1970 in the units and from the start of `created`.
     const EPOCH: u64 = 116_444_736_000_000_000;
@@ -478,13 +504,27 @@ pub fn end_process(pid: u32, there_at: u64) -> bool {
         // There is none with this number.
         Err(error) => return error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32),
     };
-    let was_there = created(&process).is_some_and(|time| time.saturating_sub(EPOCH) / 10_000 <= there_at);
-    if !was_there {
+    if !created(&process).is_some_and(|time| time.saturating_sub(EPOCH) / 10_000 <= there_at) {
         return false;
     }
     // SAFETY: the handle is open.
     unsafe { TerminateProcess(raw(&process), 1) };
     ended(&process, GRACE)
+}
+
+/// `mindal-host --created <pid>...`: each of these that runs, with when it was made, as `--programs`
+/// tells it. Only tests ask for it. False when an argument is no PID.
+pub fn print_created(args: &[&str]) -> bool {
+    let mut lines = String::new();
+    for one in args {
+        let Ok(pid) = one.parse() else { return false };
+        // One that has ended can still be opened while somebody else has it open.
+        let process = open_process(pid, PROCESS_SYNCHRONIZE).ok().filter(|process| !ended(process, Duration::ZERO));
+        if let Some(time) = process.and_then(|process| created(&process)) {
+            lines += &format!("{pid}\t{time}\n");
+        }
+    }
+    io::stdout().write_all(lines.as_bytes()).is_ok()
 }
 
 /// The processes of the console that `pid` runs in, without this one; none when they cannot be told.

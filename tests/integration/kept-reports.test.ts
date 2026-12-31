@@ -17,6 +17,7 @@ import { programForShim } from '../../src/core/session-backend';
 import { gitBashPath, shQuote } from '../../src/core/shell';
 import { hostBackend, until, wait } from '../host-process';
 import { endHosts } from '../leftovers';
+import { removeFolder } from '../processes';
 import { CLI, runProcess, startRunCore, type ProcessResult, type RunCore } from '../run-core-process';
 import { claudeEnv, sanitizedEnv } from '../test-env';
 
@@ -24,6 +25,9 @@ const windows = process.platform === 'win32';
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'mk-')));
 const SILENT: ProcessResult = { code: 0, stdout: '', stderr: '' };
 const CLOSED = { code: 4, stdout: '' };
+/** What a program printed and how it ended is as expected; a failure shows all of it. */
+const expectResult = (result: ProcessResult, expected: object, name = ''): void =>
+  expect(result, `${name} ended with ${JSON.stringify(result)}`).toMatchObject(expected);
 const UUID = '9cb27d19-0cfd-4a2b-8c3d-1234567890ab';
 const SECRET = 'sk-ant-made-up-0123456789';
 let counter = 0;
@@ -39,7 +43,7 @@ const filesIn = (folder: string): string[] =>
   readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
 const reportFolders = (dataDir: string): string[] => readdirSync(join(dataDir, 'hosts')).filter((name) => name.endsWith('.reports'));
 
-afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+afterAll(() => removeFolder(root));
 
 /** A program that runs with this input: a string, or `open`: it never ends. */
 function run(command: string, args: string[], env: Record<string, string>, input: string | 'open', options: SpawnOptionsWithoutStdio = {}): Promise<ProcessResult & { ms: number }> {
@@ -115,7 +119,7 @@ describe.each(shims)('a report through %s', (_name, shell) => {
   afterEach(async () => {
     await leave();
     await endHosts(dataDir);
-    rmSync(at, { recursive: true, force: true, maxRetries: 5 });
+    await removeFolder(at);
   });
 
   /** Starts Mindal; the ID of its session, and the environment of a program in it. */
@@ -140,24 +144,24 @@ describe.each(shims)('a report through %s', (_name, shell) => {
     const line = (cost: number): string => JSON.stringify({ session_id: UUID, cost: { total_cost_usd: cost }, workspace: { current_dir: SECRET } });
     const bar = (): string => barText(core!.model.getSession(id)!.bar, Date.now() / 1000);
 
-    expect(await send(`status set ${id} working --msg "a > b & c"`)).toMatchObject(SILENT);
+    expectResult(await send(`status set ${id} working --msg "a > b & c"`), SILENT);
     expect(status()).toEqual({ state: 'working', msg: 'a > b & c' });
-    expect(await send('bar report', line(0.25))).toMatchObject(SILENT);
+    expectResult(await send('bar report', line(0.25)), SILENT);
     const drawn = bar();
     expect(drawn).toContain('$0.25');
-    expect(await send('status set nobody done')).toMatchObject({ code: 2 });
-    expect(await send(`status set ${id} finished`)).toMatchObject({ code: 2 });
+    expectResult(await send('status set nobody done'), { code: 2 });
+    expectResult(await send(`status set ${id} finished`), { code: 2 });
 
     await leave();
-    expect(await send(`status set ${id} blocked --msg "x < y | z"`)).toMatchObject(SILENT);
-    expect(await send(`status set ${id} working --hook`, JSON.stringify({ session_id: UUID, hook_event_name: 'PostToolUse', prompt: SECRET }))).toMatchObject(SILENT);
-    expect(await send('bar report', line(0.75))).toMatchObject(SILENT);
+    expectResult(await send(`status set ${id} blocked --msg "x < y | z"`), SILENT);
+    expectResult(await send(`status set ${id} working --hook`, JSON.stringify({ session_id: UUID, hook_event_name: 'PostToolUse', prompt: SECRET })), SILENT);
+    expectResult(await send('bar report', line(0.75)), SILENT);
     // What is no report of the session itself fails as ever.
-    expect(await send(`status set s_other1 done`)).toMatchObject(CLOSED);
-    expect(await send('session list')).toMatchObject(CLOSED);
-    expect(await send(`bar clear ${id}`)).toMatchObject(CLOSED);
-    expect(await send(`status set ${id} finished`)).toMatchObject({ code: 2 });
-    expect(await send('bar report', 'no json')).toMatchObject({ code: 2 });
+    expectResult(await send(`status set s_other1 done`), CLOSED);
+    expectResult(await send('session list'), CLOSED);
+    expectResult(await send(`bar clear ${id}`), CLOSED);
+    expectResult(await send(`status set ${id} finished`), { code: 2 });
+    expectResult(await send('bar report', 'no json'), { code: 2 });
     expect(reportFolders(dataDir)).toEqual([`${id}.reports`]);
     for (const file of filesIn(dataDir)) expect(readFileSync(file).includes(SECRET), file).toBe(false);
     if (!windows) for (const file of filesIn(join(dataDir, 'hosts', `${id}.reports`))) expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -168,14 +172,14 @@ describe.each(shims)('a report through %s', (_name, shell) => {
     await core!.whenRestored();
     expect(reportFolders(dataDir)).toEqual([]);
     for (const file of filesIn(dataDir)) expect(readFileSync(file).includes(SECRET), file).toBe(false);
-    expect(await send(`status set ${id} done`)).toMatchObject(SILENT);
+    expectResult(await send(`status set ${id} done`), SILENT);
     expect(status()).toEqual({ state: 'done', msg: null });
 
     // Its process is gone: nobody will ever ask.
     await leave();
     await endHosts(dataDir);
     const failed = await send(`status set ${id} done`);
-    expect(failed).toMatchObject(CLOSED);
+    expectResult(failed, CLOSED);
     expect(failed.stderr.trim()).toBe('mindal: Mindal is not running');
     expect(reportFolders(dataDir)).toEqual([]);
   }, 120_000);
@@ -205,7 +209,7 @@ setInterval(() => fs.existsSync(${JSON.stringify(join(at, 'go'))}) && process.ki
       await until('the CLIs have read it', () => names().length === reports.length);
       await leave();
       writeFileSync(join(at, 'go'), '');
-      for (const result of await results) expect(result).toMatchObject(SILENT);
+      for (const result of await results) expectResult(result, SILENT);
       for (const name of ['go', ...names()]) rmSync(join(at, name));
       for (const file of filesIn(dataDir)) expect(readFileSync(file).includes(SECRET), file).toBe(false);
     };
@@ -237,9 +241,9 @@ setInterval(() => fs.existsSync(${JSON.stringify(join(at, 'go'))}) && process.ki
 
     // Something else ended only the CLI: Mindal is told.
     writeFileSync(join(at, 'go'), '');
-    expect(await send(hook('done'), { transcript_path: null })).toMatchObject(SILENT);
+    expectResult(await send(hook('done'), { transcript_path: null }), SILENT);
     expect(shown()).toEqual(['blocked', 'plain', true]);
-    expect(await send(hook('working'), { hook_event_name: 'UserPromptSubmit' })).toMatchObject(SILENT);
+    expectResult(await send(hook('working'), { hook_event_name: 'UserPromptSubmit' }), SILENT);
     expect(shown()).toEqual(['working', null, true]);
     await core!.whenRestored();
     expect(reportFolders(dataDir)).toEqual([]);
@@ -249,7 +253,7 @@ setInterval(() => fs.existsSync(${JSON.stringify(join(at, 'go'))}) && process.ki
     const { id, env } = await open();
     const no = "mindal: stdin is not JSON: bar report reads Claude Code's status line JSON";
     const result = await shell.run(`"${shim}${shell.extension}" bar report`, env, 'no json');
-    expect(result).toMatchObject({ code: 2, stdout: '' });
+    expectResult(result, { code: 2, stdout: '' });
     expect(result.stderr).toContain(no);
     // The session's shell is cmd.exe there.
     if (windows && shell !== cmdExe) return;
@@ -263,20 +267,20 @@ setInterval(() => fs.existsSync(${JSON.stringify(join(at, 'go'))}) && process.ki
     await leave();
     await start();
     // It has heard of the session since.
-    expect(await shell.run(`"${shim}${shell.extension}" status set ${id} working --msg live`, env)).toMatchObject(SILENT);
-    expect(await shell.run(`"${shim}${shell.extension}" bar report`, env, JSON.stringify({ session_id: UUID, cost: { total_cost_usd: 0.25 } }))).toMatchObject(SILENT);
+    expectResult(await shell.run(`"${shim}${shell.extension}" status set ${id} working --msg live`, env), SILENT);
+    expectResult(await shell.run(`"${shim}${shell.extension}" bar report`, env, JSON.stringify({ session_id: UUID, cost: { total_cost_usd: 0.25 } })), SILENT);
     expect(core!.model.getSession(id)!.status.msg).toBe('live');
     const host = await programForShim(hostBackend(dataDir));
     const before = await writeCliShim({ binDir: join(dataDir, 'before'), dataDir, runtime: join(at, 'gone', 'Mindal'), script: CLI, host });
     const send = (line: string, input?: string): Promise<ProcessResult> => shell.run(`"${before}${shell.extension}" ${line}`, env, input);
     for (const [state, msg] of [['done', 'one'], ['working', 'two']] as const) {
-      expect(await send(`status set ${id} ${state} --msg ${msg}`)).toMatchObject(SILENT);
+      expectResult(await send(`status set ${id} ${state} --msg ${msg}`), SILENT);
       expect(core!.model.getSession(id)!.status).toMatchObject({ state, msg });
     }
-    expect(await send('bar report', JSON.stringify({ session_id: UUID, cost: { total_cost_usd: 0.5 } }))).toMatchObject(SILENT);
+    expectResult(await send('bar report', JSON.stringify({ session_id: UUID, cost: { total_cost_usd: 0.5 } })), SILENT);
     expect(barText(core!.model.getSession(id)!.bar, Date.now() / 1000)).toContain('$0.50');
     expect(reportFolders(dataDir)).toEqual([]);
-    expect(await send('session list')).toMatchObject({ ...CLOSED, stderr: expect.stringContaining('its program has moved') });
+    expectResult(await send('session list'), { ...CLOSED, stderr: expect.stringContaining('its program has moved') });
   }, 60_000);
 
   it('has its message as it was given, and its exit code, whatever is in the message', async () => {
@@ -285,21 +289,21 @@ setInterval(() => fs.existsSync(${JSON.stringify(join(at, 'go'))}) && process.ki
       shell.run(`"${by}${shell.extension}" status set ${id} ${state} --msg ${shell.quote(message)}`, env);
     const messages = ['5" left', 'a "b" c" d', '5" (left) :)', '50% of 100%', 'wow! !PATH! 3^2 & co', '', 'the last'];
     for (const message of messages) {
-      expect(await send(message), message).toMatchObject(SILENT);
+      expectResult(await send(message), SILENT, message);
       expect(core!.model.getSession(id)!.status.msg, message).toBe(message);
-      expect(await send(message, 'finished'), message).toMatchObject({ code: 2 });
+      expectResult(await send(message, 'finished'), { code: 2 }, message);
     }
     const host = await programForShim(hostBackend(dataDir));
     await leave();
     // No CLI is there to do what `mindal-host keep` did not understand.
     const alone = await writeCliShim({ binDir: join(dataDir, 'alone'), dataDir, runtime: process.execPath, script: join(at, 'none.js'), host });
     for (const message of messages) {
-      expect(await send(message, 'working', alone), message).toMatchObject(SILENT);
-      expect(await send(message, 'finished'), message).toMatchObject({ code: 2 });
+      expectResult(await send(message, 'working', alone), SILENT, message);
+      expectResult(await send(message, 'finished'), { code: 2 }, message);
     }
     expect(keptMessages(id)).toEqual(messages);
     await endHosts(dataDir);
-    for (const message of messages) expect(await send(message), message).toMatchObject(CLOSED);
+    for (const message of messages) expectResult(await send(message), CLOSED, message);
   }, 120_000);
 
   it('finds its Mindal however the shim is called', async () => {
@@ -318,12 +322,12 @@ setInterval(() => fs.existsSync(${JSON.stringify(join(at, 'go'))}) && process.ki
     const call = (name: string, line: string): Promise<ProcessResult> => shell.run(`${name} ${line}`, outside, '', cwd);
     for (const name of names) {
       const settings = await call(name, 'settings --json');
-      expect(settings, name).toMatchObject({ code: 0 });
+      expectResult(settings, { code: 0 }, name);
       expect((JSON.parse(settings.stdout) as { path: string }).path, name).toBe(join(dataDir, 'settings.yaml'));
-      expect(await call(name, 'session list'), name).toMatchObject({ code: 0, stdout: expect.stringContaining(id) });
+      expectResult(await call(name, 'session list'), { code: 0, stdout: expect.stringContaining(id) }, name);
     }
     await leave();
-    for (const [i, name] of names.entries()) expect(await call(name, `status set ${id} working --msg ${i}`), name).toMatchObject(SILENT);
+    for (const [i, name] of names.entries()) expectResult(await call(name, `status set ${id} working --msg ${i}`), SILENT, name);
     expect(keptMessages(id)).toEqual(names.map((_name, i) => `${i}`));
   }, 120_000);
 });
@@ -363,7 +367,7 @@ describe.each(shims)('%s', (_name, shell) => {
     });
     await atomicWriteAsync(`${shim}.cmd`, '@echo junk& exit /b 99\r\n'.repeat(500));
     writeFileSync(join(at, 'go'), '');
-    expect(await result).toMatchObject(expected);
+    expectResult(await result, expected);
   });
 
   it('lets Mindal start while it runs, with the old one where the new one cannot be written', async () => {
@@ -378,18 +382,18 @@ describe.each(shims)('%s', (_name, shell) => {
     expect(vi.mocked(console.error).mock.calls).toHaveLength(isHeld ? 1 : 0);
     vi.restoreAllMocks();
     writeFileSync(join(at, 'go'), '');
-    expect(await result).toMatchObject({ code: 3, stdout: expect.stringContaining('cli status set'), stderr: '' });
+    expectResult(await result, { code: 3, stdout: expect.stringContaining('cli status set'), stderr: '' });
   });
 
   it('says that Mindal is closed when its program is gone, and still keeps a report', async () => {
     await prepare(1, join(root, 'gone', 'Mindal'));
     writeFileSync(join(at, 'go'), '');
     for (const line of ['session list', 'status set s_1 working']) {
-      expect(await call(line)).toMatchObject({ ...CLOSED, stderr: expect.stringMatching(/Mindal is not running, or its program has moved: .*gone.* is not there/) });
+      expectResult(await call(line), { ...CLOSED, stderr: expect.stringMatching(/Mindal is not running, or its program has moved: .*gone.* is not there/) });
     }
     await prepare(0, join(root, 'gone', 'Mindal'));
     writeFileSync(join(at, 'go'), '');
-    expect(await call('status set s_1 working')).toMatchObject(SILENT);
+    expectResult(await call('status set s_1 working'), SILENT);
   });
 });
 
@@ -421,7 +425,7 @@ describe.runIf(!windows)('the hooks of agents while Mindal is closed', () => {
 
   async function cli(...args: string[]): Promise<string> {
     const result = await core!.cli(args);
-    expect(result, result.stderr).toMatchObject({ code: 0 });
+    expectResult(result, { code: 0 });
     return result.stdout;
   }
   const get = async (id: string): Promise<Session> => (JSON.parse(await cli('session', 'list', '--json')) as Session[]).find((s) => s.id === id)!;
@@ -530,16 +534,16 @@ describe.runIf(!windows)('the hooks of agents while Mindal is closed', () => {
     const kept = (name: string): unknown[] => filesIn(join(at, 'data', 'hosts', `${name}.reports`)).sort().map((path) => (JSON.parse(readFileSync(path, 'utf8')) as { input: unknown }).input);
     await cli('status', 'set', id, 'blocked', '--msg', 'of the last turn');
     await core!.leave();
-    expect(await send(hook('working'), `{${rest},"session_id":"${UUID}","hook_event_name":"UserPromptSubmit"}`)).toMatchObject(SILENT);
-    expect(await send(hook('done'), `{"transcript_path":null,${rest}}`)).toMatchObject(SILENT);
-    expect(await send(['bar', 'report'], `{${rest},"session_id":"${UUID}","session_name":"cut \\ud83d","cost":{${rest},"total_cost_usd":0.5}}`)).toMatchObject(SILENT);
+    expectResult(await send(hook('working'), `{${rest},"session_id":"${UUID}","hook_event_name":"UserPromptSubmit"}`), SILENT);
+    expectResult(await send(hook('done'), `{"transcript_path":null,${rest}}`), SILENT);
+    expectResult(await send(['bar', 'report'], `{${rest},"session_id":"${UUID}","session_name":"cut \\ud83d","cost":{${rest},"total_cost_usd":0.5}}`), SILENT);
     expect(kept(id)).toEqual([{ session_id: UUID, hook_event_name: 'UserPromptSubmit' }, { transcript_path: null }, { session_id: UUID, cost: { total_cost_usd: 0.5 } }]);
     const background = { CLAUDE_JOB_DIR: '/c/jobs/9cb27d19' };
-    expect(await send(hook('done'), `{"session_id":"${UUID}",${rest}}`, background)).toMatchObject(SILENT);
+    expectResult(await send(hook('done'), `{"session_id":"${UUID}",${rest}}`, background), SILENT);
     expect(kept('background')).toEqual([{ session_id: UUID }]);
     // Nobody could tell which session it is about.
-    for (const input of ['', '{"session_id":', 'no json']) expect(await send(hook('done'), input, background)).toMatchObject(CLOSED);
-    for (const input of ['', '{"session_id":', `{"session_id":"${UUID}"} more`]) expect(await send(['bar', 'report'], input)).toMatchObject({ code: 2 });
+    for (const input of ['', '{"session_id":', 'no json']) expectResult(await send(hook('done'), input, background), CLOSED);
+    for (const input of ['', '{"session_id":', `{"session_id":"${UUID}"} more`]) expectResult(await send(['bar', 'report'], input), { code: 2 });
     expect([kept(id).length, kept('background').length]).toEqual([3, 1]);
     await start(at);
     expect([await shown(id), await barOf(id)]).toEqual([['working', null], expect.stringContaining('$0.50')]);
@@ -555,7 +559,7 @@ describe.runIf(!windows)('the hooks of agents while Mindal is closed', () => {
       }
     };
     // While Mindal is open, the keeping leaves stdin to the CLI, which waits half a second for a hook's.
-    expect(await run('/bin/sh', ['-c', hookCommand(shim, 'working')], env, 'open')).toMatchObject(SILENT);
+    expectResult(await run('/bin/sh', ['-c', hookCommand(shim, 'working')], env, 'open'), SILENT);
     expect((await shown(id))[0]).toBe('working');
     await core!.leave();
     core = null;
@@ -583,14 +587,14 @@ describe.runIf(!windows)('the hooks of agents while Mindal is closed', () => {
       return changed;
     };
     for (const [i, path] of others.entries()) {
-      expect(await run(shimWith(path), ['status', 'set', id, 'working', '--msg', `${i}`], env, ''), path).toMatchObject(SILENT);
+      expectResult(await run(shimWith(path), ['status', 'set', id, 'working', '--msg', `${i}`], env, ''), SILENT, path);
       expect(await shown(id)).toEqual(['working', `${i}`]);
     }
     await core!.leave();
-    for (const path of others) expect(await run(shimWith(path), ['status', 'set', id, 'done'], env, ''), path).toMatchObject({ code: 4, stdout: '', stderr: expect.stringContaining('Mindal is not running') });
+    for (const path of others) expectResult(await run(shimWith(path), ['status', 'set', id, 'done'], env, ''), { code: 4, stdout: '', stderr: expect.stringContaining('Mindal is not running') }, path);
     // The folder cannot be written: a full disk, say.
     writeFileSync(join(at, 'data', 'hosts', `${id}.reports`), '');
-    expect(await run(shim, ['status', 'set', id, 'done'], env, '')).toMatchObject(CLOSED);
+    expectResult(await run(shim, ['status', 'set', id, 'done'], env, ''), CLOSED);
     rmSync(join(at, 'data', 'hosts', `${id}.reports`));
     await start(at);
     expect(await shown(id)).toEqual(['working', `${others.length - 1}`]);
@@ -600,7 +604,7 @@ describe.runIf(!windows)('the hooks of agents while Mindal is closed', () => {
     const { at, id, env, shim } = await open();
     await core!.leave();
     const results = await Promise.all(Array.from({ length: 30 }, (_, i) => run(shim, ['status', 'set', id, 'working', '--msg', `m${i}`], env, '')));
-    for (const result of results) expect(result).toMatchObject(SILENT);
+    for (const result of results) expectResult(result, SILENT);
     const folder = join(at, 'data', 'hosts', `${id}.reports`);
     const messages = filesIn(folder).map((path) => (JSON.parse(readFileSync(path, 'utf8')) as { msg: string }).msg);
     expect(messages.sort()).toEqual(Array.from({ length: 30 }, (_, i) => `m${i}`).sort());
@@ -616,7 +620,7 @@ describe.runIf(!windows)('the hooks of agents while Mindal is closed', () => {
     const reporting = (async () => {
       while (!isDone) {
         const result = await run('/bin/sh', ['-c', `'${shim}' status set ${id} working --msg "$0"`, `${last + 1}`], env, '');
-        expect(result, `report ${last + 1}`).toMatchObject(SILENT);
+        expectResult(result, SILENT, `report ${last + 1}`);
         last++;
       }
     })();
@@ -664,7 +668,7 @@ process.exitCode = require('child_process').spawnSync(process.execPath, [${JSON.
     await until('the CLIs have begun', () => existsSync(join(at, 'began')) && readFileSync(join(at, 'began'), 'utf8') === 'xx');
     await core!.leave();
     writeFileSync(join(at, 'go'), '');
-    for (const result of await results) expect(result).toMatchObject(SILENT);
+    for (const result of await results) expectResult(result, SILENT);
     await start(at);
     expect((await shown(id))[0]).toBe('blocked');
     expect(await barOf(id)).toContain('$0.50');

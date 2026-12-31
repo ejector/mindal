@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, test } from '@playwright/test';
 import { repoRoot, tempDir } from '../e2e/helpers';
-import { HOST_PROGRAM, HostClient, isAlive, startHostFrom, TO, until } from '../host-process';
+import { HOST_PROGRAM, HostClient, startHostFrom, TO } from '../host-process';
+import { removeFolder, TestProcesses } from '../processes';
 import { sanitizedEnv } from '../test-env';
 
 const run = promisify(execFile);
@@ -35,7 +36,11 @@ test('the Windows installer replaces the app while a host runs, and the host goe
   copyFileSync(HOST_PROGRAM, program);
   const request = { program: process.execPath, args: [join(repoRoot, 'tests', 'integration', 'fixtures', 'host-program.mjs')], cwd: folder, env: sanitizedEnv() };
   const { starter, file } = await startHostFrom(app, dataDir, 's_test', request, program);
+  const processes = new TestProcesses();
+  const starterPid = processes.note(starter.pid);
+  processes.note(file.pid);
   const { client, hello } = await HostClient.connect(file);
+  const programPid = processes.note(hello.programPid as number);
   try {
     await client.printed(/ready/);
     client.input('count\r');
@@ -47,10 +52,10 @@ test('the Windows installer replaces the app while a host runs, and the host goe
     await install('--updated');
     expect(statSync(archive).size).toBe(size);
     expect((await run(app, ['-e', "process.stdout.write('it runs')"], { env: { ...sanitizedEnv(), ELECTRON_RUN_AS_NODE: '1' } })).stdout).toBe('it runs');
-    expect(isAlive(starter.pid!), 'the installer closed the app').toBe(false);
+    expect(processes.isAlive(starterPid), 'the installer closed the app').toBe(false);
 
-    expect(isAlive(file.pid), 'the host goes on').toBe(true);
-    expect(isAlive(hello.programPid as number), 'the program goes on').toBe(true);
+    expect(processes.isAlive(file.pid), 'the host goes on').toBe(true);
+    expect(processes.isAlive(programPid), 'the program goes on').toBe(true);
     client.close();
     const later = (await HostClient.connect(file)).client;
     later.send(TO.WATCH, { on: true });
@@ -61,14 +66,14 @@ test('the Windows installer replaces the app while a host runs, and the host goe
     later.input('\x03');
     await later.printed(/interrupted/);
     later.send(TO.END);
-    await until('the host is gone', () => !isAlive(file.pid) && !isAlive(hello.programPid as number));
+    await processes.untilEnded([file.pid, programPid]);
     expect(readdirSync(join(dataDir, 'hosts'))).toEqual([]);
   } finally {
     client.close();
-    for (const pid of [starter.pid!, file.pid, hello.programPid as number]) if (isAlive(pid)) process.kill(pid);
+    await processes.endAll();
     const uninstaller = readdirSync(installed).find((name) => /^Uninstall.*\.exe$/.test(name));
     // `_?=` makes it wait until it is done instead of going on from a copy of itself.
     if (uninstaller) await run(join(installed, uninstaller), ['/S', '/currentuser', `_?=${installed}`], { windowsVerbatimArguments: true }).catch(console.error);
-    rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
+    await removeFolder(folder);
   }
 });

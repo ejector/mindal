@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { HostRequest } from '../../src/core/host-protocol';
-import { FROM, HOST_PROGRAM, HostClient, isAlive, json, startHost, startHostFrom, TO, until, wait, type HostFile } from '../host-process';
+import { FROM, HOST_PROGRAM, HostClient, json, startHost, startHostFrom, TO, until, wait, type HostFile } from '../host-process';
+import { removeFolder, TestProcesses } from '../processes';
 import { differences, XtermScreen } from '../screen-check';
 import { sanitizedEnv } from '../test-env';
 
@@ -16,43 +17,27 @@ const SESSION = 's_test';
 
 let dir: string;
 /** The processes that a test started, to end what a failed one leaves. */
-let started: number[];
+const processes = new TestProcesses();
 let hosts: HostFile[];
 let clients: HostClient[];
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'mindal-host-')));
-  started = [];
   hosts = [];
   clients = [];
 });
 
 afterEach(async () => {
   for (const client of clients) client.close();
-  for (const pid of started.filter(isAlive)) {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Gone meanwhile.
-    }
-  }
-  await until('the processes are gone', () => !started.some(isAlive));
+  await processes.endAll();
   // A killed host leaves its socket, which may be in a folder that all hosts share.
   if (!windows) for (const { socket } of hosts) rmSync(socket, { force: true });
-  // Windows lets go of the folder of a process a little after its end.
-  await until('the folder is removed', () => {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-      return true;
-    } catch {
-      return false;
-    }
-  });
+  await removeFolder(dir);
 });
 
 async function start(request: Partial<HostRequest> = {}, env: Record<string, string> = {}, dataDir = dir): Promise<HostFile> {
   const file = await startHost(dataDir, SESSION, request, env);
-  started.push(file.pid);
+  processes.note(file.pid, { commandLine: dataDir });
   hosts.push(file);
   return file;
 }
@@ -60,7 +45,7 @@ async function start(request: Partial<HostRequest> = {}, env: Record<string, str
 async function connect(file: HostFile): Promise<{ client: HostClient; hello: Record<string, any> }> {
   const { client, hello } = await HostClient.connect(file);
   clients.push(client);
-  if (hello.programPid) started.push(hello.programPid as number);
+  if (hello.programPid && !hello.exit) processes.note(hello.programPid, { parent: hello.pid });
   return { client, hello };
 }
 
@@ -86,7 +71,7 @@ const hostFiles = (): string[] => readdirSync(join(dir, 'hosts'));
 
 /** Nothing is left of a host and its processes. */
 async function expectGone(file: HostFile, ...pids: number[]): Promise<void> {
-  await until(`${[file.pid, ...pids].join(', ')} are gone`, () => ![file.pid, ...pids].some(isAlive));
+  await processes.untilEnded([file.pid, ...pids]);
   expect(hostFiles()).toEqual([]);
   if (!windows) expect(existsSync(file.socket)).toBe(false);
 }
@@ -118,7 +103,7 @@ describe('a program in a host', () => {
     await client.printed(/interrupted/);
     client.send(TO.RESIZE, { cols: 100, rows: 30 });
     await client.printed(/size=100x30/);
-    expect(isAlive(hello.programPid)).toBe(true);
+    expect(processes.isAlive(hello.programPid)).toBe(true);
     const screen = await client.ask(TO.SCREEN);
     expect([screen.readUInt16LE(0), screen.readUInt16LE(2)]).toEqual([100, 30]);
   });
@@ -168,7 +153,7 @@ describe('a program in a host', () => {
 
   it.skipIf(windows)('ends with the signal that killed it', async () => {
     const { client, hello } = await run();
-    process.kill(hello.programPid, 'SIGKILL');
+    processes.signal(hello.programPid, 'SIGKILL');
     expect(json(await client.next(FROM.EXIT))).toEqual({ code: 0, signal: 9 });
   });
 
@@ -359,7 +344,7 @@ describe('output that keeps coming', () => {
     await wait(100);
     expect(second.frames.length).toBe(from);
     if (windows) second.send(TO.END);
-    else process.kill(file.pid, 'SIGTERM');
+    else processes.signal(file.pid, 'SIGTERM');
     await expectGone(file, hello.programPid);
   });
 });
@@ -395,7 +380,7 @@ describe('a host whose client went', () => {
     type(client, 'leave 5 300');
     await client.ask(TO.SYNC);
     client.close();
-    await until('the program ended', () => !isAlive(hello.programPid));
+    await processes.untilEnded([hello.programPid]);
     const later = await until('the host knows it', async () => {
       const connected = await connect(file);
       if (connected.hello.exit) return connected;
@@ -443,7 +428,7 @@ describe('a host whose client went', () => {
     type(client, 'say what was said');
     await client.printed(/said\r\n.*said/s);
     client.close();
-    process.kill(file.pid, 'SIGTERM');
+    processes.signal(file.pid, 'SIGTERM');
     await expectGone(file, hello.programPid);
     expect(readFileSync(join(dir, 'history', `${SESSION}.snap`), 'utf8')).toContain('what was said');
   });
@@ -516,13 +501,13 @@ describe('a client that goes', () => {
       await client.printed(/tick 1\b/);
       client.close();
       await wait(25 + round);
-      if (how === 'SIGTERM') process.kill(file.pid, 'SIGTERM');
+      if (how === 'SIGTERM') processes.signal(file.pid, 'SIGTERM');
       else {
         const last = await HostClient.open(file);
         last.send(TO.HELLO, { protocol: 1, token: file.token });
         last.send(TO.END);
       }
-      await until('the host is gone', () => !isAlive(file.pid) && !isAlive(hello.programPid));
+      await processes.untilEnded([file.pid, hello.programPid]);
       const history = existsSync(join(dataDir, 'history')) ? readdirSync(join(dataDir, 'history')) : [];
       if (how === 'SIGTERM' || history.length > 0) {
         expect(history).toEqual([`${SESSION}.snap`]);
@@ -686,12 +671,12 @@ describe('a host', () => {
 
   it.skipIf(windows)('goes on after SIGHUP', async () => {
     const { file, client } = await run();
-    process.kill(file.pid, 'SIGHUP');
+    processes.signal(file.pid, 'SIGHUP');
     await wait(300);
     type(client, 'say still here');
     await client.printed(/still here/);
     client.close();
-    process.kill(file.pid, 'SIGHUP');
+    processes.signal(file.pid, 'SIGHUP');
     await wait(300);
     const { client: next } = await connect(file);
     expect(await next.text()).toContain('still here');
@@ -707,23 +692,23 @@ describe('a host', () => {
     child.stdout!.on('data', (data: Buffer) => (output += data.toString()));
     child.stdin!.end(JSON.stringify({ cols: 80, rows: 24, program: process.execPath, args: [PROGRAM], env: sanitizedEnv(), cwd: dir }));
     const file = await until('the host runs', () => output.includes('\n') && (JSON.parse(output) as HostFile));
-    started.push(file.pid);
+    processes.note(file.pid, { parent: process.pid });
     hosts.push(file);
     const { hello } = await connect(file);
-    started.push(hello.programPid);
     await until('it is closed', () => !isOpen, 5000);
-    expect([file.pid, hello.programPid].map(isAlive)).toEqual([true, true]);
+    expect(processes.alive([file.pid, hello.programPid])).toEqual([file.pid, hello.programPid]);
   });
 
   it('outlives its killed starter', async () => {
     const request = { program: process.execPath, args: [PROGRAM], cwd: dir, env: sanitizedEnv() };
     const { starter, file } = await startHostFrom(process.execPath, dir, SESSION, request);
-    started.push(starter.pid!, file.pid);
+    processes.note(starter.pid, { parent: process.pid });
+    processes.note(file.pid, { commandLine: dir });
     hosts.push(file);
     const { client, hello } = await connect(file);
     await client.printed(/ready/);
     starter.kill('SIGKILL');
-    await until('the starter is gone', () => !isAlive(starter.pid!));
+    await processes.untilEnded([starter.pid!]);
     type(client, 'say alive');
     await client.printed(/alive.*alive/s);
     client.close();
@@ -738,24 +723,24 @@ describe('a host', () => {
     const { file, client, hello } = await run();
     type(client, 'child');
     const child = Number((await client.printed(/child=(\d+)\s/))[1]);
-    started.push(child);
-    expect(isAlive(child)).toBe(true);
+    processes.note(child, { parent: hello.programPid });
+    expect(processes.isAlive(child)).toBe(true);
     for (const frame of frames) client.send(frame);
     await client.whenClosed();
     await expectGone(file, hello.programPid, child);
     expect(existsSync(join(dir, 'history'))).toBe(false);
   });
 
-  it('ends its program at HANGUP and goes on until END', async () => {
+  it.each([['{}', {}], ['nothing', '']])('ends its program at HANGUP with %s and goes on until END', async (_, content) => {
     const { file, client, hello } = await run();
     type(client, 'child');
     const child = Number((await client.printed(/child=(\d+)\s/))[1]);
-    started.push(child);
-    client.send(TO.HANGUP);
+    processes.note(child, { parent: hello.programPid });
+    client.send(TO.HANGUP, content);
     await client.next(FROM.EXIT);
-    await until('the processes are gone', () => ![hello.programPid, child].some(isAlive));
+    await processes.untilEnded([hello.programPid, child]);
     expect(await client.text()).toContain('ready');
-    expect(isAlive(file.pid)).toBe(true);
+    expect(processes.isAlive(file.pid)).toBe(true);
     client.send(TO.END);
     await expectGone(file);
   });

@@ -7,7 +7,8 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { liveTreeGroups, parseProcessTable, readProcessTable, type TreeMember } from '../../src/core/process-tree';
 import { SessionHost, type HostedSession, type SessionHostOptions, type SessionSpec } from '../../src/core/session-host';
 import { HostBackend } from '../../src/core/session-backend';
-import { HOST_PROGRAM, hostBackend, isAlive, until } from '../host-process';
+import { HOST_PROGRAM, hostBackend } from '../host-process';
+import { TestProcesses } from '../processes';
 import { sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
@@ -15,15 +16,7 @@ const root = mkdtempSync(join(tmpdir(), 'mindal-host-'));
 const binDir = join(root, 'bin');
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-/** The first letter of a process's `ps` state (`Z` for a zombie), or `gone`. */
-function processState(pid: number): string {
-  try {
-    return execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim().charAt(0) || 'gone';
-  } catch {
-    return 'gone'; // `ps -p` exits 1 when the PID is not in the table.
-  }
-}
-
+const processes = new TestProcesses();
 const events = { cwd: [] as string[], titles: [] as string[], exits: [] as Array<[string, number]> };
 let host: SessionHost;
 
@@ -52,6 +45,7 @@ function makeHost(options: Partial<SessionHostOptions> = {}): SessionHost {
 
 afterEach(async () => {
   await host?.dispose();
+  await processes.endAll();
 });
 
 let counter = 0;
@@ -199,11 +193,11 @@ describe.runIf(posix)('SessionHost (real hosts)', () => {
   it('close kills the process tree and does not report the exit', async () => {
     const s = makeHost().start(exec(`sh -c 'sleep 1000 & echo pid=$!; wait'`));
     const line = await waitForLine(s, (l) => /^pid=\d+$/.test(l));
-    const pid = Number(line.slice(4));
-    expect(() => process.kill(pid, 0)).not.toThrow();
+    const pid = processes.note(Number(line.slice(4)));
+    expect(processes.isAlive(pid)).toBe(true);
     host.close(s.id);
     await s.whenExited();
-    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5000 });
+    await processes.untilEnded([pid], 5000);
     expect(events.exits).toEqual([]);
   });
 
@@ -211,12 +205,12 @@ describe.runIf(posix)('SessionHost (real hosts)', () => {
     const s = makeHost().start(shell());
     s.input(`sh -c 'trap "" HUP; echo job=$$; while :; do sleep 0.1; done'\r`);
     const line = await waitForLine(s, (l) => /^job=\d+$/.test(l));
-    const pid = Number(line.slice(4));
+    const pid = processes.note(Number(line.slice(4)));
     const groups = liveTreeGroups(new Map([[s.pid!, { pgid: s.pid! }]]), parseProcessTable((await readProcessTable())!));
     expect(groups.has(pid)).toBe(true); // job control: the job leads its own group
     host.close(s.id);
     await s.whenExited();
-    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5000 });
+    await processes.untilEnded([pid], 5000);
     expect(events.exits).toEqual([]);
   });
 
@@ -225,11 +219,11 @@ describe.runIf(posix)('SessionHost (real hosts)', () => {
     // `nohup`-like: the job ignores SIGHUP and has its own process group (job control).
     s.input(`(trap "" HUP; exec sleep 1000) & echo job=$!\r`);
     const line = await waitForLine(s, (l) => /^job=\d+$/.test(l));
-    const pid = Number(line.slice(4));
-    expect(() => process.kill(pid, 0)).not.toThrow();
+    const pid = processes.note(Number(line.slice(4)));
+    expect(processes.isAlive(pid)).toBe(true);
     await host.dispose();
-    // Signalled before dispose resolved: the reparented job is a zombie until init reaps it, or gone.
-    await vi.waitFor(() => expect(['Z', 'gone']).toContain(processState(pid)), { timeout: 5000, interval: 20 });
+    // Signalled before dispose resolved: the reparented job is there until init has waited for it.
+    await processes.untilEnded([pid], 5000);
   });
 
   it('close escalates to SIGKILL when SIGHUP is ignored', async () => {
@@ -254,8 +248,8 @@ describe('the process of a session', () => {
     await s.write('child');
     await s.press('enter');
     const child = Number((await waitForLine(s, (line) => /^child=\d+$/.test(line))).slice(6));
-    const pids = [s.pid!, child];
-    expect(pids.every(isAlive)).toBe(true);
+    const pids = [processes.note(s.pid), processes.note(child, { parent: s.pid! })];
+    expect(processes.alive(pids)).toEqual(pids);
     return { s, pids };
   }
 
@@ -265,7 +259,7 @@ describe('the process of a session', () => {
     expect(await host.close(s.id, { history: true })).toContain('child=');
     await s.whenEnded();
     expect(hosts()).toEqual([]);
-    await until('the programs are gone', () => !pids.some(isAlive));
+    await processes.untilEnded(pids);
     expect(events.exits).toEqual([]);
   });
 
@@ -274,7 +268,7 @@ describe('the process of a session', () => {
     const pids = (await Promise.all([withChild(), withChild(), withChild()])).flatMap((session) => session.pids);
     await host.dispose();
     expect(hosts()).toEqual([]);
-    await until('the programs are gone', () => !pids.some(isAlive));
+    await processes.untilEnded(pids);
   });
 
   it('that cannot be started leaves the saved history and the reason', async () => {

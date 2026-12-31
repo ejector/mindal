@@ -28,7 +28,7 @@
     "test:packaged": "playwright test -c tests/packaged/playwright.config.ts"
   },
   "engines": {
-    "node": ">=20.19"
+    "node": ">=22.12"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",

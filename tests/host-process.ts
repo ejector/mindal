@@ -4,16 +4,14 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
-import { resolve } from 'node:path';
 import { encodeFrame, FrameDecoder, FROM, TO, type Frame, type HostFile, type HostRequest } from '../src/core/host-protocol';
 import { HostBackend, spawnHost } from '../src/core/session-backend';
+import { HOST_PROGRAM } from './processes';
 import { sanitizedEnv } from './test-env';
 
 export { FROM, TO, type HostFile };
 
-// From the repository's root, where every test runner starts: Playwright and vitest name the folder
-// of a file in different ways.
-export const HOST_PROGRAM = resolve('out', 'host', process.platform === 'win32' ? 'mindal-host.exe' : 'mindal-host');
+export { HOST_PROGRAM } from './processes';
 
 /** The answer to each request. */
 const ANSWERS: Record<number, number> = { [TO.SCREEN]: FROM.SCREEN, [TO.HISTORY]: FROM.HISTORY, [TO.TEXT]: FROM.TEXT, [TO.SYNC]: FROM.SYNC };
@@ -35,16 +33,6 @@ export function readPid(file: string): number | null {
     return parsePid(readFileSync(file, 'utf8'));
   } catch {
     return null;
-  }
-}
-
-export function isAlive(pid: number): boolean {
-  if (!(pid > 0)) throw new Error(`${pid} is no PID`);
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
   }
 }
 
@@ -152,6 +140,9 @@ export class HostClient {
     const end = Date.now() + timeoutMs;
     for (let at = from; ; ) {
       for (; at < this.frames.length; at++) if (this.frames[at]!.type === type && check(this.frames[at]!)) return this.frames[at]!;
+      // A program that has ended prints nothing more; a test that prints with PRINT looks from there on.
+      const exit = type === FROM.OUTPUT ? this.frames.slice(from).find((frame) => frame.type === FROM.EXIT) : undefined;
+      if (exit) throw new Error(`The program ended first: ${exit.payload.toString()}. Output: ${JSON.stringify(this.output().slice(-500))}`);
       if (this.closed) throw new Error(`The host closed the connection; no frame ${type} came. Output: ${JSON.stringify(this.output().slice(-500))}`);
       const left = end - Date.now();
       if (left <= 0) throw new Error(`Timed out waiting for frame ${type}. Output: ${JSON.stringify(this.output().slice(-500))}`);

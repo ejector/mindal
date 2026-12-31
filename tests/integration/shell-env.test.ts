@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { captureLoginEnv } from '../../src/core/shell-env';
 import { readPid } from '../host-process';
+import { TestProcesses } from '../processes';
 import { sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
@@ -53,10 +54,10 @@ describe.runIf(posix)('captureLoginEnv', () => {
     expect(Date.now() - started).toBeLessThan(3000);
     expect(env.LOGIN_PROBE).toBe('bg');
     // The user's background process is left alone.
-    const pid = readPid(pidFile)!;
-    expect(pid).not.toBeNull();
-    expect(() => process.kill(pid, 0)).not.toThrow();
-    process.kill(pid, 'SIGKILL');
+    const processes = new TestProcesses();
+    const pid = processes.note(readPid(pidFile), { commandLine: 'sleep 30' });
+    expect(processes.isAlive(pid)).toBe(true);
+    await processes.endAll();
   });
 
   it('falls back when the shell does not exist', async () => {

@@ -66,7 +66,7 @@ own, `mindal-host`, which outlives Mindal.
 | mindal-host | `host/` (Rust) | one process per session with its program and screen (see "Build"; the contract is `host/PROTOCOL.md`). In `host/src/`: `main.rs` (start, signals), `session.rs` (the program, the screen and the client of one session), `client.rs` (the frames that wait for a client), `protocol.rs` (the frames), `pty/` (the program in a pseudo terminal: `unix.rs`, `windows.rs` with ConPTY, `programs.rs`: which processes are a session's), `socket/` (Unix socket, named pipe), `files.rs` (atomic writes, private folders), `win.rs`, `keep.rs` (`mindal-host keep`), `screen.rs` (screen and history over libghostty-vt), `parser.rs` (output split into text and sequences by xterm.js's rules), `window.rs` (the window's modes, the replies to queries), `colors.rs`, `osc.rs` (the reported OSC and the kept facts), `ffi.rs` (the library's C functions), `bin/screen_check.rs` (`screen-check`: drives a screen for the tests). `build.rs` links the library of `vendor/ghostty-vt` (git-ignored); `licenses/` holds the notices that cargo does not know; `check/` recordings of made-up programs and of a conversation with a host of protocol 1, and the scripts that made them |
 | Session backend | `src/core/session-backend.ts`, `src/core/host-client.ts`, `src/core/host-protocol.ts`, `src/core/host-files.ts` | Mindal's side of `mindal-host` (see "Mindal's side of `mindal-host`" under Build): the only way to a session's program: the interface `SessionBackend` / `SessionProcess` and `HostBackend`, its real implementation; one connection (`HostClient`); the frames and what is in them; the copy of the program and the host files |
 | Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, the shell choices of `terminal.shell` and `session new --shell` (`resolveShellChoice`), exec command plan, login-shell environment capture, env sanitizing (also what the start of an AppImage adds), OSC 133/633 E/7 integration scripts and their injection |
-| Terminal queries | `src/core/terminal-queries.ts` | `swallowQueries()`: the window's xterm.js answers no terminal query (DA, DSR, colours), as `mindal-host` does; no Node APIs |
+| Terminal queries | `src/core/terminal-queries.ts` | `swallowQueries()`: the window's xterm.js answers no terminal query (DA, DSR, colours), because `mindal-host` answers them; no Node APIs |
 | Character widths | `src/core/char-width.ts`, `src/core/char-width-table.ts` | `useCharWidths(terminal)`: the columns of every character in an xterm.js and which characters share a cell, as in libghostty-vt's grapheme mode; used by the window's terminals, and in tests by the ones without a window |
 | SessionHost | `src/core/session-host.ts`, `src/core/command-marks.ts`, `src/core/session-note.ts`, `src/core/keys.ts`, `src/core/plain-text.ts` | per session: its process, readiness, write/press/read, OSC 0/2/7/133/633 E, exit, close |
 | Overlays | `src/core/overlays.ts` | `Overlays`: the programs that run over a session's terminal, one per session: open, `block`, the end of the program, close, the end with the session and with Mindal (see "Overlays" under Core) |
@@ -2414,12 +2414,16 @@ its own files there too.
   ended only when its creation time on that handle is the one that was told; the handles keep the numbers
   of those that have ended, so their children are still known. The console is gone by then, so its
   programs are told by the number of the process that served it (`console_of`: `NtQueryInformationProcess`,
-  `ProcessConsoleHostProcess`), which the host holds open too. `programs.rs` chooses them from a process
-  table. On macOS and Linux `Killer` ends the program for a HANGUP with `kill`: `targets` names the groups that
-  are certainly its own, and the lock of `Held` keeps the program from being waited for between that
+  `ProcessConsoleHostProcess`), which the host holds open too. Windows keeps that number after a close, so
+  one that is older than this server may have it from an earlier console: it counts only when the console
+  lists it (`in_console`). `programs.rs` chooses them from a process table. At its end the host waits for the
+  process that serves the console, and ends it after half a second (`Killer::finish`).
+  On macOS and Linux `Killer` ends the program for a HANGUP with `kill`: `targets` names the groups that
+  are certainly its own (the one in the foreground when a living process of it is in the program's session:
+  `sessions_in` asks `proc_listpids` or `/proc`; its leader may have ended, as in a pipeline), and the lock of `Held` keeps the program from being waited for between that
   choice and the signals. After a hangup, a program that ended while its former foreground group goes on stays a zombie, so
   that the session's number stays its own. `mindal-host --end <pid> <ms since 1970>` (Windows) ends a process only when it was there at
-  that time, and exits with 1 when it cannot tell. `socket/` listens: a Unix socket or a named pipe that only the user can open.
+  that time, and exits with 1 when it cannot tell; `--created <pid>…` prints when each that runs was made (for tests). `socket/` listens: a Unix socket or a named pipe that only the user can open.
 - Mindal's side of `mindal-host` (`src/core/session-backend.ts`; `SessionHost` is its only user):
   - `HostBackend.start` copies the program into the data folder once per run of Mindal
     (`copyHostProgram`: `<dataDir>/host/<hash of the content>/`, written beside its place and
@@ -2532,7 +2536,11 @@ tests/
                         bundled CLI against it; `leave(signal)` lets the programs go on, `stop()` ends them
   host-process.ts       `startHost()` / `startHostFrom()`: the real `mindal-host` as a process;
                         `HostClient`: a client that keeps every frame and sends anything; `readPid()`,
-                        `parsePid()`, `isAlive()`
+                        `parsePid()`
+  processes.ts          `TestProcesses`: the processes that a test asks about or ends, each noted with its
+                        start (on Windows asked through `mindal-host --created`, and ended with
+                        `--end`), so that no later one with its PID is taken for it; `removeFolder()`:
+                        waits until nobody holds a test's folder, and says on Windows who does
   fake-backend.ts       `FakeBackend`, a `SessionBackend` without processes: a test says what a
                         session's program does (`FakeProcess`)
   machine.ts            `Machine`: a data folder with a `FakeBackend`, on which one core after the other runs
@@ -2697,7 +2705,7 @@ The rules on isolation and on processes that a test leaves behind are in `AGENTS
   the test's own. `stubMessageBox(app, response)` replaces `dialog.showMessageBox` in main and records
   the questions (`askedQuestions(app)`); with null the question stands until `answerQuestion(app,
   button)`: 0 Leave Running, 1 Stop, 2 Cancel. A test that quits while a program runs and does not
-  replace the message box waits for ever. What stays or goes is checked by PID; `endHosts()` ends
+  replace the message box waits for ever. What stays or goes is checked with `TestProcesses`; `endHosts()` ends
   what a test left running. What counts as running, with real shells on every OS:
   `tests/integration/quit.test.ts`.
 - Overlay tests: `tests/unit/overlays.test.ts` over a `Machine` (the overlay's program is

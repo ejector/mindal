@@ -492,6 +492,8 @@ impl Session {
             }
         }
         if kind == to_host::HANGUP {
+            // Nothing at all is as good as `{}`.
+            let payload = if payload.is_empty() { b"{}" } else { payload };
             let Ok(hangup) = serde_json::from_slice::<protocol::Hangup>(payload) else { return false };
             // Before the terminal closes: it knows what is in the foreground.
             guard.killer.iter().filter(|_| hangup.kill).for_each(Killer::kill);
@@ -665,6 +667,8 @@ impl Session {
         state.ending = true;
         drop(state);
         self.hang_up();
+        let killer = self.lock().killer.take();
+        killer.iter().for_each(Killer::finish);
         // Nothing else may write a file from here on, and nothing is left half written.
         let _state = self.when_saved(self.lock());
         self.remove_files();

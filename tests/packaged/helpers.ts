@@ -8,9 +8,13 @@ import { DEFAULT_ROWS } from '../../src/core/session-host';
 import type { Session } from '../../src/core/types';
 import { launchApp, repoRoot, sessionRow, stubMessageBox, terminalSize, terminalText, windows, type LaunchedApp } from '../e2e/helpers';
 import { until } from '../host-process';
+import { TestProcesses } from '../processes';
 import { sanitizedEnv } from '../test-env';
 
 export const release = join(repoRoot, 'release');
+
+/** What the tests look at by PID: an agent's program and the process of its session. */
+export const processes = new TestProcesses();
 
 /** The answers to the quit question. */
 export const [LEAVE, STOP] = [0, 1];
@@ -151,12 +155,14 @@ if (reports) report(1);
     await expect(window.locator('.session.selected')).toContainText(name);
     await expect.poll(async () => (await terminalSize(window, id))?.rows, 'it has the size of the window').not.toBe(DEFAULT_ROWS);
     writeFileSync(join(home, `${name}.go`), '');
+    processes.note(pid, { commandLine: 'agent.cjs' });
     return new Agent(dataDir, name, id, pid);
   }
 
-  /** The PID of the process that holds its session. */
+  /** The PID of the process that holds its session, which runs. */
   get hostPid(): number {
-    return (JSON.parse(readFileSync(join(this.dataDir, 'hosts', `${this.id}.json`), 'utf8')) as { pid: number }).pid;
+    const { pid } = JSON.parse(readFileSync(join(this.dataDir, 'hosts', `${this.id}.json`), 'utf8')) as { pid: number };
+    return processes.note(pid, { commandLine: this.id });
   }
 
   calls(): Call[] {

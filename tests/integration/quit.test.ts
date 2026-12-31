@@ -1,14 +1,15 @@
 // Quitting while programs run, with real shells and processes on all systems: what counts as
 // running (`Core.programsToLose`), and that Stop leaves none of it behind and Leave Running all.
 // Which processes there are is asked by PID.
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
 import type { Session } from '../../src/core/protocol';
-import { hostBackend, isAlive, readPid, until } from '../host-process';
+import { hostBackend, readPid, until } from '../host-process';
 import { checkHostsEnded, endHosts, leftovers } from '../leftovers';
+import { removeFolder, TestProcesses } from '../processes';
 import { sanitizedEnv } from '../test-env';
 
 const windows = process.platform === 'win32';
@@ -19,12 +20,14 @@ writeFileSync(program, "const [, , name, hangup] = process.argv;\nif (hangup) pr
 let counter = 0;
 let cores: Core[] = [];
 let dataDir = '';
+const processes = new TestProcesses();
 
 afterEach(async () => {
   for (const core of cores.splice(0)) await core.shutdown();
   if (existsSync(dataDir)) await endHosts(dataDir);
+  await processes.endAll();
 });
-afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+afterAll(() => removeFolder(root));
 
 /** Without a folder: on a new one. */
 async function start(at?: string): Promise<Core> {
@@ -53,6 +56,8 @@ async function open(core: Core, shell?: string): Promise<string> {
   return id;
 }
 
+/** The PID of a session's shell. */
+const shellOf = (core: Core, id: string): number => processes.note(core.host.get(id)!.pid);
 const read = (core: Core, id: string): Promise<string> => core.host.get(id)!.readText();
 const atPrompt = (core: Core, id: string): Promise<unknown> => until('the prompt is there', async () => PROMPT.test(await read(core, id)), 60_000);
 
@@ -63,15 +68,15 @@ async function type(core: Core, id: string, line: string): Promise<void> {
 
 /** The file of a program that a test starts, and its PID once it runs. */
 const newName = (): string => join(root, `p${++counter}`);
-const pidOf = (name: string): Promise<number> => until('the program runs', () => readPid(`${name}.pid`), 60_000);
+const pidOf = async (name: string): Promise<number> => processes.note(await until('the program runs', () => readPid(`${name}.pid`), 60_000), { commandLine: name });
 const command = (name: string, ...more: string[]): string => ['node', program, name, ...more].map((word) => (word === 'node' ? word : `"${word}"`)).join(' ');
 
 /** Stop: none of these processes is there afterwards, nor any that belongs to the data folder. */
 async function expectStopped(core: Core, pids: number[]): Promise<void> {
-  expect(pids.filter(isAlive)).toEqual(pids);
+  expect(processes.alive(pids)).toEqual(pids);
   await quit(core, 'stop');
   // On Windows a process that was ended may be there for another moment.
-  await until('they are gone', () => pids.every((pid) => !isAlive(pid)), windows ? 5000 : 100);
+  await processes.untilEnded(pids, windows ? 5000 : 100);
   checkHostsEnded(dataDir);
   expect(await leftovers(dataDir)).toEqual([]);
 }
@@ -82,7 +87,7 @@ describe('a quit', () => {
     const ids = [core.model.listSessions()[0]!.id, await open(core)];
     await atPrompt(core, ids[0]!);
     expect([...(await core.programsToLose())]).toEqual([]);
-    await expectStopped(core, ids.map((id) => core.host.get(id)!.pid!));
+    await expectStopped(core, ids.map((id) => shellOf(core, id)));
     // They are restored, as after every quit.
     const next = await start(dataDir);
     expect(next.model.listSessions().map((s) => [s.id, s.state])).toEqual(ids.map((id) => [id, 'running']));
@@ -97,15 +102,15 @@ describe('a quit', () => {
     await type(core, busy, command(name));
     const pid = await pidOf(name);
     expect([...(await core.programsToLose())]).toEqual([[busy, 'node']]);
-    const pids = [pid, core.host.get(idle)!.pid!, core.host.get(busy)!.pid!];
+    const pids = [pid, shellOf(core, idle), shellOf(core, busy)];
     await quit(core, 'leave');
-    expect(pids.map(isAlive)).toEqual([true, true, true]);
+    expect(processes.alive(pids)).toEqual(pids);
     const next = await start(dataDir);
     expect(await read(next, busy)).not.toContain('──');
     // What it is now, not what it was.
     expect([...(await next.programsToLose())]).toEqual([[busy, 'node']]);
     await next.host.get(busy)!.press('ctrl+c');
-    await until('it has ended', () => !isAlive(pid));
+    await processes.untilEnded([pid]);
     await atPrompt(next, busy);
     await until('nothing runs', async () => (await next.programsToLose()).size === 0);
     await expectStopped(next, pids.slice(1));
@@ -149,9 +154,9 @@ describe('a quit', () => {
     await type(core, id, "zmodload zsh/zpty; zpty worker 'while read line; do :; done'; echo made");
     await until('it is there', async () => /^made$/m.test(await read(core, id)));
     await until('nothing runs', async () => (await core.programsToLose()).size === 0);
-    const shell = core.host.get(id)!.pid!;
+    const shell = shellOf(core, id);
     const worker = (await leftovers('zsh -f', 0)).find((entry) => entry.ppid === shell);
-    expect(worker).toBeDefined();
+    processes.note(worker?.pid, { parent: shell });
     await type(core, id, "zpty other 'sleep 600; true'");
     await until('something runs', async () => (await core.programsToLose()).get(id));
     await expectStopped(core, [shell, worker!.pid]);
@@ -206,24 +211,21 @@ describe('a quit', () => {
       writeFileSync(starter, `require('child_process').spawn('node', [${JSON.stringify(program)}, ${JSON.stringify(apart)}], { detached: true, stdio: 'ignore' }).unref();\n`);
       await type(core, id, `node "${starter}"`);
       const servers = [await pidOf(apart)];
-      try {
-        await until('its starter has ended', async () => (await core.programsToLose()).size === 0);
-        // Neither one with a window of its own, nor one that has windows and no console.
-        const windowed = newName();
-        await type(core, id, `start "" /min cmd.exe /d /c ${command(windowed)}`);
-        servers.push(await pidOf(windowed));
-        const script = `${newName()}.vbs`;
-        writeFileSync(script, 'WScript.Sleep 120000');
-        await type(core, id, `start "" wscript.exe "${script}"`);
-        servers.push(await until('it is there', async () => (await leftovers(script, 0)).find((entry) => /wscript/i.test(entry.commandLine))?.pid));
-        await type(core, id, `start /b ${command(name)}`);
-        const pid = await pidOf(name);
-        expect([...(await core.programsToLose())]).toEqual([[id, 'node']]);
-        await expectStopped(core, [pid]);
-        expect(servers.map(isAlive)).toEqual([true, true, true]);
-      } finally {
-        for (const pid of servers) process.kill(pid);
-      }
+      await until('its starter has ended', async () => (await core.programsToLose()).size === 0);
+      // Neither one with a window of its own, nor one that has windows and no console.
+      const windowed = newName();
+      await type(core, id, `start "" /min cmd.exe /d /c ${command(windowed)}`);
+      servers.push(await pidOf(windowed));
+      const script = `${newName()}.vbs`;
+      writeFileSync(script, 'WScript.Sleep 120000');
+      await type(core, id, `start "" wscript.exe "${script}"`);
+      const windowless = await until('it is there', async () => (await leftovers(script, 0)).find((entry) => /wscript/i.test(entry.commandLine)));
+      servers.push(processes.note(windowless.pid, windowless));
+      await type(core, id, `start /b ${command(name)}`);
+      const pid = await pidOf(name);
+      expect([...(await core.programsToLose())]).toEqual([[id, 'node']]);
+      await expectStopped(core, [pid]);
+      expect(processes.alive(servers)).toEqual(servers);
     }, 90_000);
 
     it("tells an idle Git Bash from one with a job", async () => {

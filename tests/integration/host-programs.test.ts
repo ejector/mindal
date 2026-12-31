@@ -5,16 +5,15 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
-import { HOST_PROGRAM, isAlive, parsePid, until } from '../host-process';
+import { HOST_PROGRAM, parsePid, until } from '../host-process';
+import { TestProcesses } from '../processes';
 import { sanitizedEnv } from '../test-env';
 
 const run = promisify(execFile);
 const env = sanitizedEnv();
-const started: number[] = [];
+const processes = new TestProcesses();
 
-afterEach(() => {
-  for (const pid of started.splice(0)) if (isAlive(pid)) process.kill(pid);
-});
+afterEach(() => processes.endAll());
 
 /** An idle shell in a console of its own without a window. */
 const shell = (): ChildProcess => spawn('cmd.exe', ['/d'], { env, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
@@ -47,10 +46,10 @@ describe.runIf(process.platform === 'win32')('mindal-host on Windows', () => {
     starter.stdout!.on('data', (data: Buffer) => (output += data.toString()));
     await once(starter, 'exit');
     const stranger = await until('its PID is there', () => parsePid(output));
-    started.push(stranger);
+    processes.note(stranger);
 
     const { pid, stdin } = shell();
-    started.push(pid!);
+    processes.note(pid);
     // One in the shell's console, which starts another in a hidden one and stays.
     const job = Buffer.from(`${START_HIDDEN}; Start-Sleep 600`, 'utf16le').toString('base64');
     stdin!.write(`start /b powershell.exe -NoProfile -NonInteractive -EncodedCommand ${job}\r\n`);
@@ -61,7 +60,8 @@ describe.runIf(process.platform === 'win32')('mindal-host on Windows', () => {
       const second = found.find((one) => one.name === 'ping.exe');
       return first && second ? { first, second } : null;
     });
-    started.push(first.pid, second.pid);
+    processes.note(first.pid);
+    processes.note(second.pid);
     expect([first.parent, second.parent]).toEqual([pid, first.pid]);
     expect((await programs(pid!)).map((one) => one.pid)).not.toContain(stranger);
     // The system says the same of the times.
@@ -72,13 +72,13 @@ describe.runIf(process.platform === 'win32')('mindal-host on Windows', () => {
   it('ends a process only when it was there at the time it is told', async () => {
     const before = Date.now() - 60_000;
     const { pid } = shell();
-    started.push(pid!);
+    processes.note(pid);
     const end = (time: number): Promise<number> => run(HOST_PROGRAM, ['--end', String(pid), String(time)], { env }).then(() => 0, (error: { code: number }) => error.code);
     // As if another process had had its PID a minute ago.
     expect(await end(before)).toBe(1);
-    expect(isAlive(pid!)).toBe(true);
+    expect(processes.isAlive(pid!)).toBe(true);
     expect(await end(Date.now())).toBe(0);
-    await until('it is gone', () => !isAlive(pid!));
+    await processes.untilEnded([pid!]);
     // There is none any more.
     expect(await end(Date.now())).toBe(0);
   });
