@@ -5,7 +5,8 @@
 // the terminal, and Close Session's key; the search, also from the strip, in a collapsed file and
 // for a word made of the page's own keys, closed at its match and opened again without moving; the
 // command again, in the same page with the reader's place and choices, also without the reader's file
-// or line and in a hidden session; what is refused; the page's isolation; a narrow split, a session
+// or line and in a hidden session, also over two runs there; a diff that the page fails on; what is
+// refused; the page's isolation; a narrow split, a session
 // hidden while its diff arrives, and the last line in reach with a larger font. Selecting by
 // dragging, also beyond the view's edge, by a click and Shift+click, by a double click and Select All,
 // in one and two columns: the code alone is copied, also once its rows are out of view, over a
@@ -337,7 +338,7 @@ test('leaves the view at the match when the search closes, and where it is when 
   const there = (await view(frame)).lines;
   await window.keyboard.press('Escape');
   await expect(field).toBeHidden();
-  await window.waitForTimeout(300);
+  await frames(frame, 30);
   expect((await view(frame)).lines).toEqual(there);
   await window.keyboard.press('Home');
   await find(window);
@@ -347,7 +348,7 @@ test('leaves the view at the match when the search closes, and where it is when 
   const clicked = (await view(frame)).lines;
   await window.keyboard.press('Escape');
   await expect(field).toBeHidden();
-  await window.waitForTimeout(300);
+  await frames(frame, 30);
   expect((await view(frame)).lines).toEqual(clicked);
 
   // Opened again: the last text is marked and the view stays, a collapsed file too, until a step.
@@ -357,7 +358,7 @@ test('leaves the view at the match when the search closes, and where it is when 
   await find(window);
   await expect(field).toHaveValue('other119');
   await expect(count).toHaveText('1 of 1');
-  await window.waitForTimeout(300);
+  await frames(frame, 30);
   expect((await view(frame)).files[0]).toBe('▸ src/one.ts');
   await window.keyboard.press('Enter');
   await showsMatch("const other119 = compute(119, 'text');");
@@ -445,6 +446,79 @@ test('stays near the reader’s place when a second run has lost their file or l
   await window.locator('.session').first().click();
   await expect.poll(async () => (await view(frame)).lines[0]).toBe("const value135 = compute(135, 'text');");
   expect((await view(frame)).files[0]).toBe('src/one.ts');
+});
+
+test('stays at the reader’s place over two runs in a hidden session, the first of which lost their file', async () => {
+  const { window, dataDir, id } = await start();
+  const [one, two] = [changedFile('src/one.ts', every20(10)), changedFile('src/two.ts', every20(10), 'other')];
+  const later = changedFile('src/zz.ts', every20(30), 'later');
+  const oneEnd = "const value205 = compute(205, 'text');";
+  const frame = await open(window, dataDir, id, one + two);
+  await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'other-one']);
+  /** Runs the command and waits until the page has taken the diff. */
+  const run = async (diff: string): Promise<void> => {
+    expect((await viewDiff(dataDir, id, diff)).code).toBe(0);
+    const files = diff.split('diff --git ').length - 1;
+    const added = diff.split('\n+  return').length - 1;
+    await expect.poll(() => frame.evaluate(() => document.querySelector('.show-files')!.textContent)).toMatch(new RegExp(`^${files} files?\\+${added}−`));
+  };
+  const runs = async (...diffs: string[]): Promise<void> => {
+    await sessionRow(window, 'other-one').click();
+    await expect(window.locator(`.pane[data-session="${id}"]`)).toBeHidden();
+    for (const diff of diffs) await run(diff);
+    await window.locator('.session').first().click();
+    await expect(window.locator(`.pane[data-session="${id}"]`)).toBeVisible();
+  };
+  const goToEnd = async (diff: string, changes: number): Promise<void> => {
+    await run(diff);
+    await frame.locator('#diff').click({ position: { x: 700, y: 300 } });
+    await window.keyboard.press('End');
+    await expect.poll(() => at(frame)).toBe(`${changes} of ${changes}`);
+  };
+
+  // Behind the file before theirs: with another one before it, and with one after it.
+  await goToEnd(one + two, 20);
+  await runs(one, changedFile('src/zero.ts', every20(10), 'zero') + one);
+  await expect.poll(async () => (await view(frame)).lines.at(-1)).toBe(oneEnd);
+  expect(await at(frame)).toBe('20 of 20');
+  await goToEnd(one + two, 20);
+  await runs(one, one + later);
+  await expect.poll(async () => (await view(frame)).lines.at(-1)).toBe(oneEnd);
+  expect(await at(frame)).toBe('10 of 40');
+
+  // That file is gone too: at the start of the one after it, over a third run too.
+  await goToEnd(one + two, 20);
+  await runs(one, one + later, changedFile('src/a.ts', every20(3), 'first') + later);
+  await expect.poll(() => view(frame)).toMatchObject({ at: '3 of 33', files: ['src/zz.ts'] });
+
+  // No file of the reader's diff is left: at the start, whatever comes first then.
+  await goToEnd(one + two, 20);
+  await runs(later, changedFile('src/a.ts', every20(3), 'first') + later);
+  await expect.poll(() => view(frame)).toMatchObject({ at: '33 changes', files: ['src/a.ts'] });
+});
+
+test('says on the page that a diff could not be shown, and shows the command’s next run', async () => {
+  const { window, dataDir, id } = await start();
+  const frame = await open(window, dataDir, id, LONG);
+  // The next answer to `?diff` is one that the page fails on, the one after it does not come.
+  await frame.evaluate(() => {
+    const { fetch } = globalThis;
+    const answers = [() => Promise.resolve({ ok: true, text: () => Promise.resolve(null) } as unknown as Response), () => Promise.reject(new Error('no answer'))];
+    globalThis.fetch = (...request) => (request[0] === '?diff' ? answers.shift() : undefined)?.() ?? fetch(...request);
+  });
+  expect((await viewDiff(dataDir, id, SMALL, '--title', 'Small')).code).toBe(0);
+  await expect(frame.locator('#failure')).toHaveText(/^This diff could not be shown: ./);
+  await expect(frame.locator('#diff')).toBeHidden();
+  await expect(frame.locator('header')).toBeHidden();
+  await screenshot(window, 'view-diff-failure');
+
+  // The diff before it, whose text the page had last.
+  expect((await viewDiff(dataDir, id, LONG)).code).toBe(0);
+  await expect(frame.locator('#failure')).toBeHidden();
+  await expect(frame.locator('.show-files')).toHaveText(/^3 files/);
+  await expect.poll(async () => (await view(frame)).lines.length).toBeGreaterThan(10);
+  await window.keyboard.press(']');
+  await expect.poll(() => at(frame)).toBe('1 of 30');
 });
 
 test('shows the diff of a second run in the same page, at the same place and with the same choices', async () => {
@@ -789,7 +863,7 @@ async function characters(frame: Frame, text: string, side = ''): Promise<Box[]>
 /** Which characters begin a further row of a wrapped line. */
 const rowStarts = (boxes: Box[]): number[] => boxes.flatMap((box, i) => (i > 0 && box.y > boxes[i - 1]!.y + box.height / 2 ? [i] : []));
 
-/** Runs the page for some frames, in which a held mouse would scroll it. */
+/** Runs the page for some frames, in which the library, or a held mouse, would scroll it. */
 const frames = (frame: Frame, count: number): Promise<void> =>
   frame.evaluate(async (left) => {
     for (; left > 0; left--) await new Promise((resolve) => requestAnimationFrame(resolve));

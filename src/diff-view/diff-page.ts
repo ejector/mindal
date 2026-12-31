@@ -138,19 +138,33 @@ const selection: DiffSelection = new DiffSelection(root, view, { headerHeight: (
 
 /** Where to scroll once the page has a size: the library ignores a scroll while its session is hidden. */
 let wanted: CodeViewScrollTarget | null = null;
+let awaitsFrame = false;
 
 function scrollWhenShown(target: CodeViewScrollTarget): void {
-  if (root.clientHeight > 0) view.scrollTo(target);
-  else wanted = target;
+  if (root.clientHeight > 0) {
+    view.scrollTo(target);
+    return;
+  }
+  wanted = target;
+  if (!awaitsFrame) requestAnimationFrame(scrollInFrame);
+  awaitsFrame = true;
 }
 
-// Made before the library's own observer (`view.setup`), so that its first drawing is at the place.
-new ResizeObserver(() => {
-  if (!wanted || root.clientHeight === 0) return;
-  movedByPage = true;
-  view.scrollTo(wanted);
+/**
+ * A hidden page draws no frames: the next one comes when the session is shown. A `ResizeObserver`
+ * would not tell, as it compares the sizes of drawn frames, which are the same before and after.
+ */
+function scrollInFrame(): void {
+  awaitsFrame = false;
+  const target = wanted;
   wanted = null;
-}).observe(root);
+  if (!target) return;
+  scrollWhenShown(target);
+  if (wanted) return;
+  movedByPage = true;
+  // The library may have drawn in this frame already, at another place.
+  view.render(true);
+}
 
 /** Has the library lay the text out by the page's choices and font; it keeps the line at the view's top. */
 function applyOptions(): void {
@@ -191,14 +205,25 @@ function collapsedChanged(): void {
   showChange();
 }
 
+/** Where the view goes when the reader's file is gone: to a file's start, behind the last file, or to the diff's start. */
+function targetWithoutFile({ file, line }: LinePlace): CodeViewScrollTarget {
+  if (file === 0 && line === 0) return { type: 'position', position: 0 };
+  // By the file and not as the diff's end, which another diff may move before the session is shown.
+  const { id } = files[file]!;
+  return line === 0 ? { type: 'item', id, align: 'start' } : { type: 'item', id, align: 'end', offset: FILE_GAP };
+}
+
 /** Shows a diff, the first one or another one in its place. */
 function show(next: string): void {
   if (next === text) return;
+  const taken = diffFiles(next);
   const before = files;
-  const anchor = view.captureScrollAnchor();
+  // The library keeps its line while the session is hidden, but has no place once the reader's file
+  // was gone with none after it: where the page has yet to go is the reader's place then.
+  const postponed = wanted?.type === 'item' || wanted?.type === 'position' ? wanted : null;
+  const anchor = postponed ?? view.captureScrollAnchor();
   wanted = null;
-  text = next;
-  files = diffFiles(next);
+  files = taken;
   const ids = new Set(files.map(({ id }) => id));
   for (const id of collapsed) if (!ids.has(id)) collapsed.delete(id);
   movedByPage = true;
@@ -217,11 +242,8 @@ function show(next: string): void {
   }
   if (anchor.type !== 'position' && !ids.has(anchor.id)) {
     const gone = before.findIndex(({ id }) => id === anchor.id);
-    const { file: index, line } = placeWithoutFile(before, gone, files);
-    if (!before.slice(gone).some(({ id }) => ids.has(id))) {
-      scrollWhenShown(line === 0 ? { type: 'item', id: files[index]!.id, align: 'start' } : { type: 'position', position: Infinity });
-    }
-  }
+    if (postponed || !before.slice(gone).some(({ id }) => ids.has(id))) scrollWhenShown(targetWithoutFile(placeWithoutFile(before, gone, files)));
+  } else if (postponed) scrollWhenShown(postponed);
   const sum = (count: (file: DiffFile) => number): number => files.reduce((total, each) => total + count(each), 0);
   bar.showFiles(files.length, sum(({ added }) => added), sum(({ removed }) => removed));
   list.replace(before, files);
@@ -230,6 +252,25 @@ function show(next: string): void {
   // At the diff's top the reader stays at its top, whatever file comes first now.
   if (anchor.type === 'position' && anchor.position === 0 && files[0]?.id !== before[0]?.id) steps.moved(DIFF_START);
   showChange();
+  text = next;
+}
+
+/** Shows a diff or, when that fails, says so in its place: the one before would stand under the new title. */
+function showOrSay(next: string): void {
+  const { classList } = document.body;
+  const failed = classList.contains('failed');
+  classList.remove('failed');
+  try {
+    show(next);
+    // What is hidden loses the keyboard.
+    if (failed && document.hasFocus()) focusText();
+  } catch (error) {
+    console.error(error);
+    // Whatever diff comes next is shown, also the one before.
+    text = '';
+    document.getElementById('failure')!.textContent = `This diff could not be shown: ${error instanceof Error ? error.message : String(error)}`;
+    classList.add('failed');
+  }
 }
 
 // -------------------------------------------------------------------------------------------
@@ -537,8 +578,10 @@ async function follow(info: DiffInfo): Promise<void> {
   if (info.revision === revision) return;
   const response = await fetch('?diff', { cache: 'no-store' });
   if (!response.ok) return;
-  show(await response.text());
+  const next = await response.text();
+  // One try for each run of the command: the same text would fail again.
   revision = info.revision;
+  showOrSay(next);
 }
 
 let asking = false;
@@ -551,6 +594,9 @@ async function poll(): Promise<void> {
     // The viewer is closed.
     if (response.status === 404) clearInterval(timer);
     else if (response.ok) await follow((await response.json()) as DiffInfo);
+  } catch (error) {
+    // The next poll asks again.
+    console.error(error);
   } finally {
     asking = false;
   }
@@ -561,5 +607,6 @@ applyLook(start.look);
 bar.showChoices(twoColumns, wrapping);
 view.setup(root);
 if (document.hasFocus()) focusText();
-void follow(start);
+// A poll asks again for what did not come.
+follow(start).catch(console.error);
 const timer = setInterval(() => void poll(), POLL_MS);

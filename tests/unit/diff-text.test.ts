@@ -134,6 +134,22 @@ describe('diffProblem', () => {
     expect(diffProblem(`Submodule sub is updated\n\n${short}`)).toBeNull();
   });
 
+  it('refuses the files that diff -r only names, in any place, and leaves git’s own lines and messages alone', () => {
+    const plain = 'diff -ru old/a new/a\n--- old/a\t2026-01-01\n+++ new/a\t2026-01-02\n@@ -1 +1 @@\n-x\n+y\n';
+    const binaryGit = 'diff --git a/i.png b/i.png\nindex 1..2 100644\nBinary files a/i.png and b/i.png differ\n';
+    for (const line of ['Only in new: c', 'Only in old/my dir: d.txt', 'Binary files old/logo.png and new/logo.png differ']) {
+      for (const text of [`${plain}${line}\n`, `${plain}${line}`, `${line}\n${plain}`, `${plain}${line}\r\n${plain}`, `${DIFF}${line}\n`, `${binaryGit}${line}\n`]) {
+        expect(diffProblem(text), text).toMatch(/diff -r.*git diff --no-index <old folder> <new folder>/);
+      }
+      // A message before git's files, and a changed line.
+      expect(diffProblem(`commit 1\n\n${line}\n\n${DIFF}`)).toBeNull();
+      expect(diffProblem(`${DIFF}\ncommit 2\n\n    ${line}\n\n${DIFF}`)).toBeNull();
+      expect(diffProblem(DIFF.replace(' one', ` ${line}`))).toBeNull();
+    }
+    expect(diffProblem(`${DIFF}${binaryGit}${binaryGit}${DIFF}`)).toBeNull();
+    expect(diffProblem(`${plain}diff -ru old/b new/b\n${plain.slice(plain.indexOf('---'))}`)).toBeNull();
+  });
+
   it('refuses files of an unfinished merge named without their changes', () => {
     for (const text of ['* Unmerged path x.ts\n', `${DIFF}* Unmerged path my x.ts\n`]) {
       expect(diffProblem(text)).toMatch(/unfinished merge.*git diff HEAD/);

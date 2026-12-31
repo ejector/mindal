@@ -71,8 +71,7 @@ const PLAIN_FILE = /--- [^\n]*\n\+\+\+ [^\n]*\n@@ -\d/y;
 
 /** Whether a file's part of a diff that git did not make (`diff -u`) starts at this line. */
 export function plainFileAt(text: string, start: number): boolean {
-  PLAIN_FILE.lastIndex = start;
-  return PLAIN_FILE.test(text);
+  return matchesAt(PLAIN_FILE, text, start);
 }
 
 /** A colour code before a header, a hunk's `@@` or a changed line: in a plain diff no such line begins with one. */
@@ -118,6 +117,10 @@ const UNMERGED =
   'the input names a file of an unfinished merge without its changes ("* Unmerged path"), which cannot be shown. ' +
   'Compare the working tree with the last commit: git diff HEAD.';
 
+const NOT_SHOWN =
+  'the input has lines of diff -r that name files without their changes ("Only in ...", "Binary files ... differ"), which cannot be shown. ' +
+  'Compare the folders with git: git diff --no-index <old folder> <new folder>.';
+
 const UNREADABLE =
   'a hunk of the diff does not have the removed and added lines that its "@@" line counts, so it cannot be shown. ' +
   'Pass the whole output of git diff, without --word-diff or --color-words, and do not cut or edit it.';
@@ -125,12 +128,20 @@ const UNREADABLE =
 /** What git writes for a submodule under `diff.submodule=log` or `diff`, in place of a file's header. */
 const SUBMODULE_LINE = /Submodule .+ (?:contains (?:untracked|modified) content|[0-9a-f]{4,}\.{2,3}[0-9a-f]{4,}(?: \([^)\n]*\))?:?)\r?(?:\n|$)/y;
 
+/** What `diff -r` writes for a file in one folder only, and for binary files, where git has a file's header around it. */
+const ONLY_IN = /Only in [^\n]+: [^\n]+/y;
+const BINARY_FILES = /Binary files [^\n]+ and [^\n]+ differ\r?(?:\n|$)/y;
+
+function matchesAt(pattern: RegExp, text: string, start: number): boolean {
+  pattern.lastIndex = start;
+  return pattern.test(text);
+}
+
 /** What an `outside` line shows to be left out of the page; null for any other line. */
 function lineProblem(text: string, start: number): string | null {
   if (text.startsWith('diff --cc ', start) || text.startsWith('diff --combined ', start) || text.startsWith('@@@', start)) return COMBINED;
   if (text.startsWith('* Unmerged path ', start)) return UNMERGED;
-  SUBMODULE_LINE.lastIndex = start;
-  return SUBMODULE_LINE.test(text) ? SUBMODULE : null;
+  return matchesAt(SUBMODULE_LINE, text, start) ? SUBMODULE : null;
 }
 
 /** Why the page cannot show this text; null when it can. */
@@ -138,12 +149,30 @@ export function diffProblem(text: string): string | null {
   if (text.trim() === '') return EMPTY;
   let files = false;
   let problem: string | null = null;
+  let inGitHeader = false;
+  // Whether a line before the first file looks like one of `diff -r`: before git's files it is a message's.
+  let namedBefore = false;
   walkDiff(
     text,
-    (start, _end, kind) => {
-      if (kind !== 'outside' || problem) return;
+    (start, end, kind) => {
+      if (kind !== 'outside' || isBlank(text, start, end)) {
+        inGitHeader = false;
+        return;
+      }
+      if (problem) return;
       problem = lineProblem(text, start);
-      files ||= text.startsWith('diff --git ', start) || plainFileAt(text, start);
+      const git = text.startsWith('diff --git ', start);
+      const plain = !git && plainFileAt(text, start);
+      inGitHeader ||= git;
+      const binary = matchesAt(BINARY_FILES, text, start);
+      if ((binary && !inGitHeader) || matchesAt(ONLY_IN, text, start)) {
+        if (files) problem ??= NOT_SHOWN;
+        else namedBefore = true;
+      }
+      // In git's header it is the last line.
+      if (binary) inGitHeader = false;
+      if (plain && !files && namedBefore) problem ??= NOT_SHOWN;
+      files ||= git || plain;
     },
     (whole) => {
       // A hunk before the first file is a part of a message around the diff.

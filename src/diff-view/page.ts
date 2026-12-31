@@ -83,6 +83,9 @@ header .find { min-width: 0; }
 @container (max-width: 64em) { .finding .options { display: none; } .finding .find { margin-left: auto; } }
 @container (max-width: 54em) { .finding :is(.show-files, .steps) { display: none; } .finding .find { flex: 1; } .finding input { flex-grow: 1; } }
 @container (max-width: 15em) { .show-files, .find .count, .find button:not(:last-child) { display: none; } }
+.failed > :not(#failure) { display: none; }
+#failure { margin: 0; padding: 1em 2ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+body:not(.failed) > #failure { display: none; }
 #diff { flex: 1; min-height: 0; margin-top: -1px; overflow: auto; outline: none; container-type: inline-size; }
 .file { display: flex; align-items: center; gap: 1ch; box-sizing: border-box; height: var(--header-height); padding: 0 1.5ch; border-block: 1px solid var(--border); background: color-mix(in srgb, var(--background), var(--foreground) 6%); white-space: nowrap; user-select: none; cursor: default; }
 .fold { flex: none; width: 1ch; color: var(--muted); }
@@ -115,6 +118,7 @@ function diffPage(title: string, info: DiffInfo, nonce: string): string {
 </head>
 <body>
 <div id="diff"></div>
+<p id="failure" role="alert"></p>
 <script type="application/json" id="start">${JSON.stringify(info).replaceAll('<', '\\u003c')}</script>
 <script nonce="${nonce}">${pageScript}</script>
 </body>
