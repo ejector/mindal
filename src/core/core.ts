@@ -1386,7 +1386,13 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     return run;
   };
 
-  const dispatch = createDispatch(model, host, reportHandlers, takeReports, reopen, findShell, openViewer, () => stopping, options.onSelect);
+  const dispatchNow = createDispatch(model, host, reportHandlers, takeReports, reopen, findShell, openViewer, () => stopping, options.onSelect);
+  // Whoever has the answer to a close may rely on it: Mindal may be killed right after that.
+  const dispatch: Dispatch = async (method, params) => {
+    const result = await dispatchNow(method, params);
+    await persistence.whenSaved();
+    return result;
+  };
 
   // A command can end without OSC 133 marks (a shell without Mindal's integration, where the PTY's
   // foreground or the cached process table let `session.route` in): routed sessions (a background
