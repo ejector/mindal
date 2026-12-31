@@ -10,7 +10,7 @@ import type { Session } from '../../src/core/protocol';
 import { hostBackend, readPid, until } from '../host-process';
 import { checkHostsEnded, endHosts, leftovers } from '../leftovers';
 import { removeFolder, TestProcesses } from '../processes';
-import { sanitizedEnv } from '../test-env';
+import { homeEnv } from '../test-env';
 
 const windows = process.platform === 'win32';
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'mq-')));
@@ -33,7 +33,7 @@ afterAll(() => removeFolder(root));
 async function start(at?: string): Promise<Core> {
   dataDir = at ?? join(root, `d${++counter}`);
   mkdirSync(dataDir, { recursive: true });
-  const env = { ...sanitizedEnv(), PS1: '$ ', HOME: root, HISTFILE: '' };
+  const env = homeEnv(root, { PS1: '$ ' });
   const core = await startCore({
     backend: hostBackend(dataDir), dataDir, home: root, shellOverride: windows ? 'cmd.exe' : '/bin/bash --noprofile --norc',
     shellEnv: env, loginEnv: env, host: { killGraceMs: 300 },

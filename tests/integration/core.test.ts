@@ -13,7 +13,7 @@ import { hostBackend } from '../host-process';
 import { endHosts } from '../leftovers';
 import { TestProcesses } from '../processes';
 import { XtermScreen } from '../screen-check';
-import { sanitizedEnv } from '../test-env';
+import { homeEnv, sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
 const SHELL = '/bin/bash --noprofile --norc';
@@ -41,8 +41,8 @@ async function start(dataDir: string, extra: Partial<CoreOptions> = {}): Promise
     dataDir,
     home,
     shellOverride: SHELL,
-    shellEnv: { ...sanitizedEnv(), PS1: '$ ' },
-    loginEnv: sanitizedEnv(),
+    shellEnv: homeEnv(home, { PS1: '$ ' }),
+    loginEnv: homeEnv(home),
     now: () => fixedNow,
     host: { killGraceMs: 300 },
     ...extra,
@@ -465,10 +465,7 @@ describe.runIf(posix)('run-core (bundled)', () => {
     const dataDir = newDataDir();
     // The core captures the login environment at startup: a temp HOME and bash keep it away from
     // the developer's own shell and rc files.
-    const env: Record<string, string> = { ...sanitizedEnv(), HOME: home, SHELL: '/bin/bash', MINDAL_DATA_DIR: dataDir, MINDAL_TEST_SHELL: SHELL };
-    delete env.ZDOTDIR;
-    delete env.BASH_ENV;
-    delete env.ENV;
+    const env = homeEnv(home, { SHELL: '/bin/bash', MINDAL_DATA_DIR: dataDir, MINDAL_TEST_SHELL: SHELL });
     const child = spawn(process.execPath, [join(repoRoot, 'out', 'core', 'run-core.js')], {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],

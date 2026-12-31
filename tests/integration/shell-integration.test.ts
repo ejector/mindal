@@ -1,5 +1,6 @@
 // Shell integration, readiness, write and press against real shells: a clean bash
-// (`--noprofile --norc`), a login bash and zsh with temp HOME / ZDOTDIR, and the real login $SHELL.
+// (`--noprofile --norc`), a login bash and zsh with temp HOME / ZDOTDIR, and the login $SHELL with an empty
+// home folder.
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,7 +11,7 @@ import { SessionHost, type HostedSession, type SessionSpec } from '../../src/cor
 import { defaultShell, type ShellSpec } from '../../src/core/shell';
 import { installShellIntegration } from '../../src/core/shell-integration';
 import { hostBackend } from '../host-process';
-import { sanitizedEnv } from '../test-env';
+import { homeEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
 const hasZsh = posix && (() => {
@@ -55,7 +56,7 @@ function makeHost(shell: ShellSpec, env: Record<string, string | undefined>): Se
     backend: hostBackend(root),
     shellFor: () => ({ shell, notice: null }),
     shellEnv: env,
-    loginEnv: sanitizedEnv(),
+    loginEnv: homeEnv(join(root, 'home')),
     socket: join(root, 'mindal.sock'),
     binDir,
     shellIntegrationDir: integrationDir,
@@ -137,7 +138,7 @@ function makeHome(name: string, files: Record<string, string>): string {
 const cleanBash: ShellSpec = { file: '/bin/bash', args: ['--noprofile', '--norc'] };
 
 describe.runIf(posix)('bash with shell integration', () => {
-  const env = () => ({ ...sanitizedEnv(), HOME: makeHome('bash-home', {}), PS1: '$ ' });
+  const env = () => homeEnv(makeHome('bash-home', {}), { PS1: '$ ' });
 
   it('a write before the prompt is ready is not lost; Enter runs it', async () => {
     const s = makeHost(cleanBash, env()).start(shellSession());
@@ -179,7 +180,7 @@ describe.runIf(posix)('bash with shell integration', () => {
     const rc = makeHome('bash-lines-home', {
       '.bashrc': "PS1='$ '\nHISTCONTROL=ignorespace\nclaude() { :; }\nalias ll='echo listed'\n",
     });
-    const s = makeHost({ file: '/bin/bash', args: [] }, { ...sanitizedEnv(), HOME: rc }).start(shellSession());
+    const s = makeHost({ file: '/bin/bash', args: [] }, homeEnv(rc)).start(shellSession());
     const out = recorder(s);
     await s.whenReady();
     await run(s, 'claude --model opus "do the task"');
@@ -230,7 +231,7 @@ describe.runIf(posix)('bash with shell integration', () => {
 
   it('a login bash loads the profile, then puts the mindal folder first on PATH again', async () => {
     const home = makeHome('bash-login-home', { '.bash_profile': 'export PROFILE_LOADED=yes\nPATH=/early/bin:$PATH\nPS1="$ "\n' });
-    const s = makeHost({ file: '/bin/bash', args: ['-l'] }, { ...sanitizedEnv(), HOME: home }).start(shellSession());
+    const s = makeHost({ file: '/bin/bash', args: ['-l'] }, homeEnv(home)).start(shellSession());
     await run(s, 'echo "profile=$PROFILE_LOADED first=${PATH%%:*} login=${MINDAL_SHELL_LOGIN-unset}"');
     await waitForLine(s, (l) => l === `profile=yes first=${binDir} login=unset`);
   });
@@ -249,7 +250,7 @@ describe.runIf(posix)('bash with shell integration', () => {
 describe.runIf(hasZsh)('zsh with shell integration', () => {
   // Ubuntu's /etc/zsh/zshrc runs compinit, which on the GitHub runner finds "insecure
   // directories" and waits for a y/n answer before the first prompt; this is Ubuntu's opt-out.
-  const zshBaseEnv = () => ({ ...sanitizedEnv(), skip_global_compinit: '1' });
+  const zshBaseEnv = () => ({ ...homeEnv(join(root, 'home')), skip_global_compinit: '1' });
   function zshEnv(name: string, files: Record<string, string>) {
     const home = makeHome(`${name}-home`, {});
     const zdot = makeHome(`${name}-zdot`, files);
@@ -389,7 +390,7 @@ describe.runIf(hasFish)('fish with shell integration', () => {
       join(config, 'config.fish'),
       "set -g fish_greeting\nfunction fish_prompt; echo -n '> '; end\nfunction fish_user_key_bindings; bind \\cv 'commandline -i \\t'; end\n",
     );
-    const env = { ...sanitizedEnv(), HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
+    const env = homeEnv(home, { XDG_CONFIG_HOME: join(home, '.config') });
     const s = makeHost({ file: 'fish', args: [] }, env).start(shellSession());
     const out = recorder(s);
     await s.whenReady(20_000);
@@ -402,7 +403,7 @@ describe.runIf(hasFish)('fish with shell integration', () => {
 
 describe.runIf(posix)('the real login shell', () => {
   it('reaches readiness and runs a command', async () => {
-    const s = makeHost(defaultShell(), sanitizedEnv()).start(shellSession());
+    const s = makeHost(defaultShell(), homeEnv(makeHome('login-home', {}))).start(shellSession());
     await s.whenReady(20_000);
     await run(s, 'echo $((6*7))');
     await waitForLine(s, (l) => l === '42', 15_000);

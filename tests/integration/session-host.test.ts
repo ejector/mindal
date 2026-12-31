@@ -9,7 +9,7 @@ import { SessionHost, type HostedSession, type SessionHostOptions, type SessionS
 import { HostBackend } from '../../src/core/session-backend';
 import { HOST_PROGRAM, hostBackend } from '../host-process';
 import { TestProcesses } from '../processes';
-import { sanitizedEnv } from '../test-env';
+import { homeEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
 const root = mkdtempSync(join(tmpdir(), 'mindal-host-'));
@@ -28,8 +28,8 @@ function makeHost(options: Partial<SessionHostOptions> = {}): SessionHost {
   host = new SessionHost({
     backend: hostBackend(root),
     shellFor: () => ({ shell: { file: '/bin/bash', args: ['--noprofile', '--norc'] }, notice: null }),
-    shellEnv: { ...sanitizedEnv(), ...leaked, PS1: '$ ' },
-    loginEnv: { ...sanitizedEnv(), ...leaked, LOGIN_PROBE: 'login' },
+    shellEnv: homeEnv(join(root, 'home'), { ...leaked, PS1: '$ ' }),
+    loginEnv: homeEnv(join(root, 'home'), { ...leaked, LOGIN_PROBE: 'login' }),
     socket: join(root, 'mindal.sock'),
     binDir,
     killGraceMs: 500,

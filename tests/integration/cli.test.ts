@@ -12,7 +12,7 @@ import type { AppSettings, EventMessage, Session, SettingsState, Workspace } fro
 import { DEFAULT_SETTINGS_TEXT, SETTINGS } from '../../src/core/settings';
 import { DEFAULT_TERMINAL_FONT_FAMILY, defaultSettings, showValue } from '../../src/core/settings-table';
 import { CLI, runProcess, startRunCore, type ProcessResult, type RunCore } from '../run-core-process';
-import { claudeEnv, sanitizedEnv } from '../test-env';
+import { claudeEnv, homeEnv, sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
 // Short root: the socket path must stay below the unix limit. realpath: macOS's /private/var.
@@ -27,7 +27,7 @@ const hostShim = (path: string): string => (posix ? path : path.replace(/\\/g, '
 
 /** Runs the bundled CLI; `env` is added to a clean environment pointing at the test data folder. */
 function cli(args: string[], options: { env?: Record<string, string>; cwd?: string } = {}): Promise<ProcessResult> {
-  return runProcess(process.execPath, [CLI, ...args], { ...sanitizedEnv(), HOME: home, MINDAL_DATA_DIR: dataDir, ...options.env }, options.cwd ?? root);
+  return runProcess(process.execPath, [CLI, ...args], homeEnv(home, { MINDAL_DATA_DIR: dataDir, ...options.env }), options.cwd ?? root);
 }
 
 /** Runs the CLI with --json, expects exit 0 and returns the parsed output. */
@@ -625,7 +625,7 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
   it('shows workspaces.reordered in events, also with --workspace, and keeps the order after a restart', async () => {
     const ws = await json<Workspace>(['workspace', 'new', 'ev-a', '--cwd', home]);
     await ok(['workspace', 'new', 'ev-b', '--cwd', home]);
-    const env = { ...sanitizedEnv(), HOME: home, MINDAL_DATA_DIR: dataDir };
+    const env = homeEnv(home, { MINDAL_DATA_DIR: dataDir });
     const children = [[], ['--workspace', 'ev-b']].map((extra) => {
       const child = spawn(process.execPath, [CLI, 'events', ...extra], { env, stdio: ['ignore', 'pipe', 'pipe'] });
       const lines: string[] = [];
@@ -671,7 +671,7 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
 
   it('streams events as JSON lines', async () => {
     const ws = await json<Workspace>(['workspace', 'new', 'events-ws', '--cwd', home]);
-    const env = { ...sanitizedEnv(), HOME: home, MINDAL_DATA_DIR: dataDir };
+    const env = homeEnv(home, { MINDAL_DATA_DIR: dataDir });
     const child = spawn(process.execPath, [CLI, 'events', '--workspace', 'events-ws'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     try {
       const lines: string[] = [];

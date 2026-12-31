@@ -19,7 +19,7 @@ import { hostBackend, until, wait } from '../host-process';
 import { endHosts } from '../leftovers';
 import { removeFolder } from '../processes';
 import { CLI, runProcess, startRunCore, type ProcessResult, type RunCore } from '../run-core-process';
-import { claudeEnv, sanitizedEnv } from '../test-env';
+import { claudeEnv, homeEnv } from '../test-env';
 
 const windows = process.platform === 'win32';
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'mk-')));
@@ -106,7 +106,7 @@ describe.each(shims)('a report through %s', (_name, shell) => {
     const backend = hostBackend(dataDir);
     return (core = await startCore({
       backend, dataDir, home: at, api: true, shellOverride: windows ? 'cmd.exe' : '/bin/bash --noprofile --norc',
-      shellEnv: sanitizedEnv(), loginEnv: sanitizedEnv(), host: { killGraceMs: 300 },
+      shellEnv: homeEnv(at), loginEnv: homeEnv(at), host: { killGraceMs: 300 },
       beforeStart: async () => {
         shim = await writeCliShim({ binDir: join(dataDir, 'bin'), dataDir, runtime: process.execPath, script: CLI, host: await programForShim(backend) });
       },

@@ -11,7 +11,7 @@ import type { Session } from '../../src/core/protocol';
 import { hostBackend, parsePid, until } from '../host-process';
 import { TestProcesses } from '../processes';
 import { RUN_CORE, runProcess, startRunCore, type RunCore } from '../run-core-process';
-import { claudeEnv, sanitizedEnv } from '../test-env';
+import { claudeEnv, homeEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'ml-')));
@@ -207,7 +207,7 @@ describe('two cores that take the same sessions', () => {
     const start = (): Promise<Core> =>
       startCore({
         backend: hostBackend(dataDir), dataDir, home: at, shellOverride: posix ? '/bin/bash --noprofile --norc' : 'cmd.exe',
-        shellEnv: sanitizedEnv(), loginEnv: sanitizedEnv(), host: { killGraceMs: 300 },
+        shellEnv: homeEnv(at), loginEnv: homeEnv(at), host: { killGraceMs: 300 },
       });
     const first = await start();
     const { id } = first.model.listSessions()[0]!;
