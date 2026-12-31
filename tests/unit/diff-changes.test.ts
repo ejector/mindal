@@ -259,5 +259,6 @@ describe('lineOf and wordAt', () => {
     expect(word('a === b', 3)).toBe('===');
     expect(word('слово дело', 7)).toBe('дело');
     expect(word('ab', 2)).toBe('');
+    expect(wordAt('ab', 9)).toEqual([2, 2]);
   });
 });

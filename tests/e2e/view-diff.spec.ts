@@ -9,7 +9,8 @@
 // hidden while its diff arrives, and the last line in reach with a larger font. Selecting by
 // dragging, also beyond the view's edge, by a click and Shift+click, by a double click and Select All,
 // in one and two columns: the code alone is copied, also once its rows are out of view, over a
-// collapsed file and after the command's next run (screenshots of both).
+// collapsed file and after the command's next run (screenshots of both). A line by a triple click, a
+// cut line with its end, wrapped lines; a click selects nothing, and a drag scrolls from inside the edges.
 import { expect, test, type Frame, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import { ansiColor, DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
@@ -739,4 +740,166 @@ test('keeps a selection in two columns on the side it began on', async () => {
   await window.keyboard.press('s');
   await expect.poll(async () => (await view(frame)).twoColumns).toBe(false);
   await expect.poll(() => highlighted(frame)).toBe('');
+});
+
+/** A line that is cut on the page, with a word every few characters. */
+const CUT_LINE = `const long = ${Array.from({ length: 200 }, (_, i) => `name${i}`).join(' + ')};`;
+const WITH_CUT_LINE = `diff --git a/src/long.ts b/src/long.ts
+index 1111111..2222222 100644
+--- a/src/long.ts
++++ b/src/long.ts
+@@ -1,4 +1,4 @@
+ const before = 1;
+-const short = 2;
++${CUT_LINE}
+ const after = 3;
+ const last = 4;
+${LONG}`;
+
+interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Where the characters of a drawn line are in the window, those that its row shows. */
+async function characters(frame: Frame, text: string, side = ''): Promise<Box[]> {
+  const at = (await frame.locator('#diff').boundingBox())!;
+  const boxes = await frame.locator(`${side} [data-content] > [data-line]`, { hasText: text }).first().evaluate((element) => {
+    const { x: left, y: top } = document.querySelector('#diff')!.getBoundingClientRect();
+    const all: Box[] = [];
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement!.closest('button')) continue;
+      for (let i = 0; i < node.textContent!.length; i++) {
+        const range = new Range();
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        const { x, y, width, height } = range.getBoundingClientRect();
+        all.push({ x: x - left, y: y - top, width, height });
+      }
+    }
+    return all;
+  });
+  return boxes.map((box) => ({ ...box, x: at.x + box.x, y: at.y + box.y }));
+}
+
+/** Which characters begin a further row of a wrapped line. */
+const rowStarts = (boxes: Box[]): number[] => boxes.flatMap((box, i) => (i > 0 && box.y > boxes[i - 1]!.y + box.height / 2 ? [i] : []));
+
+/** Runs the page for some frames, in which a held mouse would scroll it. */
+const frames = (frame: Frame, count: number): Promise<void> =>
+  frame.evaluate(async (left) => {
+    for (; left > 0; left--) await new Promise((resolve) => requestAnimationFrame(resolve));
+  }, count);
+
+const scrolled = (frame: Frame): Promise<number> => frame.evaluate(() => document.querySelector('#diff')!.scrollTop);
+
+test('selects words, whole lines and a cut line’s hidden end, also where lines wrap', async () => {
+  const { app, window, dataDir, id } = await start();
+  const frame = await open(window, dataDir, id, WITH_CUT_LINE);
+  const { mouse } = window;
+
+  const line = await lineStart(frame, 'const before');
+  await mouse.click(line.x + 40, line.y, { clickCount: 3 });
+  expect(await copied(app)).toBe('const before = 1;');
+
+  await window.keyboard.press('w');
+  await expect.poll(async () => (await view(frame)).wrapping).toBe(true);
+  const button = frame.locator('[data-content] > [data-line] button');
+  await expect(button).toBeVisible();
+  // The first character of each further row of the wrapped line, which breaks at spaces: at its left half too it is that row's word.
+  await expect.poll(async () => rowStarts(await characters(frame, 'const long')).length).toBeGreaterThan(3);
+  const wrapped = await characters(frame, 'const long');
+  for (const index of rowStarts(wrapped).slice(0, 3)) {
+    const box = wrapped[index]!;
+    await mouse.dblclick(box.x + box.width * 0.2, box.y + box.height / 2);
+    expect(await copied(app)).toBe(/^(\w+|\W+)/.exec(CUT_LINE.slice(index))![0].trim());
+  }
+
+  // A drag to the right of the cut line's button takes what the button hides as well.
+  const more = (await button.boundingBox())!;
+  await mouse.move(line.x, line.y);
+  await mouse.down();
+  await mouse.move(line.x + 60, line.y + 10);
+  await mouse.move(more.x + more.width + 10, more.y + more.height - 3);
+  await mouse.up();
+  expect(await copied(app)).toBe(`const before = 1;\nconst short = 2;\n${CUT_LINE}`);
+
+  // Two wrapped columns: from a wrapped row's start in the new one, over the old one, and back.
+  await window.keyboard.press('s');
+  await expect.poll(async () => (await view(frame)).twoColumns).toBe(true);
+  await expect(frame.locator('[data-deletions] [data-content] > [data-line]', { hasText: 'const short' })).toBeVisible();
+  const narrow = await characters(frame, 'const long', '[data-additions]');
+  const second = rowStarts(narrow)[0]!;
+  const from = narrow[second]!;
+  await mouse.move(from.x + 1, from.y + from.height / 2);
+  await mouse.down();
+  await mouse.move(from.x + 60, from.y + from.height * 2);
+  const old = await lineStart(frame, 'const after', '[data-deletions]');
+  await mouse.move(old.x, old.y);
+  const end = await lineStart(frame, 'const last', '[data-additions]');
+  await mouse.move(end.x, end.y);
+  await mouse.up();
+  expect(await copied(app)).toBe(`${CUT_LINE.slice(second)}\nconst after = 3;\n`);
+  await screenshot(window, 'view-diff-selection-wrapped');
+});
+
+test('scrolls a drag from a little inside the edges on, and selects nothing by a click', async () => {
+  const { app, window, dataDir, id } = await start();
+  const frame = await open(window, dataDir, id, WITH_CUT_LINE);
+  const { mouse } = window;
+  const area = (await frame.locator('#diff').boundingBox())!;
+
+  // Clicks between whole pixels, over lines and between them.
+  const line = await lineStart(frame, 'value16 =');
+  for (let i = 0; i < 30; i++) {
+    await mouse.click(line.x + 30 + i * 3.5, line.y + i * 2.5);
+    expect(await frame.evaluate(() => document.getSelection()!.isCollapsed), `click ${i}`).toBe(true);
+  }
+
+  // Along the last line: the mouse is within the bottom edge, but has not gone towards it.
+  const y = area.y + area.height - 4;
+  await mouse.move(line.x + 30, y);
+  await mouse.down();
+  await frames(frame, 10);
+  await mouse.move(line.x + 90, y);
+  await frames(frame, 20);
+  expect(await scrolled(frame)).toBe(0);
+  await mouse.up();
+  await expect.poll(() => highlighted(frame)).not.toBe('');
+
+  // Down to the page's last pixels and held there.
+  await mouse.move(line.x, line.y);
+  await mouse.down();
+  await mouse.move(line.x + 40, area.y + area.height - 2);
+  await expect.poll(async () => (await view(frame)).files[0], { timeout: 30_000 }).toBe('src/two.ts');
+  await mouse.up();
+  expect(await copied(app)).toContain(between(codeOf(LONG), 'const value16 =', 'const other15 ='));
+
+  // Along a long line to the right edge, and back to the left one.
+  await window.keyboard.press('Home');
+  await expect.poll(() => scrolled(frame)).toBe(0);
+  const across = (): Promise<number> => frame.locator('[data-code]').first().evaluate((code) => code.scrollLeft);
+  const long = await lineStart(frame, 'const long');
+  await mouse.move(long.x, long.y);
+  await mouse.down();
+  await mouse.move(area.x + area.width - 2, long.y);
+  await expect.poll(across, { timeout: 30_000 }).toBeGreaterThan(area.width);
+  await mouse.move(long.x, long.y);
+  await expect.poll(across, { timeout: 30_000 }).toBe(0);
+  await mouse.move(long.x + 60, long.y);
+  await mouse.up();
+  expect(CUT_LINE.startsWith(await copied(app))).toBe(true);
+
+  // Below the diff's last line there is nothing to select: a click there clears the selection.
+  expect((await viewDiff(dataDir, id, SMALL)).code).toBe(0);
+  await expect(header(frame, 'logo.png')).toBeVisible();
+  const word = await lineStart(frame, 'value7 =');
+  await mouse.dblclick(word.x + 70, word.y);
+  expect(await copied(app)).toBe('value7');
+  await mouse.click(area.x + area.width / 2, area.y + area.height - 10);
+  await expect.poll(() => highlighted(frame)).toBe('');
+  expect(await copied(app)).toBe('nothing copied');
 });

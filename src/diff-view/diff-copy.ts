@@ -91,6 +91,8 @@ export function wholeDiff(files: readonly DiffFile[]): [first: TextPlace, last: 
 
 /** What a double click at a character selects: the name or number it is in, else the spaces or the signs around it. */
 export function wordAt(text: string, index: number): [from: number, to: number] {
+  // Past the end of a line of megabytes the words need not be gone through.
+  if (index >= text.length) return [text.length, text.length];
   for (const match of text.matchAll(/[\p{L}\p{M}\p{N}_]+|\s+|[^\p{L}\p{M}\p{N}_\s]+/gu)) {
     const end = match.index + match[0].length;
     if (index < end) return [match.index, end];

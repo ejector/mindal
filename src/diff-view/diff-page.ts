@@ -134,7 +134,7 @@ interface LibrarySearch {
 }
 const { search } = view as unknown as { search: LibrarySearch };
 
-const selection: DiffSelection = new DiffSelection(root, view, { headerHeight: () => headerHeight, focus: focusText });
+const selection: DiffSelection = new DiffSelection(root, view, { headerHeight: () => headerHeight, lineHeight: () => lineHeight, focus: focusText });
 
 /** Where to scroll once the page has a size: the library ignores a scroll while its session is hidden. */
 let wanted: CodeViewScrollTarget | null = null;

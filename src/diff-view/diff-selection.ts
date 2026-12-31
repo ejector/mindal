@@ -32,9 +32,13 @@ interface DrawnFile {
 /** A press that moves no further than this is still a click. */
 const CLICK_PX = 3;
 
+/** How far inside the view's edges a drag begins to scroll: in a full-screen window nothing is past them. */
+const EDGE_PX = 20;
+
 export interface DiffSelectionOptions {
   /** The height of the file's name that sticks at the view's top. */
   headerHeight(): number;
+  lineHeight(): number;
   /** Gives the diff the keyboard. */
   focus(): void;
 }
@@ -45,10 +49,11 @@ export class DiffSelection {
   private indexes: ReadonlyMap<string, number> = new Map();
   private twoColumns = false;
   private selected: Selected | null = null;
-  /** Where the mouse is while its button is down and selects. */
+  /** Where the mouse is while its button is down and selects; where it was pressed until it has moved further than a click does. */
   private pointer: { x: number; y: number } | null = null;
-  private pressedAt = { x: 0, y: 0 };
-  /** When the view was last scrolled for a pointer beyond its edge. */
+  /** How far the mouse has been to each side since the press. */
+  private reached = { left: 0, right: 0, top: 0, bottom: 0 };
+  /** When the view was last scrolled for a pointer at its edge. */
   private scrolledAt = 0;
   /** A press outside the lines: its click, unless it was a scrollbar's, takes the selection away. */
   private pressedBeside = false;
@@ -67,8 +72,9 @@ export class DiffSelection {
       if (this.pressedBeside) this.clear();
     });
     window.addEventListener('pointermove', (event) => this.move(event));
-    window.addEventListener('pointerup', ({ clientX, clientY }) => {
-      if (this.pointer) this.extend(clientX, clientY);
+    window.addEventListener('pointerup', (event) => {
+      this.follows(event);
+      if (this.pointer) this.extend(this.pointer.x, this.pointer.y);
       this.pointer = null;
     });
     // Another window's focus does not end a drag, as it ends none of the browser's own.
@@ -201,19 +207,33 @@ export class DiffSelection {
       if (!span) return;
       this.select({ side, unit, anchor: span, focus: span });
     }
-    this.pointer = this.pressedAt = { x, y };
+    this.pointer = { x, y };
+    this.reached = { left: x, right: x, top: y, bottom: y };
     this.extend(x, y);
     this.scrolledAt = performance.now();
     requestAnimationFrame(this.follow);
   }
 
-  private move({ clientX: x, clientY: y, buttons, pointerId }: PointerEvent): void {
-    if ((buttons & 1) === 0) this.pointer = null;
+  private move(event: PointerEvent): void {
+    if ((event.buttons & 1) === 0) this.pointer = null;
+    this.follows(event);
+  }
+
+  /**
+   * Takes the mouse's new place for a drag. A click moves a little too, and a press comes in whole
+   * pixels while these events do not: neither may select the character next to it.
+   */
+  private follows({ clientX: x, clientY: y, pointerId }: PointerEvent): void {
     if (!this.pointer) return;
     // Beyond the frame's edge the mouse is the frame's only with a capture: the browser makes none for
     // a press that the page took. A click, which would go to the captor too, is left where it is.
-    if (Math.hypot(x - this.pressedAt.x, y - this.pressedAt.y) > CLICK_PX && !this.root.hasPointerCapture(pointerId)) this.root.setPointerCapture(pointerId);
+    if (!this.root.hasPointerCapture(pointerId)) {
+      if (Math.hypot(x - this.pointer.x, y - this.pointer.y) <= CLICK_PX) return;
+      this.root.setPointerCapture(pointerId);
+    }
     this.pointer = { x, y };
+    const { left, right, top, bottom } = this.reached;
+    this.reached = { left: Math.min(left, x), right: Math.max(right, x), top: Math.min(top, y), bottom: Math.max(bottom, y) };
   }
 
   private sideAt(path: readonly HTMLElement[], x: number): Side {
@@ -223,7 +243,7 @@ export class DiffSelection {
     return x < left + width / 2 ? 'deletions' : 'additions';
   }
 
-  /** While the button is down: the selection follows the mouse, over a turned wheel too, and the view follows the mouse beyond its edge. */
+  /** While the button is down: the selection follows the mouse, over a turned wheel too, and the view follows the mouse at its edge. */
   private readonly follow = (now: number): void => {
     if (!this.pointer) return;
     const { x, y } = this.pointer;
@@ -233,17 +253,25 @@ export class DiffSelection {
     requestAnimationFrame(this.follow);
   };
 
-  /** Scrolls when the mouse is beyond the edge, the faster the further it is. */
+  /**
+   * Scrolls when the mouse is near an edge or beyond it, the faster the further it is. It must have
+   * moved towards that edge: a drag along the view's last line does not scroll down.
+   */
   private scrollTowards(x: number, y: number, seconds: number): void {
     const { top, bottom } = this.textArea();
-    const by = (beyond: number): number => Math.sign(beyond) * Math.ceil((60 + 10 * Math.abs(beyond)) * seconds);
-    const beyond = (at: number, from: number, to: number): number => (at < from ? at - from : at > to ? at - to : 0);
-    const down = by(beyond(y, top, bottom));
+    const by = (beyond: number): number => Math.sign(beyond) * Math.ceil((60 + 40 * Math.abs(beyond)) * seconds);
+    const beyond = (at: number, from: number, to: number, least: number, most: number): number => {
+      const edge = Math.min(EDGE_PX, (to - from) / 4);
+      if (at < from + edge && at < most - CLICK_PX) return at - from - edge;
+      return at > to - edge && at > least + CLICK_PX ? at - to + edge : 0;
+    };
+    const { reached } = this;
+    const down = by(beyond(y, top, bottom, reached.top, reached.bottom));
     if (down !== 0) this.root.scrollTop += down;
     const { row } = this.rowAt(Math.max(top, Math.min(bottom - 1, y)), this.selected!.side);
     if (!row) return;
     const { code, left, right } = codeArea(row);
-    const across = by(beyond(x, left, right));
+    const across = by(beyond(x, left, right, reached.left, reached.right));
     if (across !== 0) code.scrollLeft += across;
   }
 
@@ -319,7 +347,21 @@ export class DiffSelection {
     before.setStart(row, 0);
     before.setEnd(caret.offsetNode, caret.offset);
     const column = Math.min(length, before.toString().length);
-    return { column, on: column > 0 && caret.getClientRect()!.left > inside ? column - 1 : column };
+    return { column, on: this.isBefore(row, column, inside, y) ? column - 1 : column };
+  }
+
+  /** Whether a point is on the character before a column. Where a line wraps, that one is at the end of the row above. */
+  private isBefore(row: HTMLElement, column: number, x: number, y: number): boolean {
+    const character = new Range();
+    character.setEnd(...pointIn(row, column));
+    // Half an emoji and an accent of its own have no width: the character begins further back.
+    for (let from = column - 1; from >= 0; from--) {
+      character.setStart(...pointIn(row, from));
+      const box = [...character.getClientRects()].find(({ width }) => width > 0);
+      // The box is as high as the letters, not as the line.
+      if (box) return x < box.right && Math.abs(y - (box.top + box.bottom) / 2) <= this.options.lineHeight() / 2;
+    }
+    return false;
   }
 
   private placeIn(row: HTMLElement, column: number): TextPlace {
