@@ -14,10 +14,12 @@ Mindal is an open, cross-platform terminal (macOS, Linux, Windows) for working w
 
 ## Decisions
 
+**Later change:** decision 2 (no separate daemon) and node-pty in decision 1 were reversed by [Live sessions](2026-12-30-live-sessions.md): a process of its own, `mindal-host`, now runs each session and outlives Mindal. Where the text below says otherwise (node-pty, `PtyBackend`, the headless terminal in main, quitting, a crash of main), that plan holds. The text is kept as it was decided then.
+
 | # | Decision | Alternatives considered |
 | --- | --- | --- |
 | 1 | **Stack: Electron + node-pty + xterm.js.** The same engine on every OS; this combination is proven by the VS Code terminal; the UI can be tested with Playwright | Tauri (three different web engines), Qt + C++ (the same Chromium or a custom terminal widget), native Rust (GPUI/iced + `alacritty_terminal`), a WezTerm fork (large foreign codebase, GPU-drawn UI) |
-| 2 | **No separate daemon.** Closing the window hides the app to the tray; quitting is only through the menu. Agents live as long as the app lives | a central daemon as in Rex, a process per session as zmx in agterm, tmux |
+| 2 | **No separate daemon.** (Reversed, see above.) Closing the window hides the app to the tray; quitting is only through the menu. Agents live as long as the app lives | a central daemon as in Rex, a process per session as zmx in agterm, tmux |
 | 3 | **A session runs the user's shell by default.** An agent runs programs by typing commands like a human. Additionally there is direct launch `--exec`: a program instead of the shell, with a known exit code | shell only; direct launch only |
 | 4 | **A session stays after its process exits** — both `--exec` sessions and regular ones where `exit` was typed in the shell. The output is kept, and a final line "Session exited" with the exit code is shown. It is closed manually or by a command | always close (agterm, iTerm2, VS Code); close only on successful exit (Terminal.app, Windows Terminal) |
 | 5 | **A session has an owner** (`user` or an agent's session). In an agent's session, user input is locked by default. A line at the bottom of the terminal reads: "Session locked by an agent. Press Enter to unlock". Enter removes the lock (the Enter itself is not sent to the session), and from then on both can type. Owner and lock survive an app restart | hard lock; taking turns; a button instead of Enter; unlocking on restart |

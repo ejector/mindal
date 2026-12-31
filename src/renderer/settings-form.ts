@@ -69,7 +69,7 @@ export const SETTINGS_FORM: readonly FormGroup[] = [
   {
     title: 'Restore',
     fields: [
-      field('restore.enabled', 'checkbox', 'Restart programs', 'Type the programs below again into their sessions after a restart.'),
+      field('restore.enabled', 'checkbox', 'Restart programs', 'Type the programs below again into sessions that were stopped with Mindal or by a restart of the computer.'),
       field('restore.commands', 'text', 'Programs to restart', 'Program names, separated by commas.'),
     ],
   },

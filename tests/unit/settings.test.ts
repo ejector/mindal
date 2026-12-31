@@ -121,7 +121,7 @@ describe('settings table and default file', () => {
         '  font-size: 12   # session bar text, 9–20 px',
         '  color: "#d4d4d4"  # session bar text colour, #rgb or #rrggbb',
         'restore:',
-        '  enabled: false  # retype the saved commands after a restart, true or false',
+        '  enabled: false  # retype the saved commands of stopped sessions, true or false',
         '  commands: [claude]  # the programs restore.enabled retypes',
         'notifications:',
         '  statuses: []    # notify when a session becomes blocked or done: [blocked, done]',

@@ -5,9 +5,9 @@ sessions; the terminal of the selected session is on the right. Agents running i
 (primarily Claude Code) use the `mindal` CLI to create sessions, drive them and wait for their
 statuses, which the sidebar shows.
 
-Status: first version. Installers are on the
-[Releases](https://github.com/ejector/mindal/releases) page; it also runs from source. See [the design](docs/plans/2026-12-07-mindal-design.md),
-[`ARCHITECTURE.md`](ARCHITECTURE.md) and, for contributors and agents, [`AGENTS.md`](AGENTS.md).
+Installers are on the [Releases](https://github.com/ejector/mindal/releases) page; Mindal also runs
+from source. How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md), and for contributors and agents
+[`AGENTS.md`](AGENTS.md).
 
 ## Download
 
@@ -27,21 +27,33 @@ system warns on the first start:
 - **Other Linux** (x64): `Mindal-<version>.AppImage`: `chmod +x Mindal-<version>.AppImage`, then
   run it.
 
-There is no automatic update: to update, download the new version and install it over the old
-one. Data (workspaces, sessions, history) stays in the data folder (see below).
+### Updating
+
+There is no automatic update: download the new version and install it over the old one. Workspaces,
+sessions and their history stay in the data folder (see [below](#where-data-is-stored)).
+
+The programs in your sessions can go on during an update: quit Mindal with Leave Running (see
+[Quitting](#quitting-and-what-goes-on-without-mindal)), install the new version and open it.
+
+- **Windows**: the installer closes a running Mindal itself and leaves the programs running.
+- **AppImage**: quit Mindal before you replace the file. The running app reads from it.
+
+A session that goes on keeps the version of Mindal's helper program it was started with; new sessions
+use the new one.
 
 ## Run from source
 
 Requirements:
 
-- Node.js 20.19 or newer
+- Node.js 22.12 or newer
 - Rust 1.82 or newer ([rustup.rs](https://rustup.rs)) and the system's linker and libraries: the
   Xcode command line tools (`xcode-select --install`) on macOS, gcc or clang on Linux, Visual
   Studio Build Tools with the C++ workload on Windows
-- On Linux also `rustup target add x86_64-unknown-linux-musl` and
-  [Zig](https://ziglang.org/download/) 0.17 on `PATH`
-- macOS (Linux and Windows are supported by the code but not yet verified, see below)
+- On Linux also [Zig](https://ziglang.org/download/) 0.17 on `PATH` and the target for static
+  programs: `rustup target add x86_64-unknown-linux-musl`
 
+On Linux and Windows only x64 is supported. `npm install` needs none of the Rust tools; the build
+finds `cargo` on `PATH` or in `~/.cargo/bin`.
 
 ```sh
 npm install
@@ -52,14 +64,44 @@ The first launch creates a workspace `default` in your home folder with one shel
 login shell; PowerShell on Windows; another shell with the `terminal.shell` setting, see
 [Choosing the shell](#choosing-the-shell)). Closing the window does not quit: the sessions keep
 running and the window comes back from the tray icon or the dock (on Linux the window is
-minimized). Quit from the tray menu or the app menu (⌘Q / Ctrl+Shift+Q); with running sessions
-Mindal asks `N sessions are running. Quit?`. Open
-[overlays](#running-a-program-over-a-session) always end with Mindal. On the next start every workspace and session comes
-back with its previous output, a `── restarted · <date> ──` line and a new shell in the last
-folder (the shell `terminal.shell` names then, or the session's own shell, see
-[Choosing the shell](#choosing-the-shell)); programs started with `--exec` are not restarted.
-With `restore.enabled` on, Claude Code sessions come back too (see
+minimized).
+
+## Quitting and what goes on without Mindal
+
+Quit from the tray menu or the app menu (⌘Q / Ctrl+Shift+Q). When programs run in your sessions,
+Mindal names them and asks what to do:
+
+- **Leave Running** (the default): the programs go on in the background. When you open Mindal again,
+  the sessions are as if it had never been closed: the same programs, their output of the meantime,
+  the scrollback (up to 10,000 lines). A program that ended meanwhile shows its last output and its
+  exit code.
+- **Stop**: the programs end now.
+- **Cancel**: Mindal stays open.
+
+With nothing but idle shells there is no question: they are stopped. Open
+[overlays](#running-a-program-over-a-session) always end with Mindal, also with Leave Running.
+
+A session that was stopped comes back at the next start with its previous output, a
+`── restarted · <date> ──` line and a new shell in its last folder (see
+[Choosing the shell](#choosing-the-shell)). A program started with `--exec` is not run again. With
+`restore.enabled` on, Claude Code conversations come back too (see
 [Restarting programs](#restarting-programs)).
+
+What happens to running programs in other cases:
+
+- **Mindal crashes or is killed**: they go on, as with Leave Running.
+- **The computer shuts down or restarts**: they are stopped, and the sessions come back like stopped
+  ones. On macOS and Windows logging out does the same.
+- **An update**: see [Updating](#updating).
+
+While Mindal is closed, the statuses that Claude Code and Codex report from their sessions are kept and
+shown at the next start, without notifications. Other `mindal` commands say that Mindal is not
+running.
+
+To stop programs that you left running, open Mindal and close their sessions, or quit again with
+Stop. Do this before you uninstall Mindal: removing the app does not stop them.
+
+## Sessions
 
 Closing a workspace from the window (its `×` or the right-click menu) always asks first, so a
 mis-click cannot remove it: `Close workspace "main"?` with the programs still running in it, or
@@ -452,7 +494,7 @@ bar:
   font-size: 12   # session bar text, 9–20 px
   color: "#d4d4d4"  # session bar text colour, #rgb or #rrggbb
 restore:
-  enabled: false  # retype the saved commands after a restart, true or false
+  enabled: false  # retype the saved commands of stopped sessions, true or false
   commands: [claude]  # the programs restore.enabled retypes
 notifications:
   statuses: []    # notify when a session becomes blocked or done: [blocked, done]
@@ -602,8 +644,8 @@ Windows), whatever path they are chosen by, when they are started without argume
 these: zsh and fish `-l`, `--login`, `-i`, `--interactive`; bash `-l`, `--login`, `-i`,
 `--noprofile`, `--norc`; PowerShell `-NoLogo`, `-NoProfile`, `-Login`, `-l`. Any other argument
 starts the shell as given, without the integration. Such a shell, and any shell Mindal does not
-integrate (`cmd.exe`, WSL, `sh`, `dash`, `ksh`, `tcsh`, nushell, …), works as a plain terminal, as
-in VS Code: `mindal session write` waits for its output to go quiet instead of for a prompt; its
+integrate (`cmd.exe`, WSL, `sh`, `dash`, `ksh`, `tcsh`, nushell, …), works as a plain
+terminal: `mindal session write` waits for its output to go quiet instead of for a prompt; its
 command lines are not kept, so a restart or a reopen types nothing into it (no `restore.enabled`
 lines, no Claude resume); the sidebar's Claude resume does not clear the line typed there; its
 folder follows `cd` only if the shell itself reports it (OSC 7), else Split Session opens in the
@@ -619,11 +661,14 @@ folder.
 
 ### Restarting programs
 
+This is for programs that were stopped: by Stop when you quit, or by a restart of the computer. A
+program that you left running needs none of it (see
+[Quitting](#quitting-and-what-goes-on-without-mindal)).
+
 With `restore.enabled: true` (`mindal settings set restore.enabled true`), a program that was
-running in a session when Mindal quit, crashed or the machine restarted is typed again into
-that session's new shell (in the folder it was started in) and Enter is pressed. Only programs
-listed in `restore.commands` (by default `claude`) come back; one you exited before quitting
-does not. Command lines are saved only while `restore.enabled` is on: turning it on applies to
+stopped with its session is typed again into that session's new shell (in the folder it was started
+in) and Enter is pressed. Only programs listed in `restore.commands` (by default `claude`) come
+back; one you exited before does not. Command lines are saved only while `restore.enabled` is on: turning it on applies to
 programs started after that, not to one already running, and turning it off forgets the lines
 already saved. Only `enabled: false` written under `restore:` counts as off: a `settings.yaml`
 Mindal cannot read, a missing or misspelt key (`enable:`) or a wrong value keeps the lines.
@@ -703,7 +748,7 @@ shows one. While a viewer's page has the keyboard focus, the shortcuts above wor
 except that copy and paste act on the page.
 
 Shift+Enter sends `ESC CR` to the program in the session, on every OS: a new line in Claude
-Code's prompt (the bytes Claude Code's `/terminal-setup` binds to Shift+Enter in VS Code). In a
+Code's prompt. In a
 shell it is not Enter, whatever the shell (zsh inserts a line break, bash beeps or switches to vi
 editing mode, PowerShell reads it as Alt+Enter); press Enter to run the command.
 
@@ -722,7 +767,8 @@ The data folder is `MINDAL_DATA_DIR` if set, otherwise:
 
 It holds `state.json` (workspaces and sessions), `history/` (each session's saved output),
 `bin/` (the `mindal` shims), `shell-integration/`, `host/` (a copy of `mindal-host`, the program that
-runs each session) and `hosts/` (one file per running one), the socket `mindal.sock` and `socket-path`,
+runs each session) and `hosts/` (one file per running one, and the statuses reported while Mindal
+was closed), the socket `mindal.sock` and `socket-path`,
 `settings.yaml` (the app settings), `themes/` (your terminal theme files), and `bar.txt` (the
 session bar's template) after `mindal bar customize`.
 Only one Mindal runs per data folder. A corrupted `state.json` is kept as
@@ -737,7 +783,8 @@ npm run test:host   # tests of mindal-host, the program that runs each session (
 npm run test:e2e    # builds, then end-to-end tests against the Electron app (Playwright)
 npm run perf        # builds, then the performance check: 20 sessions, 10 printing heavy output, one shown; prints main's event-loop delay, memory and CPU
 npm run dist        # builds, then packages the installer for this OS into release/
-npm run test:packaged  # smoke test of the packaged app in release/ (after npm run dist)
+npm run dist:next   # packages the same app as the next version, for the update tests
+npm run test:packaged  # tests of the packaged app in release/, updates included (after both)
 MINDAL_REAL_CLAUDE=1 npm run test:real-claude  # opt-in: background routing against the real claude
 ```
 

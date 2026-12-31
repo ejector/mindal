@@ -137,6 +137,8 @@ Waiting:
   Claude Code asking whether you trust the folder, common in a new folder or git worktree) or is
   back at a shell prompt, do not wait again: tell the user which session needs them. Otherwise
   the child is still working: run the same wait command again.
+- A wait that breaks off or exits with code 4 means that Mindal is closed, not that the child is
+  gone: see After a restart of Mindal below.
 - `wait` returns at once if the status was already reached since your last `write`/`press` into
   that session, so you never miss it.
 - After `blocked`: show the user that session with `mindal session select "$S"` (the window
@@ -344,11 +346,25 @@ starts with `mindal:`, or with `--json` with `error` or `"closed": true`.
 
 ## After a restart of Mindal
 
-When Mindal quits (or the machine restarts) and starts again, every session comes back with its
-ID, its parent, its owner and input lock (as they were) and its output, followed by a line
-`── restarted · <date> ──`; a session whose shell was running gets a new shell, while sessions
-that had exited and `--exec` sessions stay exited. Statuses start `idle`. Your child Claude Code
-sessions do not keep working:
+The user can quit Mindal and leave the programs in the sessions running; they also go on when Mindal
+crashes. So exit code 4 (`Mindal is not running`), or a `wait` that breaks off (exit code 1,
+`The connection to Mindal was lost` or `Mindal is shutting down`), does not mean that your helpers
+are gone: they may still be working. Do not start replacements and do not do their work
+yourself. Try again later with the same IDs; if Mindal stays closed, tell the user.
+
+A status that a session's own program reports while Mindal is closed (its hooks, or `status set` on
+its own session) is kept and applied at the next start.
+
+When Mindal is back, every session has its ID, parent, owner, input lock and output, and is one of
+two kinds. Read it to see which:
+
+- It went on: no `── restarted` line, the same program, its status and bar. Wait for it as before.
+- It was stopped (the user chose Stop, or the computer restarted) and restored: its output ends
+  with the line `── restarted · <date> ──`, and its status starts `idle`. A session whose shell was
+  running has a new shell; an `--exec` session is exited and shows
+  `Session exited: the app was restarted`.
+
+In a restored session your child Claude Code no longer works:
 
 - With the setting `restore.enabled` (off by default; it saves only the lines started while it
   is on), a child that ran `claude` comes back resumed: Mindal types `claude --resume <id>` with the child's flags (the task argument is
@@ -364,8 +380,6 @@ sessions do not keep working:
   redirection (`>`, `<`) or chained lines (`&&`, `||`, `;`, `|`, `&`), nor a `claude` that had
   exited.
 - Otherwise the child is a plain shell again: start a new `claude` there if you still need it.
-  A session made with `--exec` gets no new process: it shows
-  `Session exited: the app was restarted`.
 
 ## Statuses
 
@@ -408,7 +422,7 @@ percentage used and reset time of each limit) or `API │ Opus ◕ high │ $1.8
 empty bar has no line. Claude Code fills it in through its status line command `mindal bar
 report` (`mindal setup claude` installs it), which runs after every Claude message. The bar is
 cleared when Claude Code ends (its SessionEnd hook, but not `/clear`) and when the session's
-program exits; bars are not kept across a restart of Mindal.
+program exits; a restored session starts without one.
 
 ```sh
 mindal bar show <s>                 # the bar as text, or (empty); --json: all the items
@@ -657,7 +671,7 @@ mindal settings set notifications.statuses ''         # the empty list
 | `bar.height` | 28 | the session bar's height, a whole number of px from 20 to 48 |
 | `bar.font-size` | 12 | the session bar's text size, a whole number of px from 9 to 20 |
 | `bar.color` | `#d4d4d4` | the colour of the bar's text without a colour of its own, `#rgb` or `#rrggbb`; dim text, separators and the level colours keep theirs |
-| `restore.enabled` | `false` | `true` types the commands that were running when Mindal quit into the sessions' new shells after a restart |
+| `restore.enabled` | `false` | `true` types the commands that ran in stopped sessions into their new shells at the next start of Mindal |
 | `restore.commands` | `[claude]` | the programs whose command lines are kept for that, a list of program names |
 | `notifications.statuses` | `[]` | the statuses that raise a system notification when a session not looked at reaches one: a list of `blocked`, `done` |
 | `notifications.sound` | `false` | `true` makes the notifications play a sound |
@@ -721,6 +735,8 @@ and `--help`.
 | 2 | invalid arguments |
 | 3 | the workspace or session was not found, or the name is ambiguous |
 | 4 | Mindal is not running |
+
+After a 4 the programs in the sessions may still run: see After a restart of Mindal.
 
 `mindal overlay open --block` exits with the exit code of its program instead: see
 [Running a program over a session](#running-a-program-over-a-session) for how to tell the two apart.

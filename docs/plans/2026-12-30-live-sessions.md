@@ -175,7 +175,7 @@ Decision 2 of `docs/plans/2026-12-07-mindal-design.md` ("No separate daemon") no
 - [x] The installers carry the licence notices of libghostty-vt (MIT) and of the Rust crates built into `mindal-host`
 
 ### Task 11: Documents and the last check
-- [ ] README (quitting, restarting, updating with Leave Running, building from source), the design document's line about the reversed decision, ARCHITECTURE.md, AGENTS.md (layout, isolation rules, host teardown, commands), the skill text: exit code 4 or a broken-off wait means that Mindal is closed and helpers may still run; start no replacements, try again later with the same IDs, tell the user if it stays closed; how a session that went on differs from a restored one (the `── restarted` line)
+- [x] README (quitting, restarting, updating with Leave Running, building from source), the design document's line about the reversed decision, ARCHITECTURE.md, AGENTS.md (layout, isolation rules, host teardown, commands), the skill text: exit code 4 or a broken-off wait means that Mindal is closed and helpers may still run; start no replacements, try again later with the same IDs, tell the user if it stays closed; how a session that went on differs from a restored one (the `── restarted` line)
 - [ ] The push triggers for `live-sessions` removed from `ci.yml` and `release.yml` after a last green run on the three systems; leftovers of the check removed from the worktree
 
 ## Decisions
