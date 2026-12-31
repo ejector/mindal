@@ -528,10 +528,10 @@ test('takes the keyboard where the terminal would; the app’s shortcuts work fr
   await expect(viewerFrame(window, id).locator('h1')).toHaveText('Keys');
   await expect.poll(async () => (await viewerState(window, id))?.focused).toBe(true);
   await expect.poll(() => frameFocused(app)).toBe(true);
-  await window.keyboard.type('zzfirst');
+  await window.keyboard.type('=zzfirst');
   // Tab through the page several times, then type.
   for (let n = 0; n < 6; n++) await window.keyboard.press('Tab');
-  await window.keyboard.type('zztabbed');
+  await window.keyboard.type('=zztabbed');
 
   // Next Session from inside the frame selects the next session, as from the terminal.
   await sendKey(app, NEXT_SESSION);
@@ -542,14 +542,14 @@ test('takes the keyboard where the terminal would; the app’s shortcuts work fr
   await sessionRow(window, 'shell').click();
   await expect.poll(() => selectedSession(window)).toBe(id);
   await expect.poll(async () => (await viewerState(window, id))?.focused).toBe(true);
-  await window.keyboard.type('zzclicked');
+  await window.keyboard.type('=zzclicked');
   // And by Next Session pressed in the other session's terminal.
   await sendKey(app, NEXT_SESSION);
   await expect.poll(() => selectedSession(window)).toBe(other.id);
   await window.keyboard.press(mac ? 'Meta+Shift+BracketRight' : 'Control+Tab');
   await expect.poll(() => selectedSession(window)).toBe(id);
   await expect.poll(async () => (await viewerState(window, id))?.focused).toBe(true);
-  await window.keyboard.type('zznext');
+  await window.keyboard.type('=zznext');
 
   // The focused sidebar's arrow keys move past it, the sidebar keeping the keyboard.
   await workspaceGroup(window, 'default').locator('.workspace-row').click();
@@ -570,11 +570,11 @@ test('takes the keyboard where the terminal would; the app’s shortcuts work fr
   await expect.poll(() => viewerState(window, id)).toBeNull();
   await expect.poll(() => terminalFocused(window, id)).toBe(true);
   expect((await mindalJson<Session[]>(dataDir, ['session', 'list'])).map((s) => s.id)).toContain(id);
-  // Text typed into the terminal reaches it in order: once this echo shows, any `zz` typed above
+  // Text typed into the terminal reaches it in order: once this echo shows, any `=zz` typed above
   // while the viewer had the keyboard would show before it.
   await typeCommand(launched, 'echo typed-after-close');
   await expectTerminalText(window, id, /typed-after-close *\n[^\n]*typed-after-close/);
-  expect(await terminalText(window, id)).not.toMatch(/zz/);
+  expect(await terminalText(window, id)).not.toMatch(/=z/);
   expect(await terminalSize(window, id)).toEqual(size);
 
   // The strip's Close button gives the terminal the keyboard too.
