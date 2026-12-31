@@ -1,7 +1,8 @@
 import { defineConfig } from '@playwright/test';
 
-// `npm run test:packaged`: the smoke check of the packaged app and, in CI on Windows, of its
-// installer (`npm run dist` first). Not part of `npm run test:e2e`, which runs the app from `out/`.
+// `npm run test:packaged`: the smoke test of the packaged app (`npm run dist` first), and an update
+// with the installers to a second version (`npm run dist:next`; the ones that change the machine only
+// in CI). Not part of `npm run test:e2e`, which runs the app from `out/`.
 export default defineConfig({
   testDir: '.',
   testMatch: '*.spec.ts',

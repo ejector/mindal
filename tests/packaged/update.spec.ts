@@ -4,7 +4,7 @@
 // one is shown. Both versions have a `mindal-host` of their own: a session that goes on keeps the
 // old one, and it is removed when no session needs it any more.
 // The Windows installer and the .deb change the machine: they run only in CI.
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -152,8 +152,18 @@ for (const [way, make] of Object.entries(ways)) {
       if (process.platform === 'win32') {
         await askToClose(launched!);
         const closed = launched!.app.waitForEvent('close');
-        await installation.install(nextRelease);
-        await closed;
+        // The app's program without a window, as the shims start it for the CLI: it would keep its file in use.
+        const env = { ...sanitizedEnv(), ELECTRON_RUN_AS_NODE: '1' };
+        const other = spawn(installation.executable, ['-e', 'setInterval(() => {}, 1000)'], { env, stdio: 'ignore' });
+        const otherClosed = new Promise((resolve) => other.once('exit', resolve));
+        try {
+          await installation.install(nextRelease);
+          await closed;
+          await Promise.race([otherClosed, wait(5_000)]);
+          expect(other.exitCode !== null || other.signalCode !== null, 'the installer ends every process of the app').toBe(true);
+        } finally {
+          other.kill();
+        }
       } else {
         // The files of an app that runs can be replaced here; it goes on until the user quits it.
         if (installation.isOverRunning) await installation.install(nextRelease);

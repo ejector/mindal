@@ -2,7 +2,7 @@
 // what it says when a tool is missing or a download is not the expected file. The failing runs use a
 // copy of the script in an empty folder, so they build and download nothing.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -65,6 +65,32 @@ describe('build-host', () => {
     expect(result.stderr).toMatch(/Zig 0\.17\.x is needed, .* is 0\.16\.0/);
   });
 
+  // Elsewhere the target is a fixed one.
+  it.runIf(process.platform === 'darwin')('builds for the system of the Rust that is there, whatever cargo is set to build for', () => {
+    const target = 'aarch64-apple-darwin';
+    const vendor = join('host', 'vendor', 'ghostty-vt');
+    mkdirSync(join(dir, vendor), { recursive: true });
+    copyFileSync(join(root, vendor, 'source.txt'), join(dir, vendor, 'source.txt'));
+    cpSync(join(root, 'host', 'licenses'), join(dir, 'host', 'licenses'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), '{"version":"1.2.3"}');
+    tool('rustc', `echo 'rustc 1.0.0'; echo 'host: ${target}'`);
+    const metadata = JSON.stringify({ packages: [{ id: 'root', targets: [] }], resolve: { root: 'root', nodes: [{ id: 'root', deps: [] }] } });
+    // Builds into the folder of the target that it is told, as cargo does.
+    tool('cargo', `echo "$@" >> '${join(dir, 'calls')}'
+      if [ "$1" = metadata ]; then echo '${metadata}'; exit; fi
+      while [ $# -gt 0 ]; do if [ "$1" = --target ]; then CARGO_BUILD_TARGET=$2; fi; shift; done
+      /bin/mkdir -p "target/$CARGO_BUILD_TARGET/release" && echo built > "target/$CARGO_BUILD_TARGET/release/mindal-host"`);
+    process.env.CARGO_BUILD_TARGET = 'x86_64-apple-darwin';
+    try {
+      expect(build()).toMatchObject({ status: 0, stderr: '' });
+    } finally {
+      delete process.env.CARGO_BUILD_TARGET;
+    }
+    expect(readFileSync(join(dir, 'out', 'host', 'mindal-host'), 'utf8')).toBe('built\n');
+    const calls = readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n');
+    expect(calls.map((call) => /--(?:target|filter-platform) (\S+)/.exec(call)?.[1])).toEqual([target, target]);
+  });
+
   it('refuses a download with another checksum', () => {
     tool('cargo', 'exit 1');
     tool('zig', 'echo 0.17.1');
@@ -79,6 +105,37 @@ describe('build-host', () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toMatch(/libghostty-vt\/1\.1\.0\/\S+ has the SHA-256 [0-9a-f]{64}, expected [0-9a-f]{64}/);
     expect(readdirSync(join(dir, 'host', 'vendor'))).toEqual([running]);
+  });
+});
+
+describe('dist-next', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'mindal-dist-next-'));
+    mkdirSync(join(dir, 'scripts'));
+    mkdirSync(join(dir, 'node_modules', 'electron-builder'), { recursive: true });
+    copyFileSync(join(root, 'scripts', 'dist-next.mjs'), join(dir, 'scripts', 'dist-next.mjs'));
+    // Both only say what they were asked for.
+    writeFileSync(join(dir, 'scripts', 'build-host.mjs'), 'console.log(`host ${process.env.MINDAL_VERSION}`);\n');
+    writeFileSync(join(dir, 'node_modules', 'electron-builder', 'cli.js'), 'console.log(process.argv.find((arg) => arg.includes("version")));\n');
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const distNext = (version: string) => {
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ version }));
+    const env = sanitizedEnv();
+    delete env.MINDAL_VERSION;
+    return spawnSync(process.execPath, [join(dir, 'scripts', 'dist-next.mjs')], { encoding: 'utf8', env });
+  };
+
+  it.each([['0.3.9', '0.3.10'], ['0.4.0-beta.1', '0.4.1']])('packages %s as %s', (version, next) => {
+    expect(distNext(version)).toMatchObject({ status: 0, stdout: `host ${next}\n-c.extraMetadata.version=${next}\nhost undefined\n` });
+  });
+
+  it('stops at a version that it cannot raise', () => {
+    const result = distNext('next');
+    expect(result).toMatchObject({ status: 1, stdout: '' });
+    expect(result.stderr).toContain('the version next in package.json does not begin with three numbers');
   });
 });
 
@@ -100,10 +157,11 @@ describe('the licence notices of mindal-host', () => {
     const text = readFileSync(join(root, 'out', 'host', 'mindal-host-licenses.txt'), 'utf8');
     const titles = [...text.matchAll(/^={80}\n(.+)\n={80}\n\n(?=\S)/gm)].map((match) => match[1]!.replace(/ \d.*$/, ''));
     const system = { darwin: ['libc'], win32: ['windows-link', 'windows-sys'], linux: ['libc', 'musl'] }[process.platform as string]!;
-    const bundled = ['Highway', 'Wuffs', 'Zig', 'simdutf', 'uucode'].map((name) => `${name} (in libghostty-vt)`);
+    const bundled = ['Highway', 'Wuffs', 'X11 colour names', 'Zig', 'simdutf', 'uucode'].map((name) => `${name} (in libghostty-vt)`);
     const crates = ['cfg-if', 'getrandom', 'itoa', 'memchr', 'serde', 'serde_core', 'serde_json', 'zmij'];
     expect(titles.sort()).toEqual(['libghostty-vt', "Rust's standard library", ...bundled, ...crates, ...system].sort());
     expect(text).toContain('Mitchell Hashimoto');
+    expect(text).toContain('1985, 1989, 1998  The Open Group');
   });
 
   it('name every crate in the library of the Rust that builds it', () => {

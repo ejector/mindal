@@ -16,6 +16,7 @@ on:
     paths:
       - electron-builder.yml
       - .github/workflows/release.yml
+      - .github/actions/**
       - package.json
       - package-lock.json
       - tests/packaged/**

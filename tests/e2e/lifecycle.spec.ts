@@ -6,7 +6,9 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication } from '@playwright/test';
 import type { Session, Workspace } from '../../src/core/protocol';
-import { checkHostsEnded } from '../leftovers';
+import { readPid } from '../host-process';
+import { checkHostsEnded, endHosts } from '../leftovers';
+import { TestProcesses } from '../processes';
 import {
   expectTerminalText,
   killApp,
@@ -39,7 +41,11 @@ const extraDirs: string[] = [];
 test.afterEach(async () => {
   await launched?.close();
   launched = null;
-  for (const dir of extraDirs.splice(0)) removeTempDir(dir);
+  for (const dir of extraDirs.splice(0)) {
+    // Where a test failed and the app was killed.
+    await endHosts(dir);
+    removeTempDir(dir);
+  }
 });
 
 const SEPARATOR = /── restarted · \d{4}-\d{2}-\d{2} \d{2}:\d{2} ──/;
@@ -126,18 +132,32 @@ test('a termination signal quits without asking, saves and leaves the programs r
   expect(await terminalText(launched.window, shell)).toMatch(/^\$ echo before-signal\nbefore-signal\n\$ $/);
 });
 
-test('the shutdown of the system stops the programs', async () => {
-  test.skip(process.platform === 'win32', "Windows uses the window's session-end");
+test('the shutdown of the system stops the programs without asking', async () => {
   const dataDir = tempDir('mindal-e2e-shutdown-');
   extraDirs.push(dataDir);
   launched = await launchApp({ dataDir, env: { MINDAL_TEST_AUTO_CONFIRM: '' } });
-  await readySelectedSession(launched);
-  const { app } = launched;
+  const shell = await readySelectedSession(launched);
+  const { app, window } = launched;
+  const home = join(dataDir, 'home');
+  writeFileSync(join(home, 'count.cjs'), "require('fs').writeFileSync('pid', String(process.pid));\nlet n = 0;\nsetInterval(() => console.log(`tick ${++n}`), 50);\n");
+  await typeCommand(launched, 'node count.cjs');
+  await expectTerminalText(window, shell, /^tick 5 *$/m, 20_000);
+  const processes = new TestProcesses();
+  const program = processes.note(readPid(join(home, 'pid')), { commandLine: 'count.cjs' });
+  // A question would never be answered: the app would not exit.
+  await stubMessageBox(app, null);
   const exited = app.waitForEvent('close');
-  await app.evaluate(({ powerMonitor }) => void powerMonitor.emit('shutdown', { preventDefault: () => {} })).catch(() => {});
+  // What Electron emits when the system says that it ends: Windows tells the window.
+  await app
+    .evaluate(({ powerMonitor, BrowserWindow }) => {
+      if (process.platform === 'win32') BrowserWindow.getAllWindows()[0]!.emit('session-end');
+      else powerMonitor.emit('shutdown', { preventDefault: () => {} });
+    })
+    .catch(() => {});
   await exited;
   launched = null;
   checkHostsEnded(dataDir);
+  expect(processes.isAlive(program), 'the program has ended').toBe(false);
 });
 
 test('quitting and starting again restores workspaces, sessions, output and locks', async () => {

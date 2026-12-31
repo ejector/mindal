@@ -2292,7 +2292,8 @@ its own files there too.
   built there with the Zig 0.17.x on PATH. `source.txt` beside the library names what it was made
   from (the files and their checksums; the library's place in them, or the Zig version and the
   build options); when the script or the Zig on PATH says otherwise, it is made again. cargo comes
-  from PATH or `~/.cargo/bin`. Linux builds for `x86_64-unknown-linux-musl`, a static binary that needs no glibc; Windows for
+  from PATH or `~/.cargo/bin`, and is always told the target (`CARGO_BUILD_TARGET` changes nothing). macOS builds for
+  the system that `rustc -vV` names, Linux for `x86_64-unknown-linux-musl`, a static binary that needs no glibc, Windows for
   `x86_64-pc-windows-msvc` with `rust-lld` and the C runtime linked in (`host/.cargo/config.toml`),
   because MSVC's `link.exe` rejects the library's object files. `--test` runs `cargo test` the
   same way (`npm run test:host`); `--check` (the integration tests' setup) also builds
@@ -2446,9 +2447,8 @@ tests/
                         e2e/helpers.ts), its own playwright.config.ts, report.ts (numbers
                         and table, unit-tested)
   packaged/             smoke tests of the packaged app (`smoke.spec.ts`, reuses e2e/helpers.ts),
-                        an update to the next version while programs run (`update.spec.ts`), the
-                        Windows installer over an installed app while a host runs
-                        (`installer.spec.ts`, only in CI), helpers.ts, its own playwright.config.ts
+                        an update to the next version while programs run, with the installers
+                        themselves (`update.spec.ts`), helpers.ts, its own playwright.config.ts
   fixtures/             files tests copy: probe.ttf (a tiny font for the viewer E2E); session-note.json
                         (a recorded note of a session: later versions must read it, never change it)
   leftovers.ts          global setup of every runner that starts processes: a temp folder per run,

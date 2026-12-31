@@ -7,7 +7,13 @@ import { join } from 'node:path';
 
 const root = join(import.meta.dirname, '..');
 const run = (args, env = {}) => execFileSync(process.execPath, args, { cwd: root, stdio: 'inherit', env: { ...process.env, ...env } });
-const [major, minor, patch] = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version.split('.');
+const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+// Of a prerelease (0.4.0-beta.1) as well.
+const [, major, minor, patch] = /^(\d+)\.(\d+)\.(\d+)/.exec(version) ?? [];
+if (patch === undefined) {
+  console.error(`dist-next: the version ${version} in package.json does not begin with three numbers`);
+  process.exit(1);
+}
 const next = `${major}.${minor}.${Number(patch) + 1}`;
 
 try {
