@@ -3,7 +3,7 @@
 # the packaged app (tests/packaged/): the smoke test, and an update with the installers themselves to
 # a second version that is made only for that. On a tag `vX.Y.Z` the files then go to a
 # draft GitHub Release of that tag; the owner publishes it by hand. On a pull request that touches
-# the packaging, or a manual run, nothing is published: the files are kept as run artifacts.
+# the packaging or what an update depends on, or a manual run, nothing is published: the files are kept as run artifacts.
 # Tests are not rerun here: ci.yml covers them.
 name: Release
 
@@ -21,6 +21,12 @@ on:
       - tests/packaged/**
       - host/**
       - scripts/**
+      # What an update depends on: the shims, the copies of mindal-host, the kept reports, the app's start and quit.
+      - src/core/cli-shim.ts
+      - src/core/host-files.ts
+      - src/core/session-backend.ts
+      - src/core/kept-reports.ts
+      - src/main/**
   workflow_dispatch:
 
 permissions:

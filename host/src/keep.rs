@@ -1,8 +1,11 @@
-//! `mindal-host keep <data folder> <arguments of the CLI>`: keeps a status or bar report of a
-//! session's program while Mindal is closed. The `mindal` shims run it before the CLI; PROTOCOL.md
-//! says what the exit codes and the files mean.
+//! `mindal-host keep <data folder> <arguments of the CLI>`: makes a status or bar report of a
+//! session's program: with the CLI while Mindal is open, else it keeps the report. The `mindal` shims
+//! run it in place of the CLI; PROTOCOL.md says what the exit codes and the files mean.
 //!
-//! It must never keep a hook from ending: everything that can block runs in a thread of its own, for
+//! The CLI may be ended together with Mindal, by an installer for example, after it has read the JSON
+//! of a hook from stdin. So this process reads stdin, passes it on, and holds what a kept report needs.
+//!
+//! It must never keep a hook from ending: everything of its own that can block runs in a thread, for
 //! which `run` waits only so long.
 use crate::files::{private_folder, Replacement};
 use serde::de::{Deserialize, Deserializer as _, Error, IgnoredAny, MapAccess, Visitor};
@@ -12,15 +15,18 @@ use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// The report is kept.
-pub const KEPT: i32 = 0;
-/// Mindal is open and the CLI can run, or this is nothing to keep: the CLI does what it always does.
+/// The CLI has made the report, or it is kept.
+pub const DONE: i32 = 0;
+/// This is nothing to keep, or nobody knows: the CLI is to run as if there were no `keep`.
 pub const GO_ON: i32 = 1;
-/// Mindal is closed and the report cannot be kept.
+/// Mindal is closed and the report cannot be kept. The CLI's own code for that as well.
 pub const NOT_RUNNING: i32 = 4;
+/// Added to the code of a CLI that ran and refused the report: it must not run again.
+pub const REFUSED: i32 = 100;
 
 /// How long finding out whether Mindal is open may take, and then keeping the report.
 const OPEN_LIMIT: Duration = Duration::from_secs(2);
@@ -86,36 +92,119 @@ enum Report {
 }
 
 enum Step {
-    /// Mindal is closed: the report is being kept now.
-    Closed,
-    /// It is kept; a Mindal that was opened meanwhile is told.
+    /// The report is kept; a Mindal that is open is told.
     Kept,
     End(i32),
 }
 
 /// Runs the command and returns its exit code. `args`: the data folder and the CLI's arguments.
-pub fn run(args: impl Iterator<Item = OsString>) -> i32 {
-    let mut args = args.map(|arg| arg.to_string_lossy().into_owned());
-    let (Some(folder), args) = (args.next().filter(|folder| !folder.is_empty()), args.collect::<Vec<_>>()) else {
+pub fn run(mut args: impl Iterator<Item = OsString>) -> i32 {
+    let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
+    let mut errors = system::errors();
+    let (Some(folder), args) = (args.next().filter(|folder| !folder.is_empty()).map(PathBuf::from), args.collect::<Vec<_>>()) else {
         return GO_ON;
     };
-    let Some(report) = report_of(&args, &variable("MINDAL_SESSION_ID").unwrap_or_default()) else {
+    let texts: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let Some(report) = report_of(&texts, &variable("MINDAL_SESSION_ID").unwrap_or_default()) else {
         return GO_ON;
     };
+    // Whether Mindal is open, and whether the program of the CLI is there.
+    let look = || {
+        let folder = folder.clone();
+        within(OPEN_LIMIT, move || (open_address(&folder).is_some(), has_cli()))
+    };
+    let (mut cli_input, mut answer) = (None, Answer::default());
+    match look() {
+        None => return GO_ON,
+        Some((true, true)) => {
+            let Some(script) = std::env::var_os("MINDAL_SCRIPT") else { return GO_ON };
+            if let Ok(mut cli) = start_cli(&script, &args) {
+                cli_input = Some(Input::read(&report, cli.stdin.take()));
+                answer = Answer::of(cli);
+            }
+            if answer.code == Some(0) {
+                answer.pass_on(&mut errors);
+                return DONE;
+            }
+            // Of a CLI that was ended nobody knows whether it had made the report: twice does no harm.
+            if answer.is_refusal() && look().is_none_or(|found| found == (true, true)) {
+                return answer.pass_on(&mut errors);
+            }
+        }
+        Some(_) => {}
+    }
+    let has_run = cli_input.is_some();
+    let input = cli_input.unwrap_or_else(|| Input::read(&report, None));
+    let end = keep_in_time(folder.clone(), report, at, input);
+    if end == DONE || !has_run {
+        return end;
+    }
+    // Stdin is used up: the CLI must not run once more.
+    let is_open = || look().is_none_or(|(is_open, _)| is_open);
+    if answer.is_refusal() || answer.code != Some(NOT_RUNNING) && is_open() { answer.pass_on(&mut errors) } else { NOT_RUNNING }
+}
+
+/// What a step comes to that may block; none when it takes too long.
+fn within<T: Send + 'static>(limit: Duration, step: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (say, hear) = mpsc::channel();
+    std::thread::Builder::new().spawn(move || say.send(step())).ok()?;
+    hear.recv_timeout(limit).ok()
+}
+
+/// The CLI for the same report. What it prints is held: when the report is kept in the end, nobody
+/// is to read why the CLI could not make it.
+fn start_cli(script: &OsString, args: &[OsString]) -> io::Result<Child> {
+    let runtime = std::env::var_os("MINDAL_RUNTIME").ok_or(io::ErrorKind::NotFound)?;
+    let mut cli = Command::new(runtime);
+    cli.arg(script).args(args).env("MINDAL_UNDER_KEEP", "1");
+    cli.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Without it `node.exe` opens a window: this process has no console.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cli, windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    cli.spawn()
+}
+
+/// How the CLI ended: no code when it did not start or a signal ended it.
+#[derive(Default)]
+struct Answer {
+    code: Option<i32>,
+    output: Vec<u8>,
+    errors: Vec<u8>,
+}
+
+impl Answer {
+    fn of(cli: Child) -> Self {
+        cli.wait_with_output().map_or_else(|_| Self::default(), |end| Self { code: end.status.code(), output: end.stdout, errors: end.stderr })
+    }
+
+    /// Whether the CLI itself says that Mindal does not take the report, and not that it is gone.
+    fn is_refusal(&self) -> bool {
+        self.code.is_some_and(|code| code != 0 && code != NOT_RUNNING) && !self.errors.is_empty()
+    }
+
+    /// Prints what the CLI printed, and gives the exit code that stands for its own.
+    fn pass_on(&self, errors: &mut impl Write) -> i32 {
+        let _ = io::stdout().write_all(&self.output);
+        let _ = errors.write_all(&self.errors);
+        REFUSED + self.code.filter(|code| (1..10).contains(code)).unwrap_or(1)
+    }
+}
+
+/// Keeps a report, made at `at` (ms since 1970).
+fn keep_in_time(folder: PathBuf, report: Report, at: u64, input: Input) -> i32 {
     let (say, hear) = mpsc::channel();
     let worker = std::thread::Builder::new().spawn(move || {
-        let end = keep(Path::new(&folder), report, &say);
+        let end = keep(&folder, report, at, input, &say);
         let _ = say.send(Step::End(end));
     });
     if worker.is_err() {
-        return GO_ON;
+        return NOT_RUNNING;
     }
     // What a step that takes too long, or a panic, comes to.
-    let (mut limit, mut otherwise) = (OPEN_LIMIT, GO_ON);
+    let (mut limit, mut otherwise) = (KEEP_LIMIT, NOT_RUNNING);
     loop {
         match hear.recv_timeout(limit) {
-            Ok(Step::Closed) => (limit, otherwise) = (KEEP_LIMIT, NOT_RUNNING),
-            Ok(Step::Kept) => (limit, otherwise) = (TAKE_LIMIT, KEPT),
+            Ok(Step::Kept) => (limit, otherwise) = (TAKE_LIMIT, DONE),
             Ok(Step::End(code)) => return code,
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return otherwise,
         }
@@ -158,11 +247,7 @@ fn report_of(args: &[String], own: &str) -> Option<Report> {
     }
 }
 
-fn keep(folder: &Path, report: Report, say: &Sender<Step>) -> i32 {
-    if open_address(folder).is_some() && has_cli() {
-        return GO_ON;
-    }
-    let _ = say.send(Step::Closed);
+fn keep(folder: &Path, report: Report, at: u64, input: Input, say: &Sender<Step>) -> i32 {
     let session = variable("MINDAL_SESSION_ID").unwrap_or_default();
     let is_plain = matches!(report, Report::Status { is_hook: false, .. });
     // Such a report carries the variables of whatever started Claude's supervisor.
@@ -172,12 +257,12 @@ fn keep(folder: &Path, report: Report, say: &Sender<Step>) -> i32 {
         return NOT_RUNNING;
     }
     let parents = std::thread::spawn(move || if is_plain { None } else { parents() });
-    let (kind, mut kept) = match record(report, is_background) {
+    let (kind, mut kept) = match record(report, is_background, input) {
         Ok(record) => record,
         Err(code) => return code,
     };
     kept["session"] = json!(session);
-    kept["at"] = json!(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64));
+    kept["at"] = json!(at);
     kept["env"] = environment(|name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()));
     kept["cwd"] = json!(std::env::current_dir().ok().map(|path| path.to_string_lossy().into_owned()).filter(|path| path.len() <= MAX_VALUE));
     kept["parents"] = json!(parents.join().ok().flatten());
@@ -186,19 +271,19 @@ fn keep(folder: &Path, report: Report, say: &Sender<Step>) -> i32 {
         return NOT_RUNNING;
     }
     let _ = say.send(Step::Kept);
-    // Opened meanwhile, or without its CLI, it may have read the folder already.
+    // One that was opened meanwhile, or whose CLI could not report, may have read the folder already.
     if let Some(address) = open_address(folder) {
         let _ = tell(&address, name);
     }
-    KEPT
+    DONE
 }
 
 /// The kind of a report and what is written of its arguments and its stdin, or the exit code when
 /// there is nothing to write.
-fn record(report: Report, is_background: bool) -> Result<(&'static str, Value), i32> {
+fn record(report: Report, is_background: bool, input: Input) -> Result<(&'static str, Value), i32> {
     match report {
         Report::Status { state, message, is_hook } => {
-            let mut input = if is_hook { input(HOOK_FIELDS, HOOK_INPUT_LIMIT).ok() } else { None };
+            let mut input = if is_hook { input.fields(HOOK_INPUT_LIMIT).ok() } else { None };
             // Only its JSON says which session it is about.
             if is_background && input.is_none() {
                 return Err(NOT_RUNNING);
@@ -208,7 +293,7 @@ fn record(report: Report, is_background: bool) -> Result<(&'static str, Value), 
             }
             Ok(("status", json!({ "kind": "status", "state": state, "msg": message, "hook": is_hook, "input": input })))
         }
-        Report::Bar => match input(BAR_FIELDS, BAR_INPUT_LIMIT) {
+        Report::Bar => match input.fields(BAR_INPUT_LIMIT) {
             Ok(input) => Ok(("bar", json!({ "kind": "bar", "input": input }))),
             // The CLI says what is wrong; it would wait for the rest of a half one, though.
             Err(has_ended) => Err(if has_ended { GO_ON } else { NOT_RUNNING }),
@@ -298,34 +383,63 @@ fn variable(name: &str) -> Option<String> {
     std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()).filter(|value| !value.is_empty())
 }
 
-/// The fields at these paths of the JSON object that comes over stdin within this time, which need not
-/// end after it. When there is none: whether stdin has ended.
-fn input(paths: &'static [&'static [&'static str]], limit: Duration) -> Result<Value, bool> {
-    if io::stdin().is_terminal() {
-        return Err(true);
-    }
-    let (say, hear) = mpsc::channel();
-    std::thread::spawn(move || {
-        let read = || io::stdin().lock().take(MAX_INPUT);
-        let mut json = Deserializer::from_reader(BufReader::with_capacity(64 << 10, read()));
-        let is_whole = match reduced(&mut json, paths) {
-            Ok(fields) => say.send(Some(fields)).is_ok() && json.end().is_ok(),
-            Err(_) => false,
+/// The JSON object of a report on stdin, which is read as it comes. A CLI gets every byte of it, and
+/// may stop reading or end.
+struct Input(Receiver<Option<Value>>);
+
+impl Input {
+    /// Reads nothing for a plain status, which has no input: stdin is the business of others.
+    fn read(report: &Report, cli: Option<ChildStdin>) -> Self {
+        let (say, hear) = mpsc::channel();
+        let paths = match report {
+            Report::Status { is_hook: true, .. } => HOOK_FIELDS,
+            Report::Bar => BAR_FIELDS,
+            Report::Status { .. } => return Self(hear),
         };
-        drop(json);
-        if !is_whole {
-            let _ = io::copy(&mut read(), &mut io::sink());
-            let _ = say.send(None);
+        std::thread::spawn(move || {
+            if io::stdin().is_terminal() {
+                return;
+            }
+            let mut stdin = Passing(cli);
+            let mut json = Deserializer::from_reader(BufReader::with_capacity(64 << 10, (&mut stdin).take(MAX_INPUT)));
+            let is_whole = match reduced(&mut json, paths) {
+                Ok(fields) => say.send(Some(fields)).is_ok() && json.end().is_ok(),
+                Err(_) => false,
+            };
+            drop(json);
+            let _ = io::copy(&mut stdin, &mut io::sink());
+            if !is_whole {
+                let _ = say.send(None);
+            }
+        });
+        Self(hear)
+    }
+
+    /// The fields of the object, which need not end stdin, once it is there, for at most this time. When there is none: whether
+    /// stdin has ended.
+    fn fields(self, limit: Duration) -> Result<Value, bool> {
+        let end = Instant::now() + limit;
+        let mut found = None;
+        loop {
+            match self.0.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(Some(fields)) => found = Some(fields),
+                Ok(None) => return Err(true),
+                Err(error) => return found.ok_or(error == RecvTimeoutError::Disconnected),
+            }
         }
-    });
-    let end = std::time::Instant::now() + limit;
-    let mut found = None;
-    loop {
-        match hear.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
-            Ok(Some(fields)) => found = Some(fields),
-            Ok(None) => return Err(true),
-            Err(error) => return found.ok_or(error == RecvTimeoutError::Disconnected),
+    }
+}
+
+/// Stdin, of which the CLI gets what is read.
+struct Passing(Option<ChildStdin>);
+
+impl Read for Passing {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let count = io::stdin().read(bytes)?;
+        if count == 0 || self.0.as_mut().is_some_and(|cli| cli.write_all(&bytes[..count]).is_err()) {
+            self.0 = None;
         }
+        Ok(count)
     }
 }
 
@@ -412,7 +526,7 @@ fn essence(report: &Value) -> Value {
     essence
 }
 
-/// Whether the program that runs the CLI is there, which the shim names. While a new version starts,
+/// Whether the program that runs the CLI is there, which the shim names (`MINDAL_RUNTIME`). While a new version starts,
 /// the shim is still the one before, whose program may be gone: the mounted image of an AppImage.
 fn has_cli() -> bool {
     variable("MINDAL_RUNTIME").is_none_or(|path| Path::new(&path).exists())
@@ -443,8 +557,20 @@ fn tell(address: &str, name: &str) -> io::Result<()> {
 
 #[cfg(unix)]
 mod system {
+    use std::fs::File;
     use std::io;
+    use std::os::fd::FromRawFd;
     use std::os::unix::net::UnixStream;
+
+    /// Where the shim wants the CLI's errors: descriptor 3, as stderr also gets what the shell and a
+    /// broken `mindal-host` say. To be called before anything is opened, which would get that number.
+    pub fn errors() -> Box<dyn io::Write> {
+        // SAFETY: a plain system call; when the descriptor is there, nothing else in this process uses it.
+        if unsafe { libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC) } == 0 {
+            return Box::new(unsafe { File::from_raw_fd(3) });
+        }
+        Box::new(io::stderr())
+    }
 
     pub fn connect(address: &str) -> io::Result<UnixStream> {
         UnixStream::connect(address)
@@ -463,9 +589,41 @@ mod system {
 mod system {
     use crate::win::{check, wide};
     use std::fs::{File, OpenOptions};
-    use std::io;
+    use std::io::{self, Write};
+    use std::os::windows::io::IntoRawHandle;
     use windows_sys::Win32::Foundation::{ERROR_BAD_PATHNAME, ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_PATH_NOT_FOUND};
+    use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_UNKNOWN};
+    use windows_sys::Win32::System::Console::{AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE};
     use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+
+    pub fn errors() -> Box<dyn Write> {
+        Box::new(Errors)
+    }
+
+    /// Stderr. This program has no console of its own, and where nothing else was given for stderr, it is
+    /// that of the shim.
+    struct Errors;
+
+    impl Write for Errors {
+        fn write(&mut self, text: &[u8]) -> io::Result<usize> {
+            if text.is_empty() {
+                return Ok(0);
+            }
+            // SAFETY: calls without conditions; the new handle stays open.
+            unsafe {
+                AttachConsole(ATTACH_PARENT_PROCESS);
+                if GetFileType(GetStdHandle(STD_ERROR_HANDLE)) == FILE_TYPE_UNKNOWN {
+                    let console = OpenOptions::new().read(true).write(true).open("CONOUT$")?;
+                    SetStdHandle(STD_ERROR_HANDLE, console.into_raw_handle());
+                }
+            }
+            io::stderr().write(text)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     pub fn connect(address: &str) -> io::Result<File> {
         OpenOptions::new().read(true).write(true).open(address)
@@ -581,6 +739,18 @@ fn program_and_agent(line: &str) -> String {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn a_cli_that_says_why_it_failed_has_refused_the_report() {
+        let answer = |code, errors: &str| Answer { code, output: Vec::new(), errors: errors.into() };
+        assert!([1, 2, 3].map(Some).iter().all(|code| answer(*code, "why").is_refusal()));
+        // Ended by somebody else, or Mindal was gone.
+        assert!([None, Some(-1), Some(1), Some(137)].iter().all(|code| !answer(*code, "").is_refusal()));
+        assert!(!answer(Some(NOT_RUNNING), "not running").is_refusal());
+        let mut said = Vec::new();
+        assert_eq!([Some(2), Some(137), None].map(|code| answer(code, "why").pass_on(&mut said)), [102, 101, 101]);
+        assert_eq!(said, b"whywhywhy");
+    }
 
     fn parsed(line: &str) -> Option<Report> {
         report_of(&line.split(' ').map(str::to_owned).collect::<Vec<_>>(), "s_a1")

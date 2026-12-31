@@ -134,10 +134,16 @@ export interface KeptFields {
 }
 
 /**
- * Why a status or a bar changes, when nobody asks for it now: a report made `keptAt` (Unix seconds),
- * while Mindal was closed, or the end of what had reported it.
+ * A report that `mindal-host keep` had kept, made `at` (ms since 1970). `isLive`: this Mindal was
+ * open by then, so it is as good as one that came the usual way.
  */
-export type ChangeCause = { keptAt: number } | 'ended';
+export interface KeptAt {
+  at: number;
+  isLive: boolean;
+}
+
+/** Why a status or a bar changes, when nobody asks for it now: a kept report, or the end of what had reported it. */
+export type ChangeCause = KeptAt | 'ended';
 
 /** A session whose process went on without Mindal, as it is now. */
 export interface AdoptedSession extends KeptFields {
@@ -153,6 +159,8 @@ export interface ModelOptions {
   defaultCwd?: string;
   /** Current time in seconds; overridable for tests. */
   now?: () => number;
+  /** Current time in ms, for what is compared with the time of a kept report; overridable for tests. */
+  nowMs?: () => number;
   /** IDs used by earlier, already closed workspaces and sessions: never handed out again. */
   retiredIds?: Iterable<string>;
   /**
@@ -418,11 +426,8 @@ export class Model {
   private readonly sessions = new Map<SessionId, Session>();
   /** Last status set by `setStatus` since the agent's last `write`/`press` (null when none). */
   private readonly reported = new Map<SessionId, StatusState | null>();
-  /**
-   * The sessions whose status, or bar, was changed since the start by whoever asked for it then
-   * (`changedNow`). A report that was kept while Mindal was closed is older, however late it comes.
-   */
-  private readonly changed = { status: new Set<SessionId>(), bar: new Set<SessionId>() };
+  /** When a session's status, or its bar, was last changed since the start by whoever asked for it then (ms; `isOutdated`). */
+  private readonly changed = { status: new Map<SessionId, number>(), bar: new Map<SessionId, number>() };
   /**
    * The message of a `blocked` session put aside when it went back to `idle` (`resetSeen`), for
    * the next `keepMsg` report (`nextStatusMsg`); every `setStatus`, the end of the session's
@@ -474,6 +479,7 @@ export class Model {
   private readonly reopenLine: ((id: SessionId) => ReopenLine | null) | undefined;
   private readonly defaultCwd: string;
   private readonly now: () => number;
+  private readonly nowMs: () => number;
   private readonly onListenerError: (error: unknown, message: EventMessage) => void;
   /** Events raised while an event is being sent: they go out after it (see `emitEvent`). */
   private readonly pending: EventMessage[] = [];
@@ -485,6 +491,7 @@ export class Model {
     this.settings = { values: defaultSettings(), errors: [], commands: [], terminalTheme: { ...DARK_THEME } };
     this.defaultCwd = options.defaultCwd ?? homedir();
     this.now = options.now ?? (() => Math.floor(Date.now() / 1000));
+    this.nowMs = options.nowMs ?? Date.now;
     for (const id of options.retiredIds ?? []) this.retired.add(id);
     this.onSavedChange = options.onSavedChange ?? (() => undefined);
     this.onKeptChange = options.onKeptChange ?? (() => undefined);
@@ -1324,6 +1331,8 @@ export class Model {
     this.restoreLines.delete(s.id);
     this.loadedFields.delete(s.id);
     this.letAlone.delete(s.id);
+    this.changed.status.delete(s.id);
+    this.changed.bar.delete(s.id);
     this.retired.add(s.id);
     if (ws) ws.sessions = ws.sessions.filter((sid) => sid !== s.id);
   }
@@ -1401,23 +1410,38 @@ export class Model {
 
   /**
    * The one place that changes the status a session shows or what was last reported for it, but for
-   * its start and `adoptSession`. A kept report is no news: `session.updated` comes first (see
-   * `adoptSession`).
+   * its start and `adoptSession`. A report from before this Mindal is no news: `session.updated`
+   * comes first (see `adoptSession`).
    */
   private changeStatus(s: Session, to: { shown?: Pick<SessionStatus, 'state' | 'msg'>; reported?: StatusState | null }, cause?: ChangeCause): void {
-    if (cause === undefined) this.changed.status.add(s.id);
+    this.noteChange(s.id, 'status', cause);
     if (to.reported !== undefined) this.reported.set(s.id, to.reported);
-    const keptAt = typeof cause === 'object' ? cause.keptAt : undefined;
-    if (to.shown) s.status = { ...to.shown, at: keptAt ?? this.now() };
+    const kept = typeof cause === 'object' ? cause : undefined;
+    if (to.shown) s.status = { ...to.shown, at: kept ? Math.floor(kept.at / 1000) : this.now() };
     this.onKeptChange(s.id);
     if (!to.shown) return;
-    if (keptAt !== undefined) this.emitEvent('session.updated', s);
+    if (kept && !kept.isLive) this.emitEvent('session.updated', s);
     this.emitEvent('session.status', s);
   }
 
-  /** Whether a session's status, or its bar, was changed since the start by whoever asked for it then. */
-  changedNow(id: SessionId, what: 'status' | 'bar'): boolean {
-    return this.changed[what].has(id);
+  /**
+   * Notes when a status or a bar was changed: a kept report by its own time, so that the next of
+   * several is not taken for an older one. One from before the start is not noted: their order is
+   * that of their files.
+   */
+  private noteChange(id: SessionId, what: 'status' | 'bar', cause?: ChangeCause): void {
+    if (cause === undefined) this.changed[what].set(id, this.nowMs());
+    else if (cause !== 'ended' && cause.isLive) this.changed[what].set(id, cause.at);
+  }
+
+  /**
+   * Whether a session's status, or its bar, was changed after a kept report was made. For one from
+   * before the start that is any change since, whatever the clock said then. One at the same time as
+   * the change came after it: a program makes a report when its last one is there.
+   */
+  isOutdated(id: SessionId, what: 'status' | 'bar', { at, isLive }: KeptAt): boolean {
+    const changed = this.changed[what].get(id);
+    return changed !== undefined && (!isLive || at < changed);
   }
 
   /** `{session, workspace?}`: the user opened the session; `blocked`/`done` → `idle`. */
@@ -1508,7 +1532,7 @@ export class Model {
     // Internal param of `bar report`: a valid UUID sets, null clears, anything else (or absent) leaves as is.
     if (params?.claudeSession === null) this.setClaudeSession(s.id, null);
     else if (isClaudeSessionId(params?.claudeSession) && s.state !== 'exited') this.setClaudeSession(s.id, params.claudeSession);
-    if (cause === undefined) this.changed.bar.add(s.id);
+    this.noteChange(s.id, 'bar', cause);
     const isNew = JSON.stringify(items) !== JSON.stringify(s.bar);
     s.bar = items;
     this.onKeptChange(s.id);

@@ -64,37 +64,36 @@ describe('shim content', () => {
 });
 
 describe('the shims with a copy of mindal-host', () => {
-  it('let it keep a report before the CLI runs, in sh', () => {
+  it('let it make a report, and run the CLI themselves when it cannot, in sh', () => {
     const text = shShim({ binDir: '/d/bin', dataDir: '/d', runtime: '/usr/bin/node', script: '/m.js', host: "/it's/host/ab/mindal-host" });
     expect(text.split('\n').slice(4)).toEqual([
       "MINDAL_RUNTIME='/usr/bin/node'",
       'export MINDAL_RUNTIME',
+      "MINDAL_SCRIPT='/m.js'",
+      'export MINDAL_SCRIPT',
       "MINDAL_KEEP='/it'\\''s/host/ab/mindal-host'",
-      'export MINDAL_KEEP',
-      'MINDAL_REPORT=',
       'case "$1 $2" in',
       "  'status set' | 'bar report')",
       '    if [ -n "$MINDAL_SESSION_ID" ]; then',
-      '      MINDAL_REPORT=1',
-      '      { "$MINDAL_KEEP" keep "$MINDAL_DATA_DIR" "$@" >/dev/null; } 2>/dev/null',
-      '      case $? in',
+      '      { "$MINDAL_KEEP" keep "$MINDAL_DATA_DIR" "$@"; } 3>&2 2>/dev/null',
+      '      MINDAL_CODE=$?',
+      '      case $MINDAL_CODE in',
       '        0) exit 0 ;;',
       "        4) echo 'mindal: Mindal is not running' >&2; exit 4 ;;",
+      '        10[0-9]) exit $((MINDAL_CODE - 100)) ;;',
       '      esac',
       '    fi',
       '    ;;',
       'esac',
-      'if [ -n "$MINDAL_REPORT" ]; then',
-      '  MINDAL_CODE=1',
-      `  if [ -e "$MINDAL_RUNTIME" ]; then { "$MINDAL_RUNTIME" '/m.js' "$@" 2>&3; } 3>&2 2>/dev/null; MINDAL_CODE=$?; fi`,
-      '  [ "$MINDAL_CODE" = 0 ] && exit 0',
-      '  { "$MINDAL_KEEP" keep "$MINDAL_DATA_DIR" "$@" >/dev/null; } 2>/dev/null && exit 0',
-      '  [ -e "$MINDAL_RUNTIME" ] && exit "$MINDAL_CODE"',
-      'fi',
       expect.stringMatching(/^\[ -e "\$MINDAL_RUNTIME" \] \|\| .* exit 4; }$/),
       `exec "$MINDAL_RUNTIME" '/m.js' "$@"`,
       '',
     ]);
+  });
+
+  it('say on Windows to sh where the errors go, and to Electron what it is', () => {
+    const text = shShim({ binDir: 'b', dataDir: 'd', runtime: 'Mindal.exe', script: 'm.js', host: 'h.exe', electronAsNode: true }, true);
+    expect(text).toContain('{ ELECTRON_RUN_AS_NODE=1 "$MINDAL_KEEP" keep "$MINDAL_DATA_DIR" "$@" 2>&3; } 3>&2 2>/dev/null\n');
   });
 
   it('do the same in cmd.exe, with the paths taken from the shim, the arguments from a variable and all calls in one block', () => {
@@ -108,18 +107,18 @@ describe('the shims with a copy of mindal-host', () => {
       'setlocal EnableDelayedExpansion',
       '(',
       'set MINDAL_CODE=',
-      'if defined MINDAL_REPORT (',
-      '"!MINDAL_KEEP!" keep "!MINDAL_DATA_DIR!" !MINDAL_ARGS! >nul 2>&1',
+      'if defined MINDAL_REPORT if exist "!MINDAL_KEEP!" (',
+      '"!MINDAL_KEEP!" keep "!MINDAL_DATA_DIR!" !MINDAL_ARGS!',
       'set MINDAL_KEPT=!ERRORLEVEL!',
       'if "!MINDAL_KEPT!"=="0" set MINDAL_CODE=0',
       'if "!MINDAL_KEPT!"=="4" (echo mindal: Mindal is not running>&2& set MINDAL_CODE=4)',
+      'if !MINDAL_KEPT! geq 100 if !MINDAL_KEPT! lss 110 set /a MINDAL_CODE=!MINDAL_KEPT!-100',
       ')',
       'if not defined MINDAL_CODE (',
       'if exist "!MINDAL_RUNTIME!" (',
       '"!MINDAL_RUNTIME!" "!MINDAL_SCRIPT!" !MINDAL_ARGS!',
       'set MINDAL_CODE=!ERRORLEVEL!',
       ')',
-      'if defined MINDAL_REPORT if not "!MINDAL_CODE!"=="0" "!MINDAL_KEEP!" keep "!MINDAL_DATA_DIR!" !MINDAL_ARGS! >nul 2>&1 && set MINDAL_CODE=0',
       'if not defined MINDAL_CODE (echo mindal: Mindal is not running, or its program has moved: "!MINDAL_RUNTIME!" is not there>&2& set MINDAL_CODE=4)',
       ')',
       'exit /b !MINDAL_CODE!',

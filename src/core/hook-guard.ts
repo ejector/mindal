@@ -15,6 +15,7 @@
 // A process that inherited the session's variables but left Mindal's process tree (tmux, screen
 // or nohup started in a session re-parent to pid 1; Codex's shared background app-server, which
 // runs hooks of sessions started anywhere) is outside Mindal: its hooks stay silent too.
+// While Mindal is open the CLI is a child of `mindal-host keep`, so the chain begins with that.
 // If the chain cannot be read, the hook reports; on Windows it always reports (unverified there).
 import { execFileSync } from 'node:child_process';
 import { basename } from 'node:path';
@@ -164,7 +165,7 @@ export function countAgentRuns(chain: ProcessInfo[], column: 'comm' | 'args'): n
 export interface HookGuardOptions {
   env?: EnvVars;
   platform?: NodeJS.Platform;
-  /** The hook process's parent (the shell Claude Code or Codex ran the hook command in). */
+  /** The hook process's parent: `mindal-host keep`, or the shell Claude Code or Codex ran the hook command in. */
   startPid?: number;
   /** Reads `ps -A -ww -o pid=,ppid=,<column>=`; throws when `ps` fails. */
   readTable?: (column: 'comm' | 'args') => string;
