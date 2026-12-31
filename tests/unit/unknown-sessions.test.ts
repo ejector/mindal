@@ -117,6 +117,19 @@ describe.each(WAYS)('a session that is %s', (way) => {
   });
 });
 
+it('a session that was reopened while its old process is looked for is a new shell in which nothing runs', async () => {
+  const { machine, id, answer } = await unknown('looked for after a start', (program) => void (program.foreground = 'vim'));
+  await machine.call('session.close', { session: id });
+  await machine.call('session.reopen', { session: id });
+  expect(machine.core.host.isLookedFor(id)).toBe(true);
+  expect(machine.core.host.get(id)!.isUnknown).toBe(false);
+  expect(await machine.core.runningPrograms([id], 50)).toEqual(new Map());
+  expect(await machine.core.programsToLose(50)).toEqual(new Map());
+  answer();
+  await machine.core.host.get(id)!.whenSpawned();
+  expect(machine.backend.processOf(id)!.isRunning).toBe(true);
+});
+
 it('a Claude session that may still run is not resumed a second time', async () => {
   const { machine, bridge, id, answer } = await unknown('connected again', async (program, { core }, session) => {
     program.foreground = 'claude';

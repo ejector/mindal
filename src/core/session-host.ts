@@ -227,6 +227,8 @@ type Phase = 'preparing' | 'starting' | 'connected' | 'lost' | 'none';
 export class HostedSession {
   readonly id: SessionId;
   private phase: Phase = 'preparing';
+  /** The process that an earlier Mindal left of it is being looked for (set by `SessionHost.lookUp`). */
+  isLookedFor = false;
   private process: SessionProcess | null = null;
   /** The process is there and cannot be used (`goWithout`): only a close touches it. */
   private unreachable: UnreachableSession | null = null;
@@ -657,9 +659,12 @@ export class HostedSession {
     return new Promise((resolve) => this.processWaiters.push(resolve));
   }
 
-  /** Its process is still looked for, or its connection is being made again: nobody can tell what runs in it. */
+  /**
+   * Its process is still looked for, or its connection is being made again: nobody can tell what runs
+   * in it. Not a session that was reopened meanwhile: nothing of it runs before the old process is gone.
+   */
   get isUnknown(): boolean {
-    return !this.process && (this.phase === 'lost' || (this.phase === 'preparing' && this.host.isLookedFor(this.id)));
+    return !this.process && (this.phase === 'lost' || (this.phase === 'preparing' && this.isLookedFor));
   }
 
   /** Resolves when it is known what runs in it (see `isUnknown`). */
@@ -1300,11 +1305,13 @@ export class SessionHost {
    * Looks for the process that an earlier Mindal left for a session, and calls `decide` with what
    * there is (null: it is certainly gone), also when Mindal goes meanwhile. One that does not
    * answer takes 5 seconds. The session is found (`whenFound`) when what `decide` returns is
-   * settled; a new process of it need not wait for that.
+   * settled; a new process of it need not wait for that. `session`: the one that waits for it.
    */
-  lookUp(id: SessionId, decide: (found: FoundSession | null) => void | Promise<void>): void {
+  lookUp(id: SessionId, decide: (found: FoundSession | null) => void | Promise<void>, session?: HostedSession): void {
+    if (session) session.isLookedFor = true;
     const lookUp = this.look(id).then((found) => {
       this.lookUps.delete(id);
+      if (session) session.isLookedFor = false;
       return decide(found);
     });
     const done = lookUp.catch((error: unknown) => console.error(`SessionHost: taking session ${id} on failed:`, error));

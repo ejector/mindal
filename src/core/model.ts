@@ -114,6 +114,12 @@ export interface ModelState {
    * there are some. Their IDs are in `retiredIds` too, so an older Mindal never hands them out.
    */
   closed?: ClosedEntry[];
+  /**
+   * The processes of closed sessions that were not certainly gone (`SessionBackend.runOf`), by
+   * session; only when there are some. The next start ends these, and no other process because of a
+   * close: the file may be older than a reopen. The core keeps them, the Model does not know them.
+   */
+  closedRuns?: Record<SessionId, string>;
 }
 
 /** What the Model holds of a session and a session's process keeps for the next Mindal (`Model.kept`, `Model.adoptSession`). */
@@ -1802,14 +1808,14 @@ export class Model {
   }
 
   /**
-   * A session that the saved state does not know, but whose process is there (the state was lost,
-   * or not saved yet when Mindal was killed): it comes back at the end of the first workspace, which
+   * A session that is not in the saved state, but whose process is there (the state was lost, or not
+   * saved when it was made or reopened): it comes back at the end of the first workspace, which
    * is made if there is none, owned by the user. Its name gets a number when it is taken.
    */
   addFoundSession(found: Pick<Session, 'id' | 'name' | 'cwd' | 'mode' | 'exec' | 'shell'>): void {
     if (this.sessions.has(found.id)) return;
     const first = [...this.workspaces.values()][0] ?? this.workspaces.get(this.createWorkspace({ name: 'default', cwd: this.defaultCwd }).id)!;
-    // Closed as far as the state knows: it is not to be reopened beside itself.
+    // The state may still call it closed, when its reopen could not be saved: it is not to be reopened beside itself.
     this.retired.delete(found.id);
     const stale = this.closed.filter((entry) => entry.sessions.some((s) => s.id === found.id));
     this.closed = this.closed.filter((entry) => !stale.includes(entry));

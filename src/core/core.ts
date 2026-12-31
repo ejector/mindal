@@ -387,9 +387,15 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     },
     reopenLine: (id) => reopenLine(id),
   });
+  /** The processes of closed sessions, until they are gone (`ModelState.closedRuns`). */
+  const closedRuns = new Map<SessionId, string>();
+  const stateNow = (): ModelState => {
+    for (const [id, run] of closedRuns) if (backend.runOf(id) !== run) closedRuns.delete(id);
+    return { ...model.exportState(), ...(closedRuns.size > 0 && { closedRuns: Object.fromEntries(closedRuns) }) };
+  };
   const persistence = new Persistence({
     dataDir,
-    getState: () => model.exportState(),
+    getState: stateNow,
     debounceMs: options.saveDebounceMs,
     now,
   });
@@ -1025,6 +1031,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         break;
       case 'session.closed': {
         const id = message.data.id;
+        const run = backend.runOf(id);
+        if (run !== null) closedRuns.set(id, run);
         forgetViewer(id);
         // A session the Model lists for a reopen keeps its history, as it was at the close.
         const listed = model.isListedClosed(id);
@@ -1187,7 +1195,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
   /** The processes that are about to become sessions which the state does not know (`session.created`). */
   const foundSessions = new Map<SessionId, { process: SessionProcess; note: SessionNote }>();
-  /** The sessions of processes that the saved state does not know. */
+  /** The sessions of processes that the saved state does not know, or knows as closed although the process is a later one. */
   const unknownSessions: SessionId[] = [];
   /** Those of them that were still being looked for when the quit question was asked: it named them. */
   let askedUnknown: ReadonlySet<SessionId> = new Set();
@@ -1235,11 +1243,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     restoreSession(saved, hosted);
     typeReopened([id]);
   };
-  /** The sessions that the saved state says were closed. */
-  const closedSessions = new Set<SessionId>();
-  /** What becomes of a process whose session is not among those of the saved state. */
+  /** What becomes of a process of `unknownSessions`. */
   const decideUnknown = (id: SessionId, found: FoundSession | null): void | Promise<void> => {
-    if (closedSessions.has(id) || model.getSession(id)) return endClosed(id, found);
     if (stopping) return foundTooLate(id, found, askedUnknown.has(id));
     if (!found) return;
     if (!found.process) {
@@ -1288,13 +1293,18 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       if (!found.has(saved.id)) restoreSession(saved);
       else {
         const hosted = host.prepare(saved);
-        host.lookUp(saved.id, (process) => decide(saved, hosted, process));
+        host.lookUp(saved.id, (process) => decide(saved, hosted, process), hosted);
       }
     }
-    for (const id of [...closedIds, ...(state?.retiredIds ?? [])]) closedSessions.add(id);
-    const others = [...found].filter((id) => !savedIds.includes(id));
-    unknownSessions.push(...others.filter((id) => !closedSessions.has(id)));
-    for (const id of others) host.lookUp(id, (process) => decideUnknown(id, process));
+    for (const id of found) {
+      if (savedIds.includes(id)) continue;
+      // That the state calls the session closed is not enough: it may have been reopened, and that not be saved.
+      const run = state?.closedRuns?.[id];
+      const isClosed = run !== undefined && run === backend.runOf(id);
+      if (isClosed) closedRuns.set(id, run);
+      else unknownSessions.push(id);
+      host.lookUp(id, (process) => (isClosed ? endClosed(id, process) : decideUnknown(id, process)));
+    }
     await inTime(host.whenAllFound(), ADOPT_WAIT_MS);
     if (!state && model.listSessions().length === 0) {
       const ws = model.listWorkspaces()[0] ?? model.createWorkspace({ name: 'default', cwd: home });
@@ -1368,6 +1378,14 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     if (stopping) throw new MindalError('internal', SHUTTING_DOWN);
     const first = model.closedEntry(params);
     const target = optionalText(params, 'session') ?? first.sessions[0]!.id;
+    // The state called them closed, and a process that nobody closed is there: they come back with it.
+    const returning = first.sessions.map((s) => s.id).filter((id) => unknownSessions.includes(id));
+    await Promise.all(returning.map((id) => host.whenFound(id)));
+    if (stopping) throw new MindalError('internal', SHUTTING_DOWN);
+    const returned = model.getSession(target);
+    if (returned) return returned;
+    const unusable = returning.find((id) => letAlone.has(id));
+    if (unusable) throw new MindalError('internal', `The process of session ${unusable} is still there and cannot be used; start Mindal again to try once more`);
     // Not for long: other reopens wait behind this one. Without it the history saved last is shown.
     await inTime(Promise.all(first.sessions.map((s) => historyWrites.get(s.id)?.catch(() => undefined))), HISTORY_WAIT_MS);
     if (stopping) throw new MindalError('internal', SHUTTING_DOWN);

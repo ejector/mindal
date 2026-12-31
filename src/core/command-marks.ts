@@ -115,8 +115,10 @@ export function followMark(known: CommandState, osc: Osc, nonce: string): Comman
  * what the last one left behind. So the marks are not taken as new: they give the state of now, and
  * the events are what leads there from the known one. What came and went in between is not told.
  *
- * The same line that ended and was started again looks as if it had gone on. Nobody can type while
- * Mindal is away, so only a line that was typed ahead can do that.
+ * The same line that ended and was started again looks as if it had gone on: the marks need not say
+ * whether the end in them is that of the known line or of the one before it. This is accepted. While
+ * Mindal is away nobody can type, so only a line that was typed ahead can do that. While it is
+ * connected (a RESYNC) anybody can, but only when more than 16 MiB of events waited for Mindal.
  */
 export function catchUp(known: CommandState, marks: readonly Osc[], nonce: string): CommandChange {
   let now: CommandState = { ...NO_COMMAND };

@@ -389,7 +389,8 @@ own, `mindal-host`, which outlives Mindal.
   pending OSC 133 C: cmd.exe, PowerShell without PSReadLine, a session that is unknown); `session.route` uses `rootPids()` and
   `commandActivity()`. `runningProgram()` (the close confirmation) always reads the foreground anew.
   A session is unknown (`isUnknown`) while its process is still looked for or its connection is being made
-  again: nobody can tell then what runs in it, and `whenKnown()` waits for the end of that.
+  again: nobody can tell then what runs in it, and `whenKnown()` waits for the end of that. One that was closed and
+  reopened meanwhile is not: it is a new shell, which starts when the old process is gone.
 - **A session's shell:** the SessionHost has no shell of its own: `SessionHostOptions.shellFor(spec)`
   (`SessionSpec` carries the session's `shell`) gives `ShellStart = {shell, notice}` at once or
   as a promise; the spawn waits for a promise with the same checks as an exec session waiting for
@@ -702,11 +703,14 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
     question named it (`askedUnknown`), else it goes on.
   - one whose session was closed (`endClosed`: it is not in the Model, or was reopened and starts anew): it is
     ended. While the session can be reopened, the history that the process has is kept first, for at most 1 s.
-  A process whose session the state names as closed (`closed`, `retiredIds`) goes the last way too, with or without
-  the note.
-  A process whose session is not in the state (the state was lost, or Mindal was killed before it
-  was saved) becomes a session at the end of the first workspace (`Model.addFoundSession`: name and
-  kind from the note, owned by the user); one that cannot be used is logged and left alone. When
+  A process that the state names as one of a closed session (`closedRuns`) goes the last way too, with or without
+  the note. The session's ID alone (`closed`, `retiredIds`) says nothing: the session may have been reopened when
+  nothing could be saved. `SessionBackend.runOf` names a process by a digest of the token in its host file, so it is
+  known without an answer, also at the close, and no clock matters. An entry stays in the state until that process is gone.
+  Any other process whose session is not in the state (the state was lost, or Mindal was killed before it
+  was saved, or could not save) becomes a session at the end of the first workspace (`Model.addFoundSession`: name and
+  kind from the note, owned by the user; it is no longer listed as closed); one that cannot be used is logged and left alone. A reopen of
+  such a session waits for its process and gives the session that came back, or fails when the process cannot be used. When
   `find` rejects, every saved session is looked for, and the window says so (`core.leftoversError`).
 - Reports while Mindal is closed: the shims run `mindal-host keep` in place of the CLI for `status set` and `bar
   report` inside a session (`host/PROTOCOL.md`: exit codes, files, what is kept). While Mindal is open it runs the
@@ -2152,7 +2156,7 @@ its own files there too.
 
 ## Persistence and restore
 
-- `state.json` = `{version: 1, workspaces (with `splits`), sessions (without status, bar and split fields; with `restoreLine` and `claudeSession` when set), retiredIds, retiredSplitIds (when a split has ended), closed (the list of closed sessions, newest first, when it holds any)}`, written
+- `state.json` = `{version: 1, workspaces (with `splits`), sessions (without status, bar and split fields; with `restoreLine` and `claudeSession` when set), retiredIds, retiredSplitIds (when a split has ended), closed (the list of closed sessions, newest first, when it holds any), closedRuns (the processes of closed sessions that are not gone yet, `{<session ID>: <SessionBackend.runOf>}`, when there are some)}`, written
   atomically (`state.json.<pid>.tmp`, fsync, rename, fsync of the folder; files `0600`, folders
   `0700`) after every change except
   statuses, bars and titles (titles are written with the next other change), debounced 200 ms, and at once at startup,
@@ -2181,7 +2185,7 @@ its own files there too.
   sessions that do not check as saved sessions, an ID that is live or listed twice, or a workspace
   that is not in the state is dropped; past 20 entries of a kind only the newest 20 load, and a
   listed ID missing from `retiredIds` is added there (an older Mindal ignores the key and never
-  hands the IDs out). Invalid JSON or any other failed check counts as corrupted: the file is copied to
+  hands the IDs out). Of `closedRuns` what is not a session ID with a text is dropped. Invalid JSON or any other failed check counts as corrupted: the file is copied to
   `state.json.corrupt-<YYYYMMDD-HHmmss>` (local time; `-2`, `-3` if taken), the `history`
   folder is moved to `history.corrupt-<same suffix>` and the core starts like a first launch. A
   state with no workspaces is restored as it is (empty).

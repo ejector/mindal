@@ -8,6 +8,7 @@ import {
   hostedSessions,
   hostFileTime,
   hostProgramsOfShims,
+  hostRun,
   isHostGone,
   isHostProcess,
   processExists,
@@ -154,6 +155,12 @@ export interface SessionBackend {
    * not answer takes 5 seconds.
    */
   connect(id: string): Promise<FoundSession | null>;
+  /**
+   * What tells the process of a session from every other one, a later one of the same session too,
+   * also after a restart of Mindal. The process need not answer. Null when there is none, or it
+   * cannot be told. The answer comes at once: who closes a session saves it with the close.
+   */
+  runOf(id: string): string | null;
   /** Forgets what `foreground({ cached: true })` reuses. */
   clearForegroundCache(): void;
 }
@@ -462,6 +469,10 @@ export class HostBackend implements SessionBackend {
     if (found === null) return null;
     if (found instanceof HostProcess) return { id, process: found };
     return { id, process: null, reason: found.reason, kill: () => this.killUnreachable(id) };
+  }
+
+  runOf(id: string): string | null {
+    return hostRun(this.options.dataDir, id);
   }
 
   /** The host of a session, connected; or why it cannot be used, and its file if that can be read. */

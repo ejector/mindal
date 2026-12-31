@@ -3,6 +3,7 @@
 // (`hosts/<session id>.json`).
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { access, lstat, mkdir, open, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomicWriteAsync } from './atomic-write';
@@ -98,6 +99,16 @@ export async function readHostFile(dataDir: string, id: string): Promise<HostFil
     return text === null ? null : (parseHostFile(text.toString()) ?? 'unreadable');
   } catch {
     return 'unreadable';
+  }
+}
+
+/** `SessionBackend.runOf`: a digest of the token, which each host makes anew and which is in no other file. */
+export function hostRun(dataDir: string, id: string): string | null {
+  try {
+    const file = parseHostFile(readFileSync(hostFilePath(dataDir, id), 'utf8'));
+    return file && createHash('sha256').update(file.token).digest('hex').slice(0, 32);
+  } catch {
+    return null;
   }
 }
 

@@ -550,6 +550,11 @@ export class FakeBackend implements SessionBackend {
     return { id, process: null, reason: 'its process does not answer', kill: () => process.die().then(() => this.removeFile(id)) };
   }
 
+  runOf(id: string): string | null {
+    const process = this.started.find((other) => other.id === id && (!other.ended || other.leftFile));
+    return process ? `run-${process.pid}` : null;
+  }
+
   clearForegroundCache(): void {
     this.foregroundCacheClears++;
   }

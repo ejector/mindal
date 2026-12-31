@@ -254,7 +254,8 @@ function parseClosedEntry(value: unknown, workspaceIds: ReadonlySet<string>): Cl
  * workspace's list is then put in pre-order (each session followed by its descendants). Splits
  * naming missing, foreign or repeated sessions lose them, and are dropped when fewer than 2 are
  * left (see `checkSplits`); ended split IDs (`retiredSplitIds`) that are not `sp_` IDs are dropped.
- * The list of closed sessions is read leniently (`parseClosed`).
+ * The list of closed sessions is read leniently (`parseClosed`), and so are their processes
+ * (`closedRuns`): an entry that is not valid is dropped.
  */
 export function parseSavedState(value: unknown): ModelState {
   check(isObject(value), 'the state is not an object');
@@ -313,6 +314,10 @@ export function parseSavedState(value: unknown): ModelState {
     // A closed ID stays retired; a file written by hand may miss it there.
     const retired = new Set(state.retiredIds);
     for (const entry of closed) for (const s of entry.sessions) if (!retired.has(s.id)) state.retiredIds.push(s.id);
+  }
+  if (isObject(value.closedRuns)) {
+    const runs = Object.entries(value.closedRuns).filter((entry): entry is [string, string] => isSessionId(entry[0]) && isString(entry[1]));
+    if (runs.length > 0) state.closedRuns = Object.fromEntries(runs);
   }
   return state;
 }

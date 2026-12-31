@@ -1,6 +1,6 @@
 // Programs that go on after Mindal is gone, with real processes: a run-core is killed or gets a
 // signal, and the next one on its data folder takes its sessions on.
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -186,6 +186,57 @@ describe.runIf(posix)('sessions of a Mindal that is gone', () => {
     core = await startRunCore(at);
     expect((await get(shell.id)).state).toBe('running');
     expect(await valueOf(shell.id, 'MINDAL_APP_PID')).toBe(String(pid));
+  }, 60_000);
+
+  /** A line that a session's shell runs, and the process of it and of the session's host, noted. */
+  const runs = async (id: string): Promise<{ program: number; host: number }> => {
+    const host = processes.note(parsePid(await valueOf(id, 'MINDAL_APP_PID')), { commandLine: id });
+    await runLine(id, "sh -c 'echo program=$$.; while :; do sleep 0.1; done'");
+    const program = await until('the program runs', async () => /^program=(\d+)\.$/m.exec(await read(id))?.[1]);
+    return { program: processes.note(parsePid(program), { commandLine: 'sleep 0.1' }), host };
+  };
+
+  it('are ended by the next start when they were closed while their process did not answer', async () => {
+    const at = newRoot();
+    core = await startRunCore(at);
+    const [shell] = (await sessions()) as [Session];
+    const { id } = JSON.parse(await cli('session', 'new', '--workspace', 'default', '--json')) as Session;
+    const { program, host } = await runs(id);
+    await core.leave();
+    processes.signal(host, 'SIGSTOP');
+    try {
+      core = await startRunCore(at);
+      await cli('session', 'close', id);
+      await core.leave('SIGKILL');
+      expect([processes.isAlive(program), processes.isAlive(host)]).toEqual([true, true]);
+    } finally {
+      processes.signal(host, 'SIGCONT');
+    }
+    core = await startRunCore(at);
+    expect((await sessions()).map((s) => s.id)).toEqual([shell.id]);
+    await processes.untilEnded([program, host]);
+  }, 60_000);
+
+  it('go on when they were reopened and nothing could be saved after that', async () => {
+    const at = newRoot();
+    core = await startRunCore(at);
+    const [shell] = (await sessions()) as [Session];
+    const { id } = JSON.parse(await cli('session', 'new', '--workspace', 'default', '--json')) as Session;
+    await cli('session', 'close', id);
+    chmodSync(core.dataDir, 0o500);
+    let running: { program: number; host: number };
+    try {
+      await cli('session', 'reopen', id);
+      running = await runs(id);
+      await core.leave('SIGKILL');
+    } finally {
+      chmodSync(core.dataDir, 0o700);
+    }
+    expect(stateOf(id)).toBeUndefined();
+    core = await startRunCore(at);
+    expect((await sessions()).map((s) => [s.id, s.state])).toEqual([[shell.id, 'running'], [id, 'running']]);
+    expect([processes.isAlive(running.program), processes.isAlive(running.host)]).toEqual([true, true]);
+    expect(await read(id)).toContain('program=');
   }, 60_000);
 
   it('are not taken by a second Mindal while the first one lives', async () => {
