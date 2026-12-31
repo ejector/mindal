@@ -4,7 +4,7 @@
 // and the keys follow the file; without commands the menu's one item opens it. What goes wrong shows in
 // the message bar. Without a selected session a command does nothing.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import {
@@ -140,7 +140,8 @@ test("a command opens over the session in its folder, by its key and by the menu
   const project = join(dir, 'project');
   mkdirSync(project);
   await typeCommand(launched, `cd "${project}"`);
-  await expect.poll(async () => (await mindalJson<Session[]>(dataDir, ['session', 'list']))[0]!.cwd).toBe(project);
+  // PowerShell reports its folder with slashes.
+  await expect.poll(async () => (await mindalJson<Session[]>(dataDir, ['session', 'list']))[0]!.cwd.replaceAll('/', sep)).toBe(project);
 
   await pressGit(window);
   const first = await running(window, id);

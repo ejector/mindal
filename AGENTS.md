@@ -591,6 +591,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   A text of `settings.yaml` in a test that runs on every OS uses keys with `Ctrl`.
 - Overlay E2E (`tests/e2e/overlay.spec.ts`): overlays are opened with `mindal overlay open` through the app's shim,
   with Node scripts that say their PID, their size and each line that they get.
+  Type into one only after it has said both (`pidOf`): the echo would stand in the middle of its first lines.
   `overlayState(window, session)` reads `mindalDebug.overlay` (its `id`, state, whether it is shown and has
   the focus), `knownOverlay(window, session)` the overlay in the window's state, also for a session it does not
   show (wait for it before checking that a hidden pane shows none); with that `id`, `terminalText()` and `terminalSize()` read the overlay's terminal. While a viewer's
