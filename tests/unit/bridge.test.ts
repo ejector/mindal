@@ -757,9 +757,10 @@ describe('WindowBridge', () => {
 
       const other = (await bridge.invoke('session.create', { workspace: 'default' })) as Session;
       await bridge.invoke('session.snapshot', { session: other.id });
-      const closing = bridge.invoke('session.snapshot', { session: next.id });
+      // It fails before the close is answered.
+      const closing = expect(bridge.invoke('session.snapshot', { session: next.id })).rejects.toMatchObject({ code: 'not_found' });
       await bridge.invoke('session.close', { session: session.id });
-      await expect(closing).rejects.toMatchObject({ code: 'not_found' });
+      await closing;
       expect(bridge.attachedSessions()).toEqual([other.id]);
     });
   });
