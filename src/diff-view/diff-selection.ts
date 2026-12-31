@@ -44,6 +44,7 @@ export interface DiffSelectionOptions {
 }
 
 export class DiffSelection {
+  private on = true;
   private files: readonly DiffFile[] = [];
   /** The files' indexes by their ids. */
   private indexes: ReadonlyMap<string, number> = new Map();
@@ -82,6 +83,7 @@ export class DiffSelection {
     // Select All, by its key or the menu, begins at the body or at a file's element; what the mouse
     // begins comes from within one, or from a file's name.
     document.addEventListener('selectstart', (event) => {
+      if (!this.on) return;
       const { target } = event;
       const all = target === document.body || (target instanceof Element && target.matches('diffs-container'));
       if (!all && !(target instanceof Node && root.contains(target))) return;
@@ -125,6 +127,14 @@ export class DiffSelection {
     this.selected = { ...selected, anchor: moved(selected.anchor), focus: moved(selected.focus) };
     const all = [...this.selected.anchor, ...this.selected.focus];
     if (all.some(({ file }) => file === -1) || this.text !== text) this.clear();
+  }
+
+  /** Off while the page shows something else in the diff's place, whose selection is the browser's own. Either way nothing is selected at first. */
+  enable(on: boolean): void {
+    // Clearing takes the browser's selection away too, the one of what stood in the diff's place.
+    this.on = true;
+    this.clear();
+    this.on = on;
   }
 
   /** Other columns hold other lines: nothing is selected then. */
@@ -375,6 +385,7 @@ export class DiffSelection {
 
   /** Has the browser's selection cover the selected rows that are drawn; it stays alone while a field or a button has the keyboard. */
   private paint(): void {
+    if (!this.on) return;
     const { activeElement } = document;
     const selection = document.getSelection();
     if (!selection || (activeElement !== document.body && activeElement !== this.root)) return;

@@ -256,6 +256,7 @@ async function showOrSay(next: string): Promise<void> {
     show(next);
     if (!failed()) return;
     document.body.classList.remove('failed');
+    selection.enable(true);
     // What is hidden loses the keyboard.
     if (document.hasFocus()) focusText();
   } catch (error) {
@@ -272,6 +273,7 @@ function sayFailed(error: unknown): void {
   list.close();
   document.getElementById('failure')!.textContent = `This diff could not be shown: ${error instanceof Error ? error.message : String(error)}`;
   document.body.classList.add('failed');
+  selection.enable(false);
 }
 
 // -------------------------------------------------------------------------------------------

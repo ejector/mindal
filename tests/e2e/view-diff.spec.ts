@@ -6,7 +6,7 @@
 // for a word made of the page's own keys, closed at its match and opened again without moving; the
 // command again, in the same page with the reader's place and choices, also without the reader's file
 // or line and in a hidden session, also over two runs there and in a window without frames; a diff
-// that the page cannot read or draw; what is
+// that the page cannot read or draw, whose message alone is selected and copied then; what is
 // refused; the page's isolation; a narrow split, a session
 // hidden while its diff arrives, and the last line in reach with a larger font. Selecting by
 // dragging, also beyond the view's edge, by a click and Shift+click, by a double click and Select All,
@@ -568,8 +568,10 @@ function failDrawing(): void {
 const drawAgain = (): void => (globalThis as { drawAgain?: () => void }).drawAgain!();
 
 test('says on the page that a diff could not be shown, and shows the command’s next run', async () => {
-  const { window, dataDir, id } = await start();
+  const { app, window, dataDir, id } = await start();
   const frame = await open(window, dataDir, id, LONG);
+  await selectAll(launched!);
+  await expect.poll(() => highlighted(frame)).not.toBe('');
   // The next answer to `?diff` is one that the page fails on, the one after it does not come.
   await frame.evaluate(() => {
     const { fetch } = globalThis;
@@ -581,12 +583,22 @@ test('says on the page that a diff could not be shown, and shows the command’s
   await expect(frame.locator('#diff')).toBeHidden();
   await expect(frame.locator('header')).toBeHidden();
   await screenshot(window, 'view-diff-failure');
+  // Nothing of the diff behind it is copied, by Select All either: that takes the message.
+  expect(await copied(app)).toBe('nothing copied');
+  await selectAll(launched!);
+  await expect.poll(() => highlighted(frame)).not.toBe('');
+  expect((await copied(app)).trim()).toBe(await frame.locator('#failure').textContent());
 
   // The diff before it, whose text the page had last.
   expect((await viewDiff(dataDir, id, LONG)).code).toBe(0);
   await expect(frame.locator('#failure')).toBeHidden();
   await expect(frame.locator('.show-files')).toHaveText(/^3 files/);
   await expect.poll(async () => (await view(frame)).lines.length).toBeGreaterThan(10);
+  // The message is no longer selected, and the diff can be again.
+  await expect.poll(() => highlighted(frame)).toBe('');
+  await selectAll(launched!);
+  await expect.poll(() => highlighted(frame)).not.toBe('');
+  expect(await copied(app)).toBe(codeOf(LONG));
   await window.keyboard.press(']');
   await expect.poll(() => at(frame)).toBe('1 of 30');
 
@@ -600,6 +612,21 @@ test('says on the page that a diff could not be shown, and shows the command’s
   await frame.evaluate(failDrawing);
   expect((await viewDiff(dataDir, id, SMALL)).code).toBe(0);
   await expect(frame.locator('#failure')).toHaveText('This diff could not be shown: cannot draw');
+  // The reason can be selected by the mouse, and copied.
+  const reason = await frame.locator('#failure').evaluate((failure) => {
+    const words = new Range();
+    words.setStart(failure.firstChild!, failure.textContent!.indexOf('cannot draw'));
+    words.setEnd(failure.firstChild!, failure.textContent!.length);
+    const { left, right, top, bottom } = words.getBoundingClientRect();
+    return { left, right, y: (top + bottom) / 2 };
+  });
+  const pane = (await window.locator(`.pane[data-session="${id}"] .viewer-frame`).boundingBox())!;
+  await window.mouse.move(pane.x + reason.left + 1, pane.y + reason.y);
+  await window.mouse.down();
+  await window.mouse.move(pane.x + reason.right + 20, pane.y + reason.y, { steps: 5 });
+  await window.mouse.up();
+  await expect.poll(() => highlighted(frame)).toBe('cannot draw');
+  expect(await copied(app)).toBe('cannot draw');
   // The keys are not those of the page behind it.
   for (const key of ['f', 's', 'w', ']']) await window.keyboard.press(key);
   await find(window);
