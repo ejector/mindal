@@ -101,6 +101,8 @@ pub struct Request {
     pub note: Option<Box<RawValue>>,
     pub run_id: Option<String>,
     pub nonce: Option<String>,
+    /// The token of the host file; without it the host makes one.
+    pub token: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Clone)]

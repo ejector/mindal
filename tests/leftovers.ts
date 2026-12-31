@@ -52,13 +52,20 @@ export function checkHostsEnded(dataDir: string): void {
  */
 export async function endHosts(dataDir: string): Promise<void> {
   const backend = new HostBackend({ dataDir, program: '' });
-  await Promise.all(
-    (await hostedSessions(dataDir)).map(async (id) => {
-      const found = await backend.connect(id);
-      await (found?.process ? found.process.end() : found?.kill());
-    }),
-  );
-  checkHostsEnded(dataDir);
+  for (const end = Date.now() + 5000; ; await wait(50)) {
+    await Promise.all(
+      (await hostedSessions(dataDir)).map(async (id) => {
+        const found = await backend.connect(id);
+        await (found?.process ? found.process.end() : found?.kill());
+      }),
+    );
+    try {
+      return checkHostsEnded(dataDir);
+    } catch (error) {
+      // One that was just starting when Mindal went has a socket, and soon a file.
+      if (Date.now() > end) throw error;
+    }
+  }
 }
 
 /** Where shells keep what was typed, below the home folder: bash, zsh, fish, PowerShell. */

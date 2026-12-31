@@ -26,7 +26,8 @@ fn main() {
         [folder, session] if !folder.starts_with('-') => match start(Path::new(folder), session) {
             Ok(session) => system::serve(&session),
             Err(error) => {
-                eprintln!("mindal-host: {error}");
+                // Nobody may be there to read it.
+                let _ = writeln!(io::stderr(), "mindal-host: {error}");
                 std::process::exit(1);
             }
         },
@@ -50,6 +51,10 @@ fn start(folder: &Path, id: &str) -> io::Result<std::sync::Arc<Session>> {
     let mut request = Vec::new();
     io::stdin().read_to_end(&mut request)?;
     let request: Request = serde_json::from_slice(&request).map_err(|error| invalid(format!("wrong request: {error}")))?;
+    // A starter that is gone by now looks for this session no more, and the next Mindal may have
+    // done so already: without a file yet, nobody would find the program.
+    let mut output = io::stdout();
+    output.write_all(b" ").and_then(|()| output.flush()).map_err(|error| io::Error::new(error.kind(), "the starter is gone"))?;
     Session::start(&folder, id, request, |host_file| {
         // The starter may be gone already.
         let _ = writeln!(io::stdout(), "{host_file}");

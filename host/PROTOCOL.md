@@ -20,9 +20,12 @@ and `-`. The request is one JSON object on stdin, up to its end:
 | `theme` | the colours for the answers to colour queries: `{foreground, background, cursor, ansi: [16]}`, each `#rrggbb`; one that is missing or wrong is that of the theme `dark` |
 | `note` | the first NOTE, any JSON |
 | `runId`, `nonce` | given back in HELLO |
+| `token` | the token of the host file, a new random one for each host: the starter can name the host before it has a file. Missing: the host makes one |
 
-Texts must be well-formed Unicode. When the host listens, it writes the host file and prints its
-content as one line on stdout; then it closes stdin, stdout and stderr. When it cannot start, it
+Texts must be well-formed Unicode. When the host has read the request, it prints a space on stdout;
+if that fails, its starter is gone, and it ends without a program and without a file. When it
+listens, it writes the host file and prints its content on stdout, up to the end of the line; then
+it closes stdin, stdout and stderr. When it cannot start, it
 prints the reason on stderr and ends with 1 (2 for wrong arguments), and no program was started.
 
 The host file is `<data folder>/hosts/<session id>.json` (mode 0600, the folder 0700):

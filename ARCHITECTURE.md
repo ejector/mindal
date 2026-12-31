@@ -706,7 +706,8 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   A process that the state names as one of a closed session (`closedRuns`) goes the last way too, with or without
   the note; when its session is in the list, that was reopened, and starts anew. The session's ID alone (`closed`, `retiredIds`) says nothing: the session may have been reopened when
   nothing could be saved. `SessionBackend.runOf` names a process by a digest of the token in its host file, so it is
-  known without an answer, also at the close, and no clock matters. An entry stays in the state until that process is
+  known without an answer, also at the close, and no clock matters. The token comes with the start, so a process that has no
+  file yet is named too; one whose Mindal is gone before it has read the request ends without a program. An entry stays in the state until that process is
   certainly gone: a file that cannot be read says nothing (`runOf` gives undefined). It is asked before the process is looked for
   and once more when it answers; when it cannot be told then either, the process counts as one that nobody closed, and
   once it is taken on it is no longer named. Every case is a row of the table in `tests/unit/left-processes.test.ts`.

@@ -105,11 +105,14 @@ export async function readHostFile(dataDir: string, id: string): Promise<HostFil
   }
 }
 
-/** `SessionBackend.runOf`: a digest of the token, which each host makes anew and which is in no other file. */
+/** What `SessionBackend.runOf` tells of the host with this token: a digest, since no other file holds the token. */
+export const runOfToken = (token: string): string => createHash('sha256').update(token).digest('hex').slice(0, 32);
+
+/** `SessionBackend.runOf` by the host file. */
 export function hostRun(dataDir: string, id: string): string | null | undefined {
   try {
     const file = parseHostFile(readFileSync(hostFilePath(dataDir, id), 'utf8'));
-    return file ? createHash('sha256').update(file.token).digest('hex').slice(0, 32) : undefined;
+    return file ? runOfToken(file.token) : undefined;
   } catch (error) {
     return isMissing(error) ? null : undefined;
   }

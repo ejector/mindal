@@ -82,6 +82,8 @@ export interface HostRequest {
   note: unknown;
   runId: string | null;
   nonce: string | null;
+  /** That of the host file, a new one for each host. */
+  token: string;
 }
 
 /** An OSC sequence as the program sent it: `0;title` is `osc` 0 and `data` "title". */

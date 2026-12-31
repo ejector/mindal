@@ -1,6 +1,6 @@
 // Programs that go on after Mindal is gone, with real processes: a run-core is killed or gets a
 // signal, and the next one on its data folder takes its sessions on.
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -228,6 +228,8 @@ describe.runIf(posix)('sessions of a Mindal that is gone', () => {
     const [shell] = (await sessions()) as [Session];
     const { id } = JSON.parse(await cli('session', 'new', '--workspace', 'default', '--json')) as Session;
     await cli('session', 'close', id);
+    // The first process that starts makes it; later nobody can.
+    await until('the folder for the processes is there', () => existsSync(join(core!.dataDir, 'hosts')));
     chmodSync(core.dataDir, 0o500);
     let running: { program: number; host: number };
     try {

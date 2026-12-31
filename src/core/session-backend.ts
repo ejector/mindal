@@ -2,6 +2,7 @@
 // that hold a session, `SessionProcess` is one of them. The real ones (`HostBackend`) are
 // `mindal-host` processes; tests have a fake (`tests/fake-backend.ts`).
 import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
   copyHostProgram,
   exists,
@@ -16,6 +17,7 @@ import {
   removeHostFiles,
   removeUnfinishedHostFiles,
   removeUnusedHostPrograms,
+  runOfToken,
 } from './host-files';
 import { CONNECT_TIMEOUT_MS, HostClient, HostError, type HostEvents, type HostScreen } from './host-client';
 import { encodeJson, hostTheme, parseHostFile, TO, type HostExit, type HostFacts, type HostFile, type HostRequest } from './host-protocol';
@@ -157,7 +159,8 @@ export interface SessionBackend {
   connect(id: string): Promise<FoundSession | null>;
   /**
    * What tells the process of a session from every other one, a later one of the same session too,
-   * also after a restart of Mindal. The process need not answer. Null when there is certainly none,
+   * also after a restart of Mindal. The process need not answer, nor be there already while it is
+   * being started. Null when there is certainly none,
    * undefined when it cannot be told now. The answer comes at once: who closes a session saves it with the close.
    */
   runOf(id: string): string | null | undefined;
@@ -382,8 +385,8 @@ export class HostBackend implements SessionBackend {
   private named: Promise<ReadonlySet<string>> | null = null;
   /** The connections that are there, by session. */
   readonly connections = new Map<string, HostProcess>();
-  /** The sessions whose process is being started. */
-  private readonly starting = new Set<string>();
+  /** The sessions whose process is being started, with its token: it can be named before it has a file. */
+  private readonly starting = new Map<string, string>();
 
   constructor(readonly options: HostBackendOptions) {}
 
@@ -403,15 +406,16 @@ export class HostBackend implements SessionBackend {
     // gone, the end of the connection may not have been noticed yet.
     const present = this.connections.get(id);
     if (this.starting.has(id) || (present?.isOpen && processExists(present.facts.pid))) throw new Error(`Session ${id} has a process already`);
-    this.starting.add(id);
+    const token = randomBytes(16).toString('hex');
+    this.starting.set(id, token);
     try {
-      return await this.startNew(start);
+      return await this.startNew(start, token);
     } finally {
       this.starting.delete(id);
     }
   }
 
-  private async startNew(start: SessionStart): Promise<SessionProcess> {
+  private async startNew(start: SessionStart, token: string): Promise<SessionProcess> {
     const { id } = start;
     const { dataDir, env, startTimeoutMs, connectTimeoutMs } = this.options;
     const program = await this.program();
@@ -433,6 +437,7 @@ export class HostBackend implements SessionBackend {
       note: start.note ?? null,
       runId: start.runId ?? null,
       nonce: start.nonce ?? null,
+      token,
     };
     const file = await spawnHost(program, dataDir, id, request, { ...sanitizeEnv(process.env), ...env }, startTimeoutMs);
     const thereAt = Date.now();
@@ -472,7 +477,8 @@ export class HostBackend implements SessionBackend {
   }
 
   runOf(id: string): string | null | undefined {
-    return hostRun(this.options.dataDir, id);
+    const token = this.starting.get(id);
+    return token === undefined ? hostRun(this.options.dataDir, id) : runOfToken(token);
   }
 
   /** The host of a session, connected; or why it cannot be used, and its file if that can be read. */

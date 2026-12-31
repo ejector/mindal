@@ -301,6 +301,21 @@ describe.each(Object.entries(BACKENDS).filter(([name]) => !windows || name === '
     await later.end();
   });
 
+  it('names a process that is being started before it has a file', async () => {
+    const made = backend();
+    const starting = made.start(programStart());
+    const run = made.runOf(ID);
+    expect([existsSync(join(dataDir, 'hosts')), run]).toEqual([false, expect.stringMatching(/./)]);
+    const session = note(await starting);
+    expect(made.runOf(ID)).toBe(run);
+    // The next Mindal reads the same.
+    expect(backend().runOf(ID)).toBe(run);
+    await session.end();
+    expect(made.runOf(ID)).toBeNull();
+    await expect(backend({ program: join(dir, 'nothing') }).start(programStart())).rejects.toThrow();
+    expect(made.runOf(ID)).toBeNull();
+  });
+
   it('does not take a process for gone when nobody can read which one it is', () => {
     const hosts = join(dataDir, 'hosts');
     const made = backend();

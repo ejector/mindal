@@ -1,5 +1,6 @@
 // The `mindal-host` process, driven over its socket as Mindal drives it (`host/PROTOCOL.md`).
 import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -731,6 +732,20 @@ describe('a host', () => {
     const { hello } = await connect(file);
     await until('it is closed', () => !isOpen, 5000);
     expect(processes.alive([file.pid, hello.programPid])).toEqual([file.pid, hello.programPid]);
+  });
+
+  it('starts nothing when its starter is gone before it could be found', async () => {
+    const child = spawn(HOST_PROGRAM, [dir, SESSION], { detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: sanitizedEnv() });
+    processes.note(child.pid, { parent: process.pid });
+    // What the system does with the pipes of a process that was killed.
+    child.stdout.destroy();
+    child.stderr.destroy();
+    await Promise.all([once(child.stdout, 'close'), once(child.stderr, 'close')]);
+    const ended = once(child, 'exit');
+    const mark = join(dir, 'ran');
+    child.stdin.end(JSON.stringify({ cols: 80, rows: 24, program: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(mark)}, '')`], env: sanitizedEnv(), cwd: dir }));
+    expect(await ended).toEqual([1, null]);
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   it('outlives its killed starter', async () => {

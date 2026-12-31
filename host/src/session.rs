@@ -173,7 +173,7 @@ impl Session {
 
         let hosts = folder.join("hosts");
         private_folder(&hosts)?;
-        let token = random()?;
+        let token = request.token.map_or_else(random, Ok)?;
         let listener = Listener::new(&hosts, id, &random()?)?;
         let mut state = State {
             screen,
