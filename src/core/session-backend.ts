@@ -88,9 +88,10 @@ export interface SessionProcess {
   /**
    * Signals the program and everything it started, as `ProcessTree.signal` says, also when this
    * process or the connection to it is gone. Never anybody else: what the process table does not
-   * show to be the session's gets no signal. When the table cannot be read, this process closes the
-   * program's terminal instead, whatever the signal, if it is still connected. Windows knows no
-   * signals: there this process tells its programs to end, and ends them after 2 seconds, whatever
+   * show to be the session's gets no signal. When the table cannot be read, this process, if it is
+   * still connected, closes the program's terminal instead, whatever the signal, and for SIGKILL it
+   * first kills what is certainly its program's: the program with its process group, and the group in
+   * the foreground of the terminal; jobs in other groups stay. Windows knows no signals: there this process tells its programs to end, and ends them after 2 seconds, whatever
    * the signal; `onExit` follows. Without the connection nothing happens there; the programs end
    * with this process.
    */
@@ -299,8 +300,9 @@ class HostProcess extends HostClient implements SessionProcess {
   }
 
   async kill(signal: NodeJS.Signals = 'SIGHUP'): Promise<void> {
-    // The host knows its program without a process table.
-    if (windows || (this.tree && !(await this.tree.signal(signal)))) this.send(TO.HANGUP);
+    // The host knows its program without a process table. One of an earlier build only hangs up.
+    if (windows) this.send(TO.HANGUP);
+    else if (this.tree && !(await this.tree.signal(signal))) this.send(TO.HANGUP, { kill: signal === 'SIGKILL' });
   }
 
   async foreground(options: { cached?: boolean } = {}): Promise<string | null | undefined> {

@@ -198,7 +198,7 @@ describe.runIf(posix)('SessionHost (real hosts)', () => {
 
   it('close kills the process tree and does not report the exit', async () => {
     const s = makeHost().start(exec(`sh -c 'sleep 1000 & echo pid=$!; wait'`));
-    const line = await waitForLine(s, (l) => l.startsWith('pid='));
+    const line = await waitForLine(s, (l) => /^pid=\d+$/.test(l));
     const pid = Number(line.slice(4));
     expect(() => process.kill(pid, 0)).not.toThrow();
     host.close(s.id);
@@ -210,7 +210,7 @@ describe.runIf(posix)('SessionHost (real hosts)', () => {
   it('close kills a foreground job of an interactive shell that ignores SIGHUP (own process group)', async () => {
     const s = makeHost().start(shell());
     s.input(`sh -c 'trap "" HUP; echo job=$$; while :; do sleep 0.1; done'\r`);
-    const line = await waitForLine(s, (l) => l.startsWith('job='));
+    const line = await waitForLine(s, (l) => /^job=\d+$/.test(l));
     const pid = Number(line.slice(4));
     const groups = liveTreeGroups(new Map([[s.pid!, { pgid: s.pid! }]]), parseProcessTable((await readProcessTable())!));
     expect(groups.has(pid)).toBe(true); // job control: the job leads its own group
@@ -224,7 +224,7 @@ describe.runIf(posix)('SessionHost (real hosts)', () => {
     const s = makeHost().start(shell());
     // `nohup`-like: the job ignores SIGHUP and has its own process group (job control).
     s.input(`(trap "" HUP; exec sleep 1000) & echo job=$!\r`);
-    const line = await waitForLine(s, (l) => l.startsWith('job='));
+    const line = await waitForLine(s, (l) => /^job=\d+$/.test(l));
     const pid = Number(line.slice(4));
     expect(() => process.kill(pid, 0)).not.toThrow();
     await host.dispose();

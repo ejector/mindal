@@ -347,6 +347,8 @@ export class Persistence {
   private readonly onError: (error: unknown) => void;
   private timer: NodeJS.Timeout | null = null;
   private immediate: NodeJS.Immediate | null = null;
+  /** `whenSaved`. */
+  private savedWaiters: Array<() => void> = [];
 
   constructor(private readonly options: PersistenceOptions) {
     this.dataDir = options.dataDir;
@@ -411,6 +413,11 @@ export class Persistence {
     this.immediate ??= setImmediate(() => this.save());
   }
 
+  /** Resolves when nothing that `saveSoon` was called for waits any more: it was written, or that failed (`onError`). */
+  whenSaved(): Promise<void> {
+    return this.immediate ? new Promise((resolve) => this.savedWaiters.push(resolve)) : Promise.resolve();
+  }
+
   private save(): void {
     try {
       this.saveNow();
@@ -422,14 +429,22 @@ export class Persistence {
   /** Writes the state now, instead of a save that waits. */
   saveNow(): void {
     this.cancelPendingSave();
-    const saved: SavedState = { version: STATE_VERSION, ...this.options.getState() };
-    writeFileAtomic(this.statePath, `${JSON.stringify(saved, null, 2)}\n`);
+    try {
+      const saved: SavedState = { version: STATE_VERSION, ...this.options.getState() };
+      writeFileAtomic(this.statePath, `${JSON.stringify(saved, null, 2)}\n`);
+    } finally {
+      this.releaseWaiters();
+    }
   }
 
   private cancelPendingSave(): void {
     if (this.timer) clearTimeout(this.timer);
     if (this.immediate) clearImmediate(this.immediate);
     this.timer = this.immediate = null;
+  }
+
+  private releaseWaiters(): void {
+    for (const resolve of this.savedWaiters.splice(0)) resolve();
   }
 
   // -------------------------------------------------------------------------------------------
@@ -486,5 +501,6 @@ export class Persistence {
   /** Drops a save that waits, without writing. */
   dispose(): void {
     this.cancelPendingSave();
+    this.releaseWaiters();
   }
 }

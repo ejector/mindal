@@ -84,6 +84,9 @@ Tests must never touch the real user setup:
   `ZDOTDIR`/`BASH_ENV`/`ENV` (`startRunCore()`, `isolatedEnv()`).
 - Never a running Mindal: remove inherited `MINDAL_*` variables (e.g. `MINDAL_SOCKET`) from the
   environment of anything a test starts.
+- A PID that a test reads from a file or a program's output comes through `readPid()` / `parsePid()`
+  (`tests/host-process.ts`), or from a pattern that ends behind the number: a file that is still empty reads as 0, and a signal to 0
+  goes to the test's own process group; half a number is somebody else's process.
 - No test leaves a process behind: a run of integration, E2E, perf or packaged tests has a temp
   folder of its own (`tests/leftovers.ts`, `TMPDIR`/`TEMP`), and at its end whatever still runs with
   that folder in its command line is ended, by PID, and the run fails. So everything a test starts
@@ -391,7 +394,8 @@ tests/
   run-core-process.ts   `startRunCore(root)`: the bundled run-core as a child process, and the
                         bundled CLI against it; `leave(signal)` lets the programs go on, `stop()` ends them
   host-process.ts       `startHost()` / `startHostFrom()`: the real `mindal-host` as a process;
-                        `HostClient`: a client that keeps every frame and sends anything
+                        `HostClient`: a client that keeps every frame and sends anything; `readPid()`,
+                        `parsePid()`, `isAlive()`
   fake-backend.ts       `FakeBackend`, a `SessionBackend` without processes: a test says what a
                         session's program does (`FakeProcess`)
   machine.ts            `Machine`: a data folder with a `FakeBackend`, on which one core after the other runs

@@ -737,7 +737,7 @@ describe('a host', () => {
   ])('leaves nothing after %s, also when its program still runs', async (_, frames) => {
     const { file, client, hello } = await run();
     type(client, 'child');
-    const child = Number((await client.printed(/child=(\d+)/))[1]);
+    const child = Number((await client.printed(/child=(\d+)\s/))[1]);
     started.push(child);
     expect(isAlive(child)).toBe(true);
     for (const frame of frames) client.send(frame);
@@ -749,7 +749,7 @@ describe('a host', () => {
   it('ends its program at HANGUP and goes on until END', async () => {
     const { file, client, hello } = await run();
     type(client, 'child');
-    const child = Number((await client.printed(/child=(\d+)/))[1]);
+    const child = Number((await client.printed(/child=(\d+)\s/))[1]);
     started.push(child);
     client.send(TO.HANGUP);
     await client.next(FROM.EXIT);

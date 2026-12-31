@@ -574,7 +574,9 @@ their keys and the Commands menu; plan and decisions in
     bash: the two are one shell. A shell of WSL cannot tell. A process belongs to the console's
     or to its parent only when it was made after that one: Windows keeps a dead parent's PID, which
     another process may have by now. The times are read from handles that stay open while the
-    system is asked, and one whose time cannot be read is left out (`belonging`, `programs.rs`).
+    system is asked, and one whose time cannot be read is left out (`belonging`, `programs.rs`). A program
+    made less than half a second ago that is in no console yet is asked about again until it is, or that
+    time is over; while the shell itself is in none, the answer is that nobody can tell, which counts as running.
   - An exec session (`job(null, true)`), when its command line does not begin with the program
     (`namesItsProgram`: `cd x && node y`, `trap …; make`): what its shell runs, through the shells
     between (`execProgramOf`), on Windows as beside `cmd.exe`; `''` when only the shell works.
@@ -596,7 +598,8 @@ their keys and the Commands menu; plan and decisions in
   time, the descendants of the ones that count are remembered too, and only their groups are
   signalled, so a group emptied meanwhile, or a PID or group ID reused by an unrelated process,
   is never hit. Once the shell has exited it is forgotten and never signalled itself (its PID may
-  be reused). When `ps` fails, nothing is signalled. The exit, title and
+  be reused). When `ps` fails, nothing is signalled from here: the host closes the terminal, and in the
+  SIGKILL round it kills its program itself (below). The exit, title and
   cwd of a closed session are not reported; a closed session counts as closing until its SIGKILL
   round is out. `dispose()` (shutdown)
   sends SIGHUP to every session, waits until their processes have exited (at most the grace
@@ -670,7 +673,8 @@ from it (`readSettingsChoice`), wires them, and at the end starts serving the AP
   state save (debounced 200 ms); a new title is written with the next other change, the exit or
   the shutdown. Making, closing and moving workspaces and sessions saves at the end of the same turn
   of the event loop (`Persistence.saveSoon`, one write for all of them): a Mindal killed right
-  after it does not bring back what was closed.
+  after it does not bring back what was closed. `Core.dispatch` answers only when that save is written, or has
+  failed (`Persistence.whenSaved`): who has the answer to a close can rely on it.
 - SessionHost reports go to the Model: `onCwd` → `setCwd`, `onTitle` → `setTitle`, `onExit` →
   `setExited`; `onCommandStart` with a line `keptLine` keeps for `restore.commands` (split with
   the quoting of the session's shell) → while `restore.enabled` is true
@@ -2444,11 +2448,18 @@ its own files there too.
   `pty/` runs the program: `unix.rs` over `openpty` with the usual terminal settings (while small
   pieces come close together the reading thread rests for 50 µs after each, so that a program that
   prints line by line does not wake it for every line; `Rests`), `windows.rs`
-  over ConPTY, with the quoting of command lines (Ctrl+C turned back on before the start; at a
-  hangup the programs that a second `mindal-host --programs <pid>` tells, those of the console and jobs
-  in a hidden console of their own, get 2 seconds; each is opened, and ended only when its
-  creation time on that handle is the one that was told). `programs.rs` chooses them from a process
-  table. `mindal-host --end <pid> <ms since 1970>` (Windows) ends a process only when it was there at
+  over ConPTY, with the quoting of command lines (Ctrl+C turned back on before the start). At a
+  hangup on Windows the programs that a second `mindal-host --programs` tells, those of the console and jobs
+  in a hidden console of their own, get 2 seconds. It is asked again every 250 ms and once more after the last was
+  ended, until there is no new one: a program may start others while it is closed. Each is held open, and
+  ended only when its creation time on that handle is the one that was told; the handles keep the numbers
+  of those that have ended, so their children are still known. The console is gone by then, so its
+  programs are told by the number of the process that served it (`console_of`: `NtQueryInformationProcess`,
+  `ProcessConsoleHostProcess`), which the host holds open too. `programs.rs` chooses them from a process
+  table. On macOS and Linux `Killer` ends the program for a HANGUP with `kill`: `targets` names the groups that
+  are certainly its own, and the lock of `Held` keeps the program from being waited for between that
+  choice and the signals. After a hangup, a program that ended while its former foreground group goes on stays a zombie, so
+  that the session's number stays its own. `mindal-host --end <pid> <ms since 1970>` (Windows) ends a process only when it was there at
   that time, and exits with 1 when it cannot tell. `socket/` listens: a Unix socket or a named pipe that only the user can open.
   Tests shorten the host's times with `MINDAL_TEST_HOST_HELLO_MS`, `MINDAL_TEST_HOST_FIRST_CLIENT_MS` and
   `MINDAL_TEST_HOST_SAVE_MS`, and stretch the one between two pieces of output with
@@ -2484,7 +2495,8 @@ its own files there too.
     taken everything. `kill` signals the program's tree (`ProcessTree`): at the connection one
     process table, shared by all sessions that connect within a second, shows which process is the
     host's child, and its start time tells it from a later one with its PID, also when the host is
-    gone. Without a process table, and always on Windows, it sends HANGUP instead.
+    gone. Without a process table, and always on Windows, it sends HANGUP instead, for SIGKILL with
+    `kill`: the host is the program's parent and knows it without a table.
 
 ### Packaging and releases
 

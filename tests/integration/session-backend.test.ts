@@ -11,7 +11,8 @@ import type { HostFile } from '../../src/core/host-protocol';
 import { HostBackend, type HostBackendOptions, type SessionBackend, type SessionProcess, type SessionProcessEvents, type SessionStart } from '../../src/core/session-backend';
 import { LIGHT_THEME } from '../../src/core/terminal-theme';
 import { FakeBackend } from '../fake-backend';
-import { HOST_PROGRAM, isAlive, until, wait } from '../host-process';
+import { HOST_PROGRAM, isAlive, readPid, until, wait } from '../host-process';
+import { leftovers } from '../leftovers';
 import { XtermScreen } from '../screen-check';
 import { sanitizedEnv } from '../test-env';
 
@@ -135,8 +136,9 @@ const type = (session: SessionProcess, line: string): void => session.input(`${l
 
 async function child(session: SessionProcess, log: Log): Promise<number> {
   type(session, 'child');
-  await log.printed(/child=\d+/);
-  const pid = Number(/child=(\d+)/.exec(log.output())![1]);
+  // Whole: a part of the number would be another process.
+  await log.printed(/child=\d+\s/);
+  const pid = Number(/child=(\d+)\s/.exec(log.output())![1]);
   started.push(pid);
   return pid;
 }
@@ -490,13 +492,61 @@ describe('a host of Mindal', () => {
     await session.end();
   });
 
+  it('leaves nothing behind when it is closed while its programs still start', async () => {
+    // Each ignores the hangup and starts the next one as soon as it runs; the closes come at different moments of that.
+    const chain = join(dir, 'chain.cjs');
+    writeFileSync(chain, `const [, , name, more] = process.argv;
+      process.on('SIGHUP', () => {});
+      if (more > 0) require('node:child_process').spawn(process.execPath, [__filename, name, more - 1], { stdio: 'inherit' });
+      setInterval(() => {}, 1000);`);
+    const made = backend();
+    const close = async (delay: number): Promise<void> => {
+      const line = `"${process.execPath}" "${chain}" x 2`;
+      const start = windows ? { program: 'cmd.exe', args: `/d /s /c "${line}"` } : { program: '/bin/sh', args: ['-c', `${line}; true`] };
+      const session = note(await made.start(programStart({ ...start, id: `s_${delay}` })), `s_${delay}`);
+      session.listen({});
+      await wait(delay);
+      void session.kill('SIGHUP');
+      await wait(300);
+      await session.kill('SIGKILL');
+      await session.end();
+    };
+    for (const first of [0, 10, 20, 30]) await Promise.all([0, 40, 80, 120, 160, 240].map((delay) => close(first + delay)));
+    const left = await leftovers(chain);
+    started.push(...left.map((entry) => entry.pid));
+    expect(left.map((entry) => entry.commandLine)).toEqual([]);
+  }, 120_000);
+
+  it.runIf(windows)('leaves nothing behind when a program goes on starting others while it is closed', async () => {
+    const leaf = join(dir, 'leaf.cjs');
+    writeFileSync(leaf, "process.on('SIGHUP', () => {}); setInterval(() => {}, 1000);");
+    // Through a cmd.exe that ends at once: nobody finds the others by their parent.
+    const busy = join(dir, 'busy.cjs');
+    writeFileSync(busy, `process.on('SIGHUP', () => {});
+      let left = 30;
+      const timer = setInterval(() => {
+        require('node:child_process').spawn('cmd.exe', ['/d', '/c', 'start', '/b', process.execPath, ${JSON.stringify(leaf)}], { stdio: 'ignore' });
+        if (--left === 0) clearInterval(timer);
+      }, 60);
+      console.log('busy');`);
+    const session = note(await backend().start(programStart({ args: [busy] })));
+    await new Log(session).printed(/busy/);
+    await wait(400);
+    void session.kill('SIGHUP');
+    await wait(300);
+    await session.end();
+    const left = await leftovers(leaf);
+    started.push(...left.map((entry) => entry.pid));
+    expect(left).toEqual([]);
+  }, 60_000);
+
   it.skipIf(windows)('reaches jobs that its program left behind', async () => {
     // The shell gives the job a group of its own, and the job ignores a hangup.
     const script = `set -m; (trap '' HUP; echo job=$BASHPID; while :; do sleep 0.1; done) & wait`;
     const session = note(await backend().start(programStart({ program: '/bin/bash', args: ['--noprofile', '--norc', '-c', script.replace('$BASHPID', '$(exec sh -c "echo \\$PPID")')] })));
     const log = new Log(session);
-    await log.printed(/job=\d+/);
-    const job = Number(/job=(\d+)/.exec(log.output())![1]);
+    await log.printed(/job=\d+\s/);
+    const job = Number(/job=(\d+)\s/.exec(log.output())![1]);
     started.push(job);
     await session.kill('SIGHUP');
     await log.has('onExit');
@@ -520,18 +570,57 @@ describe('a host of Mindal', () => {
     await session.end();
   });
 
-  it.skipIf(windows)('hangs up itself when the process table cannot be read', async () => {
-    const { session, log } = await run();
-    const path = process.env.PATH;
-    try {
-      process.env.PATH = '';
-      await session.kill('SIGKILL');
-    } finally {
-      process.env.PATH = path;
+  describe.skipIf(windows)('whose process table cannot be read', () => {
+    /** Signals while there is no `ps`. */
+    async function killWithoutPs(session: SessionProcess, signal: NodeJS.Signals): Promise<void> {
+      const path = process.env.PATH;
+      try {
+        process.env.PATH = '';
+        await session.kill(signal);
+      } finally {
+        process.env.PATH = path;
+      }
     }
-    await log.has('onExit');
-    expect(log.events.at(-1)).toEqual(['onExit', { code: 0, signal: 1 }]);
-    await session.end();
+    const bash = (script: string): Partial<SessionStart> => ({ program: '/bin/bash', args: ['--noprofile', '--norc', '-c', script] });
+    const shellPid = '$(exec sh -c "echo \\$PPID")';
+
+    it('is told to hang up', async () => {
+      const { session, log } = await run();
+      await killWithoutPs(session, 'SIGHUP');
+      await log.has('onExit');
+      expect(log.events.at(-1)).toEqual(['onExit', { code: 0, signal: 1 }]);
+      await session.end();
+    });
+
+    it('kills its program that ignores a hangup, also when the terminal is closed already', async () => {
+      const { session, log } = await run(backend(), bash(`trap '' HUP; echo ready; while :; do sleep 0.1; done`));
+      await killWithoutPs(session, 'SIGHUP');
+      await wait(300);
+      expect(isAlive(session.facts.programPid!)).toBe(true);
+      await killWithoutPs(session, 'SIGKILL');
+      await log.has('onExit');
+      expect(log.events.at(-1)).toEqual(['onExit', { code: 0, signal: 9 }]);
+      await expectGone(session.facts.programPid!);
+      await session.end();
+    });
+
+    it.each(['the shell runs', 'the shell has ended at the hangup'])('kills what is in the foreground in a group of its own when %s', async (when) => {
+      const job = `(trap '' HUP; echo "job=${shellPid} ready"; while :; do sleep 0.1; done)`;
+      const { session, log } = await run(backend(), bash(`set -m; ${job}; true`));
+      const pid = Number(/job=(\d+)/.exec(log.output())![1]);
+      started.push(pid);
+      expect(pid).not.toBe(session.facts.programPid);
+      if (when !== 'the shell runs') {
+        await killWithoutPs(session, 'SIGHUP');
+        await log.has('onExit');
+        expect(log.events.at(-1)).toEqual(['onExit', { code: 0, signal: 1 }]);
+        expect(isAlive(pid)).toBe(true);
+      }
+      await killWithoutPs(session, 'SIGKILL');
+      await expectGone(pid);
+      await session.end();
+      await expectGone(session.facts.programPid!);
+    });
   });
 
   it('dies alone: the connection ends, and what it left is removed', async () => {
@@ -655,7 +744,8 @@ describe.skipIf(windows)('a host that does not get as far as a session', () => {
     return backend({ program, ...options });
   };
   const pidOf = (): number => {
-    const pid = Number(readFileSync(join(dir, 'pid'), 'utf8'));
+    const pid = readPid(join(dir, 'pid'))!;
+    expect(pid).not.toBeNull();
     started.push(pid);
     return pid;
   };

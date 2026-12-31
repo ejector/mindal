@@ -7,7 +7,7 @@ use crate::client::{Outgoing, PAUSE};
 use crate::files::{private_folder, Replacement};
 use crate::osc::Osc;
 use crate::protocol::{self, from_host, to_host, AnswerError, Exit, Failed, Hello, HostFile, Modes, OscFrame, Request};
-use crate::pty::{Program, Pty};
+use crate::pty::{Killer, Program, Pty};
 use crate::screen::{Error, Event, Screen};
 use crate::socket::{Incoming, Listener, Stream};
 use serde_json::value::RawValue;
@@ -46,6 +46,8 @@ struct State {
     program: ProgramState,
     /// The program's terminal, while it runs.
     pty: Option<Pty>,
+    /// Ends the program without the terminal too.
+    killer: Option<Killer>,
     /// The terminal is being closed: the host must not end before that is done.
     hanging_up: bool,
     client: Option<Client>,
@@ -173,6 +175,7 @@ impl Session {
             screen,
             program: ProgramState::None,
             pty: None,
+            killer: None,
             hanging_up: false,
             client: None,
             clients: 0,
@@ -243,6 +246,7 @@ impl Session {
         match started {
             Ok(pty) => {
                 state.program = ProgramState::Running(pty.pid());
+                state.killer = Some(pty.killer());
                 state.pty = Some(pty);
             }
             Err(reason) => state.program = ProgramState::Failed(reason),
@@ -488,6 +492,9 @@ impl Session {
             }
         }
         if kind == to_host::HANGUP {
+            let Ok(hangup) = serde_json::from_slice::<protocol::Hangup>(payload) else { return false };
+            // Before the terminal closes: it knows what is in the foreground.
+            guard.killer.iter().filter(|_| hangup.kill).for_each(Killer::kill);
             drop(guard);
             // On Windows this takes a while.
             let session = self.clone();

@@ -452,6 +452,32 @@ describe('a process that nobody wants', () => {
 });
 
 describe('the saved state', () => {
+  it('has what was asked for before the answer comes: Mindal may be killed right after it', async () => {
+    const machine = new Machine();
+    await machine.start({ saveDebounceMs: 60_000 });
+    const { id: shell } = machine.first();
+    const ids = (): string[][] => machine.saved().workspaces.map((ws) => ws.sessions);
+    const { id: workspace } = await machine.call<Workspace>('workspace.create', { name: 'other', cwd: machine.home });
+    expect(ids()).toEqual([[shell], []]);
+    const [first, second] = [await machine.call('session.create', { workspace }), await machine.call('session.create', { workspace })].map((s) => s.id);
+    expect(ids()).toEqual([[shell], [first, second]]);
+    await machine.call('session.move', { session: first, to: 2 });
+    expect(ids()).toEqual([[shell], [second, first]]);
+    await machine.call('session.close', { session: shell });
+    expect(ids()).toEqual([[], [second, first]]);
+    await machine.call('session.reopen', { session: shell });
+    expect(ids()).toEqual([[shell], [second, first]]);
+    await machine.call('workspace.close', { workspace });
+    expect(ids()).toEqual([[shell]]);
+    // A disk that takes nothing holds up no answer.
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(machine.core.model, 'exportState').mockImplementation(() => {
+      throw new Error('no space');
+    });
+    await machine.call('workspace.create', { name: 'more', cwd: machine.home });
+    vi.restoreAllMocks();
+  });
+
   it('has what was made, moved or closed at once, written once for all that happens together', async () => {
     const machine = new Machine();
     await machine.start({ saveDebounceMs: 60_000 });

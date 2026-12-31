@@ -2,6 +2,7 @@
 // keeps every frame that came and sends whatever a test says, also what makes no sense. Mindal's
 // own client is `src/core/host-client.ts`.
 import { spawn, type ChildProcess } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
 import { resolve } from 'node:path';
 import { encodeFrame, FrameDecoder, FROM, TO, type Frame, type HostFile, type HostRequest } from '../src/core/host-protocol';
@@ -19,7 +20,26 @@ const ANSWERS: Record<number, number> = { [TO.SCREEN]: FROM.SCREEN, [TO.HISTORY]
 
 export const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * The PID that a program wrote, alone in a text; null when there is none. Never 0 (`Number('')`): that
+ * is there for every question, and a signal to it goes to the test's own process group.
+ */
+export function parsePid(text: string | undefined): number | null {
+  const pid = /^\s*\d+\s*$/.test(text ?? '') ? Number(text) : 0;
+  return pid > 1 ? pid : null;
+}
+
+/** The PID in a file; null while the file is not there or still empty: it is made before it is written. */
+export function readPid(file: string): number | null {
+  try {
+    return parsePid(readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
 export function isAlive(pid: number): boolean {
+  if (!(pid > 0)) throw new Error(`${pid} is no PID`);
   try {
     process.kill(pid, 0);
     return true;

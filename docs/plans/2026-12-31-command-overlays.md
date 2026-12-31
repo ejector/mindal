@@ -151,7 +151,7 @@ After this task the branch is pushed and a draft pull request into `live-session
 - [x] README, ARCHITECTURE.md and AGENTS.md about commands
 
 ### Task 6: The whole check
-- [x] The newer commits of `origin/live-sessions` are merged (up to 3be90c5)
+- [x] The newer commits of `origin/live-sessions` are merged (up to b433288)
 - [x] `npm run typecheck`, `npm test` and the whole `npm run test:e2e` pass; the screenshots were looked at; the documents agree with the result
 
 Then the branch is pushed, CI is green on macOS, Linux and Windows, and the pull request is marked ready.
@@ -197,7 +197,7 @@ Then the branch is pushed, CI is green on macOS, Linux and Windows, and the pull
 - `mindal settings --json`, `settings set --json` and the event `settings.changed` carry `commands` beside `values`. Why: the commands are no setting that `settings set` takes.
 - Not done: "edit `commands` in the file" as the answer to `mindal settings set commands`, and a word in the message about broken YAML that the commands are gone until it is fixed. Why: beyond the task.
 - Not done: a "not executable" message for a file that exists and cannot be run (it counts as not found, 127), and a mark of an overlay in the plain `mindal session list` table. Why: beyond the task.
-- Not done: a program that starts while its overlay is being closed can go on running on Windows, and without an answer from `ps` one that ignores SIGHUP can on macOS and Linux. Why: `mindal-host` and its backend end sessions' programs the same way; the change belongs to `live-sessions`.
+- A program that starts while its overlay is being closed ends too, on every system. Why: `mindal-host` ends the programs of overlays and sessions the same way; `live-sessions` mended it there, and is merged up to `b433288`.
 - Which of the user's keys a press is, is asked of the whole list (`fittingAccelerator`), after Mindal's own: an exact match first, else without a Shift that the layout needs to type a punctuation key. Why: `Ctrl+/` could never be pressed on a German layout (Shift+7), and one press must not mean two commands or take `Ctrl+Shift+7` from who has it. `Ctrl+Shift+;` on AZERTY stays out of reach.
 - Off macOS a press with Ctrl+Alt that types a character other than the key's own runs no command of the user's, whatever the key: digits and brackets too. A letter of another script is the key's own, and so is what a key without a letter types with Shift. Mindal's own shortcuts match as before. Why: Ctrl+Alt is AltGr, and the `{` of a German layout (AltGr+7) belongs to the shell; a Cyrillic layout must not lose `Ctrl+Alt+G`.
 - F2 off macOS, Rename in the sidebar, counts as a key of Mindal itself; programs in the terminal still get it. Why: a command with it would take Rename's key.
@@ -208,5 +208,4 @@ Then the branch is pushed, CI is green on macOS, Linux and Windows, and the pull
 - A command's overlay takes the keyboard from the sidebar too. Why: the key or the menu item was the user's own, as for a new session or a split; an overlay that an agent opens does not.
 - The Commands menu stands after Go, before Window. Why: Window comes last on macOS.
 - Not done: the session's name instead of its ID in the window's message that an overlay is open already. Why: beyond the task.
-- Commits of `live-sessions` after 3be90c5 are not merged. Why: the next one holds a temporary probe.
 - Not done: the README's text on quitting still quotes the old question. Why: what Leave Running and Stop do is described by the last task of the live sessions plan.

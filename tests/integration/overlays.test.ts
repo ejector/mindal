@@ -340,7 +340,7 @@ describe('mindal overlay', () => {
   it.each(['the overlay', 'its session'])('says with --block that %s was closed before the program ended', async (what) => {
     const core = await start();
     const { id } = (await core.dispatch('session.create', { workspace: 'default' })) as Session;
-    // Closed only once its programs run: one that is just starting could outlive the close.
+    // Their PIDs, to see below that they are gone.
     const close = async (pids: () => Promise<number[]>): Promise<void> => {
       await until('it is open', () => core.model.getSession(id)?.overlay);
       const running = await pids();

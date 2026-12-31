@@ -183,8 +183,10 @@ describe('WindowBridge', () => {
     expect(state.notice).toBeNull();
 
     const created = (await bridge.invoke('session.create', { workspace: 'default', name: 'two' })) as Session;
-    expect(events.map((e) => e.event)).toEqual(['session.created', 'workspace.updated']);
-    expect(events[0]!.data).toMatchObject({ id: created.id, name: 'two', owner: 'user', userInput: 'unlocked' });
+    // The settings file, made at the start, may be seen only now.
+    const sent = events.filter((e) => e.event !== 'settings.changed');
+    expect(sent.map((e) => e.event)).toEqual(['session.created', 'workspace.updated']);
+    expect(sent[0]!.data).toMatchObject({ id: created.id, name: 'two', owner: 'user', userInput: 'unlocked' });
 
     await bridge.invoke('session.rename', { session: created.id, name: 'renamed' });
     expect(events.at(-1)).toMatchObject({ event: 'session.updated', data: { name: 'renamed' } });
@@ -765,9 +767,10 @@ describe('WindowBridge', () => {
   it('fails a snapshot still being taken when its session closes or the window reloads', async () => {
     const { bridge, session } = await setup();
     const other = (await bridge.invoke('session.create', { workspace: 'default' })) as Session;
-    const closing = bridge.invoke('session.snapshot', { session: other.id });
+    // It fails before the close is answered.
+    const closing = expect(bridge.invoke('session.snapshot', { session: other.id })).rejects.toMatchObject({ code: 'not_found' });
     await bridge.invoke('session.close', { session: other.id });
-    await expect(closing).rejects.toMatchObject({ code: 'not_found' });
+    await closing;
 
     const reloading = bridge.invoke('session.snapshot', { session: session.id });
     bridge.reset();
@@ -1294,8 +1297,8 @@ describe('WindowBridge', () => {
         expect(core.model.getSession(session.id)).toBeDefined();
         expect(core.model.getSession(agentClosed.id)).toBeUndefined();
         expect(core.model.getSession(later.id)).toBeUndefined();
-        // The window hears of it as of any new session.
-        expect(events.map((e) => e.event)).toEqual(['session.created', 'workspace.updated']);
+        // The window hears of it as of any new session. The settings file, made at the start, may be seen only now.
+        expect(events.map((e) => e.event).filter((event) => event !== 'settings.changed')).toEqual(['session.created', 'workspace.updated']);
 
         // Nothing of the window's left: null again; the agent's closes stay listed.
         expect(await bridge.invoke('app.reopenSession', undefined)).toBeNull();

@@ -1,10 +1,11 @@
 // Capturing the login-shell environment with a real bash and a temp HOME (the user's own
 // profile files are never read).
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { captureLoginEnv } from '../../src/core/shell-env';
+import { readPid } from '../host-process';
 import { sanitizedEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
@@ -52,7 +53,8 @@ describe.runIf(posix)('captureLoginEnv', () => {
     expect(Date.now() - started).toBeLessThan(3000);
     expect(env.LOGIN_PROBE).toBe('bg');
     // The user's background process is left alone.
-    const pid = Number(readFileSync(pidFile, 'utf8').trim());
+    const pid = readPid(pidFile)!;
+    expect(pid).not.toBeNull();
     expect(() => process.kill(pid, 0)).not.toThrow();
     process.kill(pid, 'SIGKILL');
   });
