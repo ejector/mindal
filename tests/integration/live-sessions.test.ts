@@ -8,7 +8,7 @@ import { hookCommand } from '../../src/cli/setup-claude';
 import { startCore, type Core } from '../../src/core/core';
 import type { SavedSession } from '../../src/core/model';
 import type { Session } from '../../src/core/protocol';
-import { hostBackend, isAlive, until } from '../host-process';
+import { hostBackend, isAlive, parsePid, until } from '../host-process';
 import { RUN_CORE, runProcess, startRunCore, type RunCore } from '../run-core-process';
 import { claudeEnv, sanitizedEnv } from '../test-env';
 
@@ -103,7 +103,7 @@ describe.runIf(posix)('sessions of a Mindal that is gone', () => {
     const [shell] = (await sessions()) as [Session];
     const other = JSON.parse(await cli('session', 'new', '--workspace', 'default', '--json')) as Session;
     // The process that holds the session, and its shell.
-    const pid = Number(await valueOf(other.id, 'MINDAL_APP_PID'));
+    const pid = parsePid(await valueOf(other.id, 'MINDAL_APP_PID'))!;
     await runLine(other.id, 'echo P=$$');
     const shellPid = Number(await until('its PID is shown', async () => /^P=(\d+)$/m.exec(await read(other.id))?.[1]));
     await until('it is saved', async () => (await runProcess('/usr/bin/grep', ['-c', other.id, join(core!.dataDir, 'state.json')], core!.env)).code === 0);
@@ -167,7 +167,7 @@ describe.runIf(posix)('sessions of a Mindal that is gone', () => {
     const at = newRoot();
     core = await startRunCore(at);
     const [shell] = (await sessions()) as [Session];
-    const pid = Number(await valueOf(shell.id, 'MINDAL_APP_PID'));
+    const pid = parsePid(await valueOf(shell.id, 'MINDAL_APP_PID'))!;
     process.kill(pid, 'SIGSTOP');
     try {
       await core.leave('SIGKILL');

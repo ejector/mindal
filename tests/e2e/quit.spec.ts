@@ -1,9 +1,10 @@
 // Quitting: the question while programs run, and what its answers do. The native message box is
 // replaced in main; a test that needs the answer later gives it with `answerQuestion`.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type ElectronApplication } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
+import { isAlive, readPid } from '../host-process';
 import { checkHostsEnded, endHosts, leftovers } from '../leftovers';
 import {
   answerQuestion,
@@ -64,15 +65,6 @@ async function exits({ app }: LaunchedApp, action: () => Promise<unknown>): Prom
   expect((await mindal(dataDir, ['workspace', 'list'])).code).toBe(4);
 }
 
-const isAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 /** Writes a program that counts, and leaves its PID in `<name>.pid`. */
 function writeCounter(): void {
   writeFileSync(
@@ -83,8 +75,8 @@ function writeCounter(): void {
 
 async function pidOf(name: string): Promise<number> {
   const file = join(dataDir, 'home', `${name}.pid`);
-  await expect.poll(() => existsSync(file) && readFileSync(file, 'utf8') !== '', { timeout: 20_000 }).toBe(true);
-  return Number(readFileSync(file, 'utf8'));
+  await expect.poll(() => readPid(file), { timeout: 20_000 }).not.toBeNull();
+  return readPid(file)!;
 }
 
 const newSession = (...args: string[]): Promise<Session> => mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', ...args]);

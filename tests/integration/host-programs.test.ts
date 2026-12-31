@@ -5,7 +5,7 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
-import { HOST_PROGRAM, isAlive, until } from '../host-process';
+import { HOST_PROGRAM, isAlive, parsePid, until } from '../host-process';
 import { sanitizedEnv } from '../test-env';
 
 const run = promisify(execFile);
@@ -46,7 +46,7 @@ describe.runIf(process.platform === 'win32')('mindal-host on Windows', () => {
     let output = '';
     starter.stdout!.on('data', (data: Buffer) => (output += data.toString()));
     await once(starter, 'exit');
-    const stranger = await until('its PID is there', () => Number(/^\d+/.exec(output)?.[0]) || null);
+    const stranger = await until('its PID is there', () => parsePid(output));
     started.push(stranger);
 
     const { pid, stdin } = shell();
