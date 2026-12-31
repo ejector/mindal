@@ -12,27 +12,51 @@ pub struct Process {
     pub created: Option<u64>,
 }
 
+/// Where a process runs.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Place {
+    /// In a console without a window: a job of PowerShell.
+    Hidden,
+    /// In a console with a window, or in none: it goes on by itself.
+    Apart,
+    /// It was made just now and is in no console yet: nobody can tell.
+    Starting,
+}
+
 /// The processes that end with the program `root`, in the order of the list: the others in its
-/// console, and what all these started in a console without a window (`is_hidden`). A process is
+/// console, and what all these started in a console without a window (`place`). A process is
 /// a child only when it was made after its parent: an older one is a stranger whose own parent had
-/// that number before. One whose time is not known is none of them.
-pub fn belonging<'a>(root: u32, console: &[u32], list: &'a [Process], mut is_hidden: impl FnMut(u32) -> bool) -> Vec<&'a Process> {
-    let mut found: Vec<(u32, u64)> = list
-        .iter()
-        .filter(|process| process.pid == root || console.contains(&process.pid))
-        .filter_map(|process| Some((process.pid, process.created?)))
-        .collect();
-    let mut next = 0;
+/// that number before. One whose time is not known is none of them. `earlier`: processes that were
+/// found before and may have ended since, with their times; the caller holds them open, so that
+/// their numbers are still theirs. The second value: a child of these is still starting.
+pub fn belonging<'a>(
+    root: u32,
+    console: &[u32],
+    earlier: &[(u32, u64)],
+    list: &'a [Process],
+    mut place: impl FnMut(&Process) -> Place,
+) -> (Vec<&'a Process>, bool) {
+    let mut found = earlier.to_vec();
+    for process in list.iter().filter(|process| process.pid == root || console.contains(&process.pid)) {
+        found.extend(process.created.map(|created| (process.pid, created)).filter(|one| !earlier.contains(one)));
+    }
+    let (mut next, mut is_starting) = (0, false);
     while let Some(&(parent, start)) = found.get(next) {
         next += 1;
         for child in list.iter().filter(|process| process.parent == parent) {
             let Some(created) = child.created.filter(|created| *created > start) else { continue };
-            if !found.iter().any(|(pid, _)| *pid == child.pid) && is_hidden(child.pid) {
-                found.push((child.pid, created));
+            if found.contains(&(child.pid, created)) {
+                continue;
+            }
+            match place(child) {
+                Place::Hidden => found.push((child.pid, created)),
+                Place::Starting => is_starting = true,
+                Place::Apart => {}
             }
         }
     }
-    list.iter().filter(|process| process.pid != root && found.iter().any(|(pid, _)| *pid == process.pid)).collect()
+    let is_found = |process: &&Process| process.pid != root && process.created.is_some_and(|created| found.contains(&(process.pid, created)));
+    (list.iter().filter(is_found).collect(), is_starting)
 }
 
 #[cfg(test)]
@@ -41,11 +65,18 @@ mod tests {
 
     const SHELL: u32 = 100;
 
+    fn table(list: &[(u32, u32, Option<u64>)]) -> Vec<Process> {
+        list.iter().map(|&(pid, parent, created)| Process { pid, parent, name: format!("{pid}.exe"), created }).collect()
+    }
+
+    fn pids((found, is_starting): (Vec<&Process>, bool)) -> (Vec<u32>, bool) {
+        (found.iter().map(|process| process.pid).collect(), is_starting)
+    }
+
     /// The PIDs that belong to the shell; every process but those of `shown` is in a hidden console.
     fn found(console: &[u32], list: &[(u32, u32, Option<u64>)], shown: &[u32]) -> Vec<u32> {
-        let list: Vec<Process> =
-            list.iter().map(|&(pid, parent, created)| Process { pid, parent, name: format!("{pid}.exe"), created }).collect();
-        belonging(SHELL, console, &list, |pid| !shown.contains(&pid)).iter().map(|process| process.pid).collect()
+        let place = |process: &Process| if shown.contains(&process.pid) { Place::Apart } else { Place::Hidden };
+        pids(belonging(SHELL, console, &[], &table(list), place)).0
     }
 
     #[test]
@@ -98,5 +129,27 @@ mod tests {
     fn processes_that_name_each_other_as_parents_are_taken_once() {
         let list = [(SHELL, 101, Some(10)), (101, SHELL, Some(20)), (102, 102, Some(20))];
         assert_eq!(found(&[SHELL], &list, &[]), [101]);
+    }
+
+    #[test]
+    fn what_a_program_started_before_it_ended_still_belongs_to_the_session() {
+        // The shell and a program of it (101) have ended; that one's number is still its own.
+        let list = [(102, 101, Some(30)), (103, 102, Some(40)), (104, 101, Some(15)), (105, 7, Some(30))];
+        let hidden = |_: &Process| Place::Hidden;
+        assert_eq!(pids(belonging(SHELL, &[], &[(SHELL, 10), (101, 20)], &table(&list), hidden)).0, [102, 103]);
+        // Nobody knows what a number was that is not held.
+        assert_eq!(pids(belonging(SHELL, &[], &[(SHELL, 10)], &table(&list), hidden)).0, [0; 0]);
+        // One that is still there is listed once.
+        let list = [(SHELL, 1, Some(10)), (101, SHELL, Some(20))];
+        assert_eq!(pids(belonging(SHELL, &[101], &[(SHELL, 10), (101, 20)], &table(&list), hidden)).0, [101]);
+    }
+
+    #[test]
+    fn a_child_that_is_in_no_console_yet_is_told_apart() {
+        let list = [(SHELL, 1, Some(10)), (101, SHELL, Some(20)), (102, 101, Some(30)), (103, 7, Some(30))];
+        let place = |starting: u32| move |process: &Process| if process.pid == starting { Place::Starting } else { Place::Apart };
+        assert_eq!(pids(belonging(SHELL, &[SHELL, 101], &[], &table(&list), place(102))), (vec![101], true));
+        // Somebody else's.
+        assert_eq!(pids(belonging(SHELL, &[SHELL, 101], &[], &table(&list), place(103))), (vec![101], false));
     }
 }

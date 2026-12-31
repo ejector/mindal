@@ -157,6 +157,13 @@ pub struct Resize {
 }
 
 #[derive(Deserialize)]
+pub struct Hangup {
+    /// End the program with SIGKILL too (macOS, Linux).
+    #[serde(default)]
+    pub kill: bool,
+}
+
+#[derive(Deserialize)]
 pub struct Watch {
     pub on: bool,
 }

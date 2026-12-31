@@ -1,13 +1,13 @@
 // Quitting while programs run, with real shells and processes on all systems: what counts as
 // running (`Core.programsToLose`), and that Stop leaves none of it behind and Leave Running all.
 // Which processes there are is asked by PID.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
 import type { Session } from '../../src/core/protocol';
-import { hostBackend, isAlive, until } from '../host-process';
+import { hostBackend, isAlive, readPid, until } from '../host-process';
 import { checkHostsEnded, endHosts, leftovers } from '../leftovers';
 import { sanitizedEnv } from '../test-env';
 
@@ -63,8 +63,7 @@ async function type(core: Core, id: string, line: string): Promise<void> {
 
 /** The file of a program that a test starts, and its PID once it runs. */
 const newName = (): string => join(root, `p${++counter}`);
-const pidOf = (name: string): Promise<number> =>
-  until('the program runs', () => existsSync(`${name}.pid`) && Number(readFileSync(`${name}.pid`, 'utf8')), 60_000);
+const pidOf = (name: string): Promise<number> => until('the program runs', () => readPid(`${name}.pid`), 60_000);
 const command = (name: string, ...more: string[]): string => ['node', program, name, ...more].map((word) => (word === 'node' ? word : `"${word}"`)).join(' ');
 
 /** Stop: none of these processes is there afterwards, nor any that belongs to the data folder. */
@@ -221,9 +220,7 @@ describe('a quit', () => {
         const pid = await pidOf(name);
         expect([...(await core.programsToLose())]).toEqual([[id, 'node']]);
         await expectStopped(core, [pid]);
-        process.stdout.write(`CLOSING: servers alive: ${servers.map(isAlive).join()}\n`);
-      } catch (error) {
-        process.stdout.write(`CLOSING: ${String(error)}\n`);
+        expect(servers.map(isAlive)).toEqual([true, true, true]);
       } finally {
         for (const pid of servers) process.kill(pid);
       }

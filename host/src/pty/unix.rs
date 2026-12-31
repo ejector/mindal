@@ -7,7 +7,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command};
 use std::ptr::null_mut;
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 pub struct Pty {
@@ -17,6 +17,7 @@ pub struct Pty {
     /// The other end is watched by the threads that hold the terminal: a byte says that the
     /// program ended, and when this is dropped they let the terminal go.
     _signal: Arc<File>,
+    held: Arc<Held>,
 }
 
 impl Pty {
@@ -31,8 +32,9 @@ impl Pty {
         let terminal = Arc::new(File::from(terminal));
         let (signalled, signal) = pipe().map_err(system)?;
         let (signalled, signal) = (Arc::new(File::from(signalled)), Arc::new(File::from(signal)));
-        let mut child = spawn(program, program_side)?;
+        let child = spawn(program, program_side)?;
         let pid = child.id();
+        let held = Arc::new(Held { pid: pid as _, terminal: Arc::downgrade(&terminal), state: Mutex::default() });
 
         let (done, all_read) = mpsc::channel();
         let (from, stop) = (terminal.clone(), signalled.clone());
@@ -47,19 +49,19 @@ impl Pty {
         // Weak: when the `Pty` is dropped the threads let the terminal go, while the program,
         // which may ignore that, is still waited for.
         let ended = Arc::downgrade(&signal);
+        let of_child = held.clone();
         let threads = threads.and_then(|()| {
             thread("exit", move || {
-                let status = child.wait();
+                let how = of_child.wait(child);
                 if let Some(signal) = ended.upgrade() {
                     let _ = signal.as_ref().write(&[0]);
                 }
                 let _ = all_read.recv();
-                let status = status.unwrap_or_default();
-                exit(Exit { code: status.code().unwrap_or(0), signal: status.signal() });
+                exit(how);
             })
         });
         // Without its threads the program cannot go on: the terminal closes here, and it ends.
-        threads.map(|()| Self { pid, input, terminal, _signal: signal })
+        threads.map(|()| Self { pid, input, terminal, _signal: signal, held })
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
@@ -69,7 +71,107 @@ impl Pty {
     }
 
     /// Closes the terminal: the system sends the program a SIGHUP.
-    pub fn hang_up(self) {}
+    pub fn hang_up(self) {
+        self.held.note_front();
+    }
+
+    /// Ends the program also after `hang_up`.
+    pub fn killer(&self) -> Killer {
+        Killer(self.held.clone())
+    }
+}
+
+/// Ends the program with SIGKILL, for when nobody can read the process table.
+pub struct Killer(Arc<Held>);
+
+impl Killer {
+    /// Signals what is certainly the program's (`targets`); jobs in other groups stay.
+    pub fn kill(&self) {
+        self.0.note_front();
+        // The lock keeps the program from being waited for between the choice and the signals.
+        let mut state = self.0.lock();
+        for group in targets(self.0.pid, state.is_reaped, state.front, session_of) {
+            // SAFETY: a plain system call; the group is none of 0 and 1, which mean others.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+        state.front = None;
+    }
+}
+
+/// The program's process. Until this one, its parent, has waited for it, the system gives its number
+/// to no other process, group or session.
+struct Held {
+    pid: libc::pid_t,
+    terminal: Weak<File>,
+    state: Mutex<HeldState>,
+}
+
+#[derive(Default)]
+struct HeldState {
+    is_reaped: bool,
+    /// The group in the terminal's foreground when that was last asked; it cannot be once the terminal is closed.
+    front: Option<libc::pid_t>,
+}
+
+impl Held {
+    fn lock(&self) -> MutexGuard<'_, HeldState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note_front(&self) {
+        let Some(terminal) = self.terminal.upgrade() else { return };
+        // SAFETY: the descriptor is open.
+        let front = unsafe { libc::tcgetpgrp(terminal.as_raw_fd()) };
+        if front > 0 {
+            self.lock().front = Some(front);
+        }
+    }
+
+    /// Returns how the program ended, when it has. After a hangup, while a program goes on that was in
+    /// the foreground beside it, the ended one is not waited for: its number shows `Killer` whose that is.
+    fn wait(&self, mut child: Child) -> Exit {
+        let seen = when_ended(self.pid);
+        let mut state = self.lock();
+        if let Some(how) = seen.filter(|_| targets(self.pid, false, state.front, session_of).len() > 1) {
+            return how;
+        }
+        let status = child.wait().unwrap_or_default();
+        state.is_reaped = true;
+        Exit { code: status.code().unwrap_or(0), signal: status.signal() }
+    }
+}
+
+/// The process groups that are certainly the program's: its own, which it leads and cannot leave, and
+/// the one in the foreground of its terminal, while the leader of that is in the program's session.
+/// Only who the program started can be in its session. None once the program was waited for: its number
+/// may be another's by then.
+fn targets(pid: libc::pid_t, is_reaped: bool, front: Option<libc::pid_t>, session_of: impl Fn(libc::pid_t) -> Option<libc::pid_t>) -> Vec<libc::pid_t> {
+    if is_reaped || pid <= 1 {
+        return Vec::new();
+    }
+    let front = front.filter(|front| *front > 1 && *front != pid && session_of(*front) == Some(pid));
+    std::iter::once(pid).chain(front).collect()
+}
+
+/// The session of a process; none when there is no such process.
+fn session_of(pid: libc::pid_t) -> Option<libc::pid_t> {
+    // SAFETY: a plain system call.
+    Some(unsafe { libc::getsid(pid) }).filter(|session| *session > 0)
+}
+
+/// Returns when a child has ended, and how, without waiting for it: its number stays its own. None when that cannot be told.
+fn when_ended(pid: libc::pid_t) -> Option<Exit> {
+    // SAFETY: zeros are valid, and the structure is written; its status is that of a child that ended.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        while libc::waitid(libc::P_PID, pid as _, &mut info, libc::WEXITED | libc::WNOWAIT) < 0 {
+            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                return None;
+            }
+        }
+        let status = info.si_status();
+        Some(if info.si_code == libc::CLD_EXITED { Exit { code: status & 0xFF, signal: None } } else { Exit { code: 0, signal: Some(status) } })
+    }
 }
 
 fn window_size(cols: u16, rows: u16) -> libc::winsize {
@@ -294,6 +396,30 @@ fn write(mut terminal: &File, stop: &File, mut input: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_is_certainly_the_programs_is_killed() {
+        // Nothing is signalled here. 100 is the program; 200 and 201 are in its session, 300 is not.
+        let session_of = |pid| match pid {
+            100 | 200 | 201 => Some(100),
+            300 => Some(300),
+            _ => None,
+        };
+        let targets = |is_reaped, front| targets(100, is_reaped, front, session_of);
+        assert_eq!(targets(false, None), [100]);
+        assert_eq!(targets(false, Some(100)), [100]);
+        assert_eq!(targets(false, Some(200)), [100, 200]);
+        // Somebody else has the number by now, or nobody.
+        assert_eq!(targets(false, Some(300)), [100]);
+        assert_eq!(targets(false, Some(400)), [100]);
+        // Numbers with which `kill` means other processes.
+        for front in [-1, 0, 1] {
+            assert_eq!(super::targets(100, false, Some(front), |_| Some(100)), [100]);
+            assert_eq!(super::targets(front, false, Some(200), |_| Some(front)), [0; 0]);
+        }
+        // The program was waited for: its number may be another's.
+        assert_eq!(targets(true, Some(200)), [0; 0]);
+    }
 
     #[test]
     fn reading_rests_after_small_pieces_that_come_close_together() {

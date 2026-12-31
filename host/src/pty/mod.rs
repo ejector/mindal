@@ -7,11 +7,11 @@ mod programs;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub use unix::Pty;
+pub use unix::{Killer, Pty};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{end_process, print_programs, Pty};
+pub use windows::{end_process, print_programs, Killer, Pty};
 
 use crate::protocol::Args;
 use std::collections::BTreeMap;
