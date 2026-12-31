@@ -2,8 +2,9 @@
 // frame's sandbox per kind and what a change of the session's viewer does to its frame.
 import { describe, expect, it } from 'vitest';
 import type { Viewer } from '../../src/core/types';
-import { failureBelongs, failureText, frameSandbox, loadsAgain, opensInBrowser, revisionUrl, viewerChange, viewerLabel, viewerTooltip } from '../../src/renderer/viewer';
+import { failureBelongs, failureText, frameSandbox, isOwnPage, loadsAgain, opensInBrowser, revisionUrl, viewerChange, viewerLabel, viewerTooltip } from '../../src/renderer/viewer';
 
+const diff = (extra: Partial<Viewer> = {}): Viewer => viewer({ kind: 'diff', target: 'Fix src/a.ts', ...extra });
 const viewer = (extra: Partial<Viewer> = {}): Viewer => ({ kind: 'markdown', target: '/home/me/work/plan.md', js: false, revision: 1, line: null, column: null, ...extra });
 
 describe('viewerLabel', () => {
@@ -22,6 +23,11 @@ describe('viewerLabel', () => {
   it('names a URL viewer by its URL', () => {
     expect(viewerLabel(viewer({ kind: 'url', target: 'http://127.0.0.1:3000/' }))).toBe('http://127.0.0.1:3000/');
   });
+
+  it('names a diff by its whole title', () => {
+    expect(viewerLabel(diff())).toBe('Fix src/a.ts');
+    expect(viewerTooltip(diff())).toBe('Fix src/a.ts');
+  });
 });
 
 describe('viewerTooltip', () => {
@@ -39,6 +45,7 @@ describe('opensInBrowser', () => {
     expect(opensInBrowser(viewer())).toBe(false);
     expect(opensInBrowser(viewer({ kind: 'file', target: '/pic.svg' }))).toBe(false);
     expect(opensInBrowser(viewer({ kind: 'text', target: '/run.sh' }))).toBe(false);
+    expect(opensInBrowser(diff())).toBe(false);
     expect(opensInBrowser(viewer({ kind: 'html', target: '/r.html' }))).toBe(true);
     expect(opensInBrowser(viewer({ kind: 'url', target: 'https://example.com/' }))).toBe(true);
   });
@@ -52,8 +59,12 @@ describe('frameSandbox', () => {
     for (const kind of ['markdown', 'html'] as const) expect(frameSandbox(viewer({ kind, js: true }))).not.toContain('allow-same-origin');
   });
 
-  it('lets the text page run its script, in an opaque origin and without popups', () => {
-    expect(frameSandbox(viewer({ kind: 'text', target: '/r/main.ts' }))).toBe('allow-scripts');
+  it('lets the text page and the diff page run their scripts, in an opaque origin and without popups', () => {
+    for (const own of [viewer({ kind: 'text', target: '/r/main.ts' }), diff()]) {
+      expect(isOwnPage(own)).toBe(true);
+      expect(frameSandbox(own)).toBe('allow-scripts');
+    }
+    expect(isOwnPage(viewer())).toBe(false);
   });
 
   it('lets a URL page keep its origin and run its scripts and forms', () => {
@@ -83,6 +94,15 @@ describe('viewerChange', () => {
     const html = viewer({ kind: 'html', target: '/r.html' });
     expect(viewerChange(html, { ...html, js: true })).toBe('replace');
     expect(viewerChange(html, viewer({ kind: 'url', target: 'http://127.0.0.1/', revision: 5 }))).toBe('replace');
+  });
+});
+
+describe('another diff', () => {
+  it('keeps the frame whatever its title, and loads the page only after a failed load', () => {
+    expect(viewerChange(diff(), diff({ target: 'Another title', revision: 2 }))).toBe('reload');
+    expect(viewerChange(diff(), viewer())).toBe('replace');
+    expect(loadsAgain(diff(), false)).toBe(false);
+    expect(loadsAgain(diff(), true)).toBe(true);
   });
 });
 

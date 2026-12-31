@@ -4,12 +4,9 @@
 // `TextRows`. A page without a size (its pane is not shown) draws and scrolls nothing until it has one.
 // Lines run off the right edge, or are wrapped at the page's width.
 import type { HighlightRun } from './text-highlight';
-import { RowGeometry, ShownTop } from './row-geometry';
+import { RowGeometry, rowHeightOf, ShownTop } from './row-geometry';
 import { TextRows, type TextPlace } from './text-rows';
 import type { TextMatch } from './text-search';
-
-/** A row's height in text sizes. */
-const LINE_HEIGHT = 1.4;
 
 /** The cells beside a row's number and its text: the paddings of `.number` and `.code`. */
 const PADDING_CELLS = 5.5;
@@ -220,7 +217,7 @@ export class RowView {
     const from = this.whereNow(0);
     document.body.style.fontFamily = family;
     document.body.style.fontSize = `${size}px`;
-    this.rowHeight = Math.ceil(size * LINE_HEIGHT);
+    this.rowHeight = rowHeightOf(size);
     document.body.style.lineHeight = `${this.rowHeight}px`;
     this.forgetWidth();
     this.goBack({ ...from, offset: Math.min(from.offset, this.rowHeight - 1) });

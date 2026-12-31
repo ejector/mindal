@@ -23,6 +23,16 @@ export interface DiffFile {
   readonly diff: FileDiffMetadata;
 }
 
+const KIND_MARKS: Readonly<Record<FileKind, string | null>> = { changed: null, new: 'New', deleted: 'Deleted', renamed: 'Renamed', copied: 'Copied' };
+
+/** What the page says of a file besides its lines: what happened to it, and what no line shows. */
+export function fileMarks({ kind, binary, mode, diff }: DiffFile): string[] {
+  const marks = [KIND_MARKS[kind], binary ? 'Binary' : null, mode && `Mode ${mode.from} → ${mode.to}`].filter((mark) => mark !== null);
+  // A new or a deleted file without lines is an empty one.
+  if ((kind === 'new' || kind === 'deleted') && !binary && diff.hunks.length === 0) marks.push('Empty');
+  return marks;
+}
+
 /** A file's part of the diff: its header lines and its hunks' text. */
 interface FilePart {
   readonly header: string[];

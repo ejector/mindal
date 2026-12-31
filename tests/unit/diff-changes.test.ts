@@ -1,6 +1,6 @@
 // The diff page's changes and the steps between them, and the text copied from a diff.
 import { describe, expect, it } from 'vitest';
-import { changesOf, changesUpTo, startOf, stepFrom, type LinePlace, type Side } from '../../src/diff-view/changes';
+import { ChangeSteps, changesOf, changesUpTo, nearestLine, startOf, stepFrom, type LinePlace, type Side } from '../../src/diff-view/changes';
 import { copiedText, type TextPlace } from '../../src/diff-view/diff-copy';
 import { diffFiles } from '../../src/diff-view/diff-files';
 
@@ -113,6 +113,56 @@ describe('steps between changes', () => {
     expect(stepFrom([], place(0, 'additions', 1), 1)).toBeNull();
     expect(stepFrom([], place(0, 'additions', 1), -1)).toBeNull();
     expect(changesUpTo([], place(0, 'additions', 1))).toBe(0);
+  });
+});
+
+describe('ChangeSteps', () => {
+  const shown = (collapsed: string[] = []): ChangeSteps => {
+    const steps = new ChangeSteps();
+    steps.show(FILES, new Set(collapsed));
+    return steps;
+  };
+
+  it('counts the changes and goes through them to both ends', () => {
+    const steps = shown();
+    expect([steps.number, steps.count, steps.next(-1)]).toEqual([0, 5, null]);
+    const numbers = [1, 2, 3, 4, 5].map(() => (steps.step(1), steps.number));
+    expect(numbers).toEqual([1, 2, 3, 4, 5]);
+    expect(steps.step(1)).toBeNull();
+    expect(steps.number).toBe(5);
+    expect(steps.step(-1)).toMatchObject({ file: 2 });
+    expect(steps.number).toBe(4);
+  });
+
+  it('goes on from where the reader went, and passes collapsed files by', () => {
+    const steps = shown(['c.ts']);
+    steps.moved(place(0, 'additions', 20));
+    expect([steps.number, steps.count]).toEqual([2, 4]);
+    steps.step(1);
+    expect(steps.step(1)).toMatchObject({ file: 3 });
+  });
+
+  it('stays in the reader’s file when another diff comes, and starts again when the file is gone', () => {
+    const steps = shown();
+    steps.moved(place(2, 'additions', 1));
+    steps.show(FILES.slice(2), new Set());
+    expect([steps.number, steps.count]).toEqual([1, 2]);
+    steps.show(FILES.slice(0, 1), new Set());
+    expect(steps.number).toBe(0);
+  });
+});
+
+describe('nearestLine', () => {
+  it('keeps a line that is there, else takes the next one, else the last', () => {
+    const near = (line: number) => nearestLine(FILES[0]!, 'additions', line)?.line;
+    expect([near(12), near(1), near(20), near(99)]).toEqual([12, 10, 40, 41]);
+    expect(nearestLine(FILES[0]!, 'deletions', 99)).toEqual({ side: 'deletions', line: 40 });
+  });
+
+  it('takes the other side of a new or a deleted file, and has none in a file without lines', () => {
+    expect(nearestLine(FILES[2]!, 'deletions', 7)).toEqual({ side: 'additions', line: 1 });
+    expect(nearestLine(FILES[3]!, 'additions', 7)).toEqual({ side: 'deletions', line: 5 });
+    expect(nearestLine(FILES[1]!, 'additions', 7)).toBeNull();
   });
 });
 

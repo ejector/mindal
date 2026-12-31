@@ -92,3 +92,63 @@ export function stepFrom(changes: readonly Change[], place: LinePlace, step: 1 |
   const last = changes[upTo - 1];
   return (last && compare(last, place) === 0 ? changes[upTo - 2] : last) ?? null;
 }
+
+/** The line of a file nearest to one that it may no longer have: the next one of that side, else the last. Null for a file without lines. */
+export function nearestLine({ diff }: DiffFile, side: Side, line: number): Pick<LinePlace, 'side' | 'line'> | null {
+  let last: Pick<LinePlace, 'side' | 'line'> | null = null;
+  for (const hunk of diff.hunks) {
+    const [start, count] = side === 'deletions' ? [hunk.deletionStart, hunk.deletionCount] : [hunk.additionStart, hunk.additionCount];
+    if (count === 0) continue;
+    if (line < start + count) return { side, line: Math.max(line, start) };
+    last = { side, line: start + count - 1 };
+  }
+  // The file has no line on that side now: it is new or deleted.
+  const [first] = diff.hunks;
+  return last ?? (first ? { side: side === 'deletions' ? 'additions' : 'deletions', line: side === 'deletions' ? first.additionStart : first.deletionStart } : null);
+}
+
+/** The diff's start: before every change. */
+export const DIFF_START: LinePlace = { file: 0, side: 'additions', line: 0 };
+
+/** The reader's way through the changes: which one they are at, and the steps from there. */
+export class ChangeSteps {
+  private files: readonly DiffFile[] = [];
+  private changes: readonly Change[] = [];
+  private place = DIFF_START;
+
+  /** Takes a new diff, or the same one with other files collapsed. The reader stays in the file they are in. */
+  show(files: readonly DiffFile[], collapsed: ReadonlySet<string>): void {
+    const id = this.files[this.place.file]?.id;
+    if (id !== undefined && files !== this.files) {
+      const file = files.findIndex((candidate) => candidate.id === id);
+      this.place = file === -1 ? DIFF_START : { ...this.place, file };
+    }
+    this.files = files;
+    this.changes = changesOf(files, collapsed);
+  }
+
+  /** The reader went to a place by other ways than a step. */
+  moved(place: LinePlace): void {
+    this.place = place;
+  }
+
+  /** Goes to the next change (`1`) or the previous one (`-1`); null when there is none. */
+  step(by: 1 | -1): Change | null {
+    const change = this.next(by);
+    if (change) this.place = startOf(change);
+    return change;
+  }
+
+  next(by: 1 | -1): Change | null {
+    return stepFrom(this.changes, this.place, by);
+  }
+
+  get count(): number {
+    return this.changes.length;
+  }
+
+  /** The number of the change the reader is in or after, from 1; 0 before the first. */
+  get number(): number {
+    return changesUpTo(this.changes, this.place);
+  }
+}

@@ -1,0 +1,405 @@
+// A diff in the viewer (`mindal view diff`): Mindal's own page in the sandboxed frame, fed by the
+// CLI's stdin. The files with their marks, counts and line numbers in the terminal theme's colours
+// (screenshots in dark, light and two columns), HTML in a diff as text, a new theme; the files' list,
+// collapsing, the steps between changes, columns and wrapping by mouse and keys, none of which reach
+// the terminal, and Close Session's key; the search, also from the strip, in a collapsed file and
+// for a word made of the page's own keys; the command again, in the same page with the reader's place
+// and choices; what is refused; the page's isolation; a narrow split, a session hidden while its diff
+// arrives, and the last line in reach with a larger font.
+import { expect, test, type Frame, type Page } from '@playwright/test';
+import type { Session } from '../../src/core/protocol';
+import { ansiColor, DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
+import {
+  expectTerminalText,
+  knownViewer,
+  launchApp,
+  mac,
+  mindal,
+  mindalJson,
+  pressShortcut,
+  PROMPT,
+  readySelectedSession,
+  screenshot,
+  sessionRow,
+  shownPanes,
+  typeCommand,
+  viewerFrame,
+  viewerState,
+  type CliResult,
+  type LaunchedApp,
+} from './helpers';
+
+let launched: LaunchedApp | null = null;
+
+test.afterEach(async () => {
+  await launched?.close();
+  launched = null;
+});
+
+async function start(): Promise<LaunchedApp & { id: string }> {
+  launched = await launchApp();
+  return { ...launched, id: await readySelectedSession(launched) };
+}
+
+/** A changed file's part: a hunk of 11 lines with one changed line for each number, which is the changed line's. */
+function changedFile(path: string, changes: number[], word = 'value'): string {
+  const hunks = changes.map((at) => {
+    const around = (from: number): string => Array.from({ length: 5 }, (_, i) => ` const ${word}${from + i} = compute(${from + i}, 'text');\n`).join('');
+    return `@@ -${at - 5},11 +${at - 5},11 @@ export function part${at}(input: string): number {\n${around(at - 5)}-  return old(${at}); // before\n+  return fresh(${at}); // after\n${around(at + 1)}`;
+  });
+  return `diff --git a/${path} b/${path}\nindex 1111111..2222222 100644\n--- a/${path}\n+++ b/${path}\n${hunks.join('')}`;
+}
+
+const HTML = '<img src="x" onerror="document.title=\'ran\'"><script>document.title = "ran"</script>';
+const NEW_FILE = `diff --git a/src/page.html b/src/page.html\nnew file mode 100644\nindex 0000000..3333333\n--- /dev/null\n+++ b/src/page.html\n@@ -0,0 +1,2 @@\n+${HTML}\n+<b>bold</b>\n`;
+const DELETED = 'diff --git a/old notes.txt b/old notes.txt\ndeleted file mode 100644\nindex 4444444..0000000\n--- a/old notes.txt\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-one\n-two\n-three\n';
+const RENAMED = 'diff --git a/lib/was.ts b/lib/now.ts\nsimilarity index 100%\nrename from lib/was.ts\nrename to lib/now.ts\n';
+const BINARY = 'diff --git a/logo.png b/logo.png\nindex 5555555..6666666 100644\nBinary files a/logo.png and b/logo.png differ\n';
+const SMALL = changedFile('src/app/main.ts', [12, 40]) + NEW_FILE + DELETED + RENAMED + BINARY;
+/** Every 20th line changed. */
+const every20 = (count: number): number[] => Array.from({ length: count }, (_, i) => 20 * (i + 1));
+/** Three files with changes, far longer than a screen. */
+const LONG = changedFile('src/one.ts', every20(10)) + changedFile('src/two.ts', every20(10), 'other') + changedFile('src/three.ts', every20(10), 'third');
+
+function viewDiff(dataDir: string, session: string, diff: string, ...more: string[]): Promise<CliResult> {
+  return mindal(dataDir, ['view', 'diff', session, ...more], {}, diff);
+}
+
+/** Shows a diff and waits until its page has drawn it. */
+async function open(window: Page, dataDir: string, session: string, diff: string, ...more: string[]): Promise<Frame> {
+  const result = await viewDiff(dataDir, session, diff, ...more);
+  expect(result, result.stderr).toMatchObject({ code: 0 });
+  await expect(viewerFrame(window, session).locator('.file').first()).toBeVisible();
+  const handle = await window.locator(`.pane[data-session="${session}"] .viewer-frame`).elementHandle();
+  return (await handle!.contentFrame())!;
+}
+
+interface View {
+  /** The bar's text beside the steps. */
+  at: string;
+  /** The files' headers in view, a sticking one first: their paths, `▸` before a collapsed one. */
+  files: string[];
+  /** The text of the lines wholly in view, top to bottom. */
+  lines: string[];
+  twoColumns: boolean;
+  wrapping: boolean;
+}
+
+function view(frame: Frame): Promise<View> {
+  return frame.evaluate(() => {
+    const area = document.querySelector('#diff')!.getBoundingClientRect();
+    const inView = (element: Element, top = area.top): boolean => {
+      const box = element.getBoundingClientRect();
+      return box.top >= top - 1 && box.bottom <= area.bottom + 1;
+    };
+    const headers = [...document.querySelectorAll<HTMLElement>('#diff .file')].filter((file) => inView(file)).sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+    const under = headers[0]?.getBoundingClientRect();
+    const rows = [...document.querySelectorAll('diffs-container')].flatMap((file) => [...file.shadowRoot!.querySelectorAll<HTMLElement>('[data-content] [data-line]')]);
+    const pressed = (button: string): boolean => document.querySelector(button)!.getAttribute('aria-pressed') === 'true';
+    return {
+      at: document.querySelector('.at')!.textContent!,
+      files: headers.map((file) => (file.querySelector('.fold')!.textContent === '▸' ? '▸ ' : '') + file.querySelector('.path')!.textContent),
+      lines: rows
+        .filter((row) => inView(row, under && under.top <= area.top + 1 ? under.bottom : area.top))
+        .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
+        .map((row) => row.textContent!.replace(/\n$/, '')),
+      twoColumns: pressed('.columns'),
+      wrapping: pressed('.wrap'),
+    };
+  });
+}
+
+/** The header of a file near the view. */
+const header = (frame: Frame, path: string) => frame.locator('#diff .file', { hasText: path });
+
+const at = async (frame: Frame): Promise<string> => (await view(frame)).at;
+
+/** Presses the search's key. */
+const find = (window: Page): Promise<void> => pressShortcut(window, 'Meta+F', 'Control+F');
+
+/** `#rrggbb` as CSS's computed `rgb(r, g, b)`. */
+function rgb(hex: string): string {
+  const n = Number.parseInt(hex.slice(1), 16);
+  return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
+}
+
+test('shows the files of a diff with their marks, counts and line numbers, in the terminal theme’s colours', async () => {
+  const { app, window, dataDir, id } = await start();
+  const frame = await open(window, dataDir, id, SMALL, '--title', 'Fix src/app: the parts');
+  await expect.poll(() => viewerState(window, id)).toMatchObject({ shown: true, label: 'Fix src/app: the parts', sandbox: 'allow-scripts', focused: true });
+  await expect(window.locator('.viewer-browser')).toBeHidden();
+  const sessions = await mindalJson<Session[]>(dataDir, ['session', 'list']);
+  expect(sessions.find((session) => session.id === id)!.viewer).toEqual({ kind: 'diff', target: 'Fix src/app: the parts', js: false, revision: 1, line: null, column: null });
+
+  // Every file, by its name, what happened to it and its counts.
+  await frame.locator('.show-files').click();
+  await expect(frame.locator('#files .row')).toHaveText([/^src\/app\/main\.ts\+2−2$/, /^src\/page\.htmlNew\+2$/, /^old notes\.txtDeleted−3$/, /^lib\/was\.ts → lib\/now\.tsRenamed$/, /^logo\.pngBinary$/]);
+  await expect(frame.locator('.show-files')).toHaveText(/^5 files\+4−5/);
+  await window.keyboard.press('Escape');
+  await expect(frame.locator('#files')).toBeHidden();
+  expect(await at(frame)).toBe('4 changes');
+
+  // The numbers beside the lines: the old file's for a removed line, the new file's for the others.
+  const numbers = await frame.evaluate(() => [...document.querySelector('diffs-container')!.shadowRoot!.querySelectorAll('[data-gutter] [data-column-number]')].slice(4, 8).map((cell) => cell.textContent!.trim()));
+  expect(numbers).toEqual(['11', '12', '12', '13']);
+
+  // HTML in a diff is text.
+  const html = frame.locator('[data-content] [data-line]', { hasText: 'onerror' });
+  await expect(html).toHaveText(HTML);
+  expect(await frame.evaluate(() => [document.title, document.querySelectorAll('img').length])).toEqual(['Fix src/app: the parts', 0]);
+  await screenshot(window, 'view-diff-dark');
+
+  await window.keyboard.press('s');
+  await expect.poll(async () => (await view(frame)).twoColumns).toBe(true);
+  await expect(frame.locator('[data-additions] [data-line]', { hasText: 'fresh(12)' })).toBeVisible();
+  await expect(frame.locator('[data-deletions] [data-line]', { hasText: 'old(12)' })).toBeVisible();
+  await screenshot(window, 'view-diff-two-columns');
+
+  // A new theme recolours the page, which stays as it is.
+  const colours = (): Promise<string[]> => frame.evaluate(() => [getComputedStyle(document.body).backgroundColor, getComputedStyle(document.querySelector('.file .added')!).color]);
+  expect(await colours()).toEqual([rgb(DARK_THEME.background!), rgb(ansiColor(DARK_THEME, 'brightGreen'))]);
+  expect((await mindal(dataDir, ['settings', 'set', 'terminal.theme', 'light'])).code).toBe(0);
+  await expect.poll(async () => (await colours())[0]).toBe(rgb(LIGHT_THEME.background!));
+  expect((await view(frame)).twoColumns).toBe(true);
+  await window.keyboard.press('s');
+  await expect.poll(async () => (await view(frame)).twoColumns).toBe(false);
+  await screenshot(window, 'view-diff-light');
+
+  // Close Session's key closes the page, not the session.
+  await app.evaluate(({ BrowserWindow }, onMac) => {
+    const contents = BrowserWindow.getAllWindows()[0]!.webContents;
+    const modifiers: Array<'meta' | 'control' | 'shift'> = onMac ? ['meta'] : ['control', 'shift'];
+    for (const type of ['keyDown', 'keyUp'] as const) contents.sendInputEvent({ type, keyCode: 'W', modifiers });
+  }, mac);
+  await expect.poll(() => knownViewer(window, id)).toBeNull();
+  await typeCommand(launched!, 'echo still-$((40 + 2))');
+  await expectTerminalText(window, id, /still-42/);
+});
+
+test('goes through files and changes by mouse and keys, which never reach the terminal', async () => {
+  const { window, dataDir, id } = await start();
+  const frame = await open(window, dataDir, id, LONG);
+  expect(await view(frame)).toMatchObject({ at: '30 changes', twoColumns: false, wrapping: false });
+
+  // The steps: by the keys, and by the buttons; the change comes below the file's name.
+  await window.keyboard.press(']');
+  await expect.poll(() => at(frame)).toBe('1 of 30');
+  for (const number of [2, 3, 4]) {
+    await window.keyboard.press(']');
+    await expect.poll(() => at(frame)).toBe(`${number} of 30`);
+  }
+  await expect.poll(async () => (await view(frame)).lines.slice(2, 5)).toEqual(["const value79 = compute(79, 'text');", '  return old(80); // before', '  return fresh(80); // after']);
+  expect((await view(frame)).files[0]).toBe('src/one.ts');
+  await frame.locator('.step').last().click();
+  await expect.poll(() => at(frame)).toBe('5 of 30');
+  await frame.locator('.step').first().click();
+  await window.keyboard.press('[');
+  await expect.poll(() => at(frame)).toBe('3 of 30');
+
+  // The number follows the reader's own scrolling.
+  await window.keyboard.press('End');
+  await expect.poll(() => at(frame)).toBe('30 of 30');
+  await expect(frame.locator('.step').last()).toBeDisabled();
+  await window.keyboard.press('Home');
+  await expect.poll(() => at(frame)).toBe('30 changes');
+
+  // A collapsed file: its changes are passed by and not counted.
+  await header(frame, 'src/one.ts').click();
+  await expect.poll(() => view(frame)).toMatchObject({ at: '20 changes', files: ['▸ src/one.ts', 'src/two.ts'] });
+  await window.keyboard.press(']');
+  await expect.poll(() => view(frame)).toMatchObject({ at: '1 of 20', files: ['src/two.ts'] });
+
+  // The list, by keys: it opens at the file in view, and going to a collapsed file expands it.
+  await window.keyboard.press('f');
+  await expect(frame.locator('#files .row[aria-selected="true"]')).toContainText('src/two.ts');
+  await screenshot(window, 'view-diff-files');
+  await window.keyboard.press('ArrowUp');
+  await window.keyboard.press('Enter');
+  await expect(frame.locator('#files')).toBeHidden();
+  await expect.poll(async () => (await view(frame)).files[0]).toBe('src/one.ts');
+  expect(await at(frame)).toBe('30 changes');
+  // And by the mouse.
+  await frame.locator('.show-files').click();
+  await frame.locator('#files .row', { hasText: 'src/three.ts' }).click();
+  await expect.poll(async () => (await view(frame)).files[0]).toBe('src/three.ts');
+  await expect.poll(() => at(frame)).toBe('20 of 30');
+  // A click beside the open list closes it.
+  await window.keyboard.press('f');
+  await expect(frame.locator('#files')).toBeVisible();
+  await frame.locator('#diff').click({ position: { x: 700, y: 300 } });
+  await expect(frame.locator('#files')).toBeHidden();
+
+  // A file collapsed by its sticking name: the view goes on with the next one below it.
+  await window.keyboard.press('Home');
+  for (const _ of [1, 2, 3]) await window.keyboard.press(']');
+  await header(frame, 'src/one.ts').click();
+  await expect.poll(async () => (await view(frame)).files.slice(0, 2)).toEqual(['▸ src/one.ts', 'src/two.ts']);
+
+  // Columns and wrapping, by keys and buttons.
+  await window.keyboard.press('s');
+  await window.keyboard.press('w');
+  await expect.poll(() => view(frame)).toMatchObject({ twoColumns: true, wrapping: true });
+  await frame.locator('.columns').click();
+  await frame.locator('.wrap').click();
+  await expect.poll(() => view(frame)).toMatchObject({ twoColumns: false, wrapping: false });
+
+  // The keyboard stayed in the page: the terminal has none of the keys.
+  expect((await mindal(dataDir, ['view', 'close', id])).code).toBe(0);
+  await expect.poll(() => knownViewer(window, id)).toBeNull();
+  await typeCommand(launched!, 'echo clean-$((40 + 2))');
+  await expectTerminalText(window, id, new RegExp(`${PROMPT}echo clean-\\$\\(\\(40 \\+ 2\\)\\)\\s+clean-42`));
+});
+
+test('finds text over the whole diff, also in a collapsed file and from the strip; the page’s own keys are letters in its field', async () => {
+  const { window, dataDir, id } = await start();
+  const frame = await open(window, dataDir, id, LONG + changedFile('src/last.ts', [40], 'swift_fw]'));
+  const field = frame.locator('.find input');
+  const count = frame.locator('.find .count');
+  await find(window);
+  await expect(field).toBeFocused();
+  await window.keyboard.type('swift_fw]4');
+  await expect(field).toHaveValue('swift_fw]4');
+  await expect(count).toHaveText('1 of 5');
+  await expect.poll(async () => (await view(frame)).files).toContain('src/last.ts');
+  expect(await view(frame)).toMatchObject({ twoColumns: false, wrapping: false });
+  await expect(frame.locator('#files')).toBeHidden();
+  await screenshot(window, 'view-diff-search');
+
+  // The steps go round the ends.
+  await window.keyboard.press('Shift+Enter');
+  await expect(count).toHaveText('5 of 5');
+  await window.keyboard.press('Enter');
+  await expect(count).toHaveText('1 of 5');
+  await field.fill('nowhere');
+  await expect(count).toHaveText('No matches');
+  await window.keyboard.press('Escape');
+  await expect(field).toBeHidden();
+  expect(await viewerState(window, id)).toMatchObject({ shown: true });
+  // The page has the keyboard again.
+  await window.keyboard.press('w');
+  await expect.poll(async () => (await view(frame)).wrapping).toBe(true);
+
+  // A match in a collapsed file expands it. The search's key pressed in the strip opens the field.
+  await window.keyboard.press('Home');
+  await header(frame, 'src/one.ts').click();
+  await expect.poll(async () => (await view(frame)).files[0]).toBe('▸ src/one.ts');
+  await window.locator('.viewer-close').focus();
+  await find(window);
+  await expect(field).toBeFocused();
+  await field.fill('fresh(100)');
+  await expect(count).toHaveText(/ of 3$/);
+  for (let i = 0; i < 3 && (await count.textContent()) !== '1 of 3'; i++) await window.keyboard.press('Enter');
+  await expect.poll(() => view(frame)).toMatchObject({ at: expect.stringMatching(/ of 31$/), files: ['src/one.ts'] });
+  await expect.poll(async () => (await view(frame)).lines).toContain('  return fresh(100); // after');
+});
+
+test('shows the diff of a second run in the same page, at the same place and with the same choices', async () => {
+  const { window, dataDir, id } = await start();
+  const frame = await open(window, dataDir, id, LONG, '--title', 'First');
+  const loadedAt = await frame.evaluate(() => performance.timeOrigin);
+  await header(frame, 'src/one.ts').click();
+  await window.keyboard.press('s');
+  await window.keyboard.press('w');
+  for (let i = 0; i < 6; i++) await window.keyboard.press(']');
+  await expect.poll(() => view(frame)).toMatchObject({ at: '6 of 20', twoColumns: true, wrapping: true });
+  await expect.poll(async () => (await view(frame)).lines).toContain('  return fresh(120); // after');
+  const before = await view(frame);
+
+  // More lines above the place, in the same file and in one before it, and the last file gone.
+  const next = changedFile('src/zero.ts', every20(3)) + changedFile('src/one.ts', every20(12)) + changedFile('src/two.ts', every20(10), 'other').replace(/^(@@.*\n)/m, '$1+brand new\n').replace('+15,11', '+15,12');
+  expect((await viewDiff(dataDir, id, next, '--title', 'Second')).code).toBe(0);
+  await expect(frame.locator('.show-files')).toHaveText(/^3 files\+26−25/);
+  await expect.poll(async () => (await viewerState(window, id))!.label).toBe('Second');
+  await expect.poll(() => view(frame)).toMatchObject({ at: '10 of 14', twoColumns: true, wrapping: true, files: before.files, lines: before.lines });
+  await window.keyboard.press('Home');
+  await expect.poll(async () => (await view(frame)).files).toEqual(['src/zero.ts']);
+  await window.keyboard.press('f');
+  await window.keyboard.press('Escape');
+  expect(await frame.evaluate(() => performance.timeOrigin)).toBe(loadedAt);
+
+  // The reader's file is gone: the page shows what is left.
+  expect((await viewDiff(dataDir, id, SMALL)).code).toBe(0);
+  await expect(frame.locator('.show-files')).toHaveText(/^5 files/);
+  await expect.poll(async () => (await view(frame)).files.length).toBeGreaterThan(0);
+
+  // What is refused says why, and leaves the page alone.
+  const revision = (await knownViewer(window, id))!.revision;
+  for (const [input, message] of [
+    ['', /the diff is empty/],
+    ['On branch main\nnothing to commit\n', /not a diff/],
+    ['diff --cc a.ts\nindex 1,2..3\n--- a/a.ts\n+++ b/a.ts\n@@@ -1,1 -1,1 +1,1 @@@\n- a\n -b\n++c\n', /combined diff/],
+    [SMALL + changedFile('big.ts', [10]).replace("'text'", 'x'.repeat(17 * 1024 * 1024)), /too large: 17\.\d MB/],
+  ] as const) {
+    const result = await viewDiff(dataDir, id, input);
+    expect(result).toMatchObject({ code: 2, stdout: '' });
+    expect(result.stderr).toMatch(message);
+  }
+  expect((await knownViewer(window, id))!.revision).toBe(revision);
+});
+
+test('opens nothing for a refused diff; the page reaches neither Mindal nor files nor the web', async () => {
+  const { window, dataDir, id } = await start();
+  expect((await viewDiff(dataDir, id, '')).code).toBe(2);
+  expect(await knownViewer(window, id)).toBeNull();
+
+  const frame = await open(window, dataDir, id, SMALL);
+  const reached = await frame.evaluate(async () => {
+    const tried = async (what: () => Promise<unknown>): Promise<string> => what().then((answer) => `got ${String(answer)}`, () => 'refused');
+    const parent = (): string => {
+      try {
+        return `got ${globalThis.parent.document.title}`;
+      } catch {
+        return 'refused';
+      }
+    };
+    return {
+      mindal: typeof (window as unknown as { mindal?: unknown }).mindal,
+      parent: parent(),
+      own: await tried(async () => (await fetch('?info')).status),
+      other: await tried(async () => (await fetch('/etc/hosts')).status),
+      file: await tried(() => fetch('file:///etc/hosts')),
+      web: await tried(() => fetch('https://example.com/')),
+      picture: await tried(() => new Promise((resolve, reject) => Object.assign(new Image(), { onload: resolve, onerror: reject, src: 'https://example.com/x.png' }))),
+    };
+  });
+  expect(reached).toEqual({ mindal: 'undefined', parent: 'refused', own: 'got 200', other: 'got 404', file: 'refused', web: 'refused', picture: 'refused' });
+});
+
+test('fits a narrow split, shows a diff that came while its session was hidden, and reaches the last line in a larger font', async () => {
+  const { window, dataDir, id } = await start();
+  const { id: narrow } = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'narrow', '--split-of', id]);
+  await expect.poll(() => shownPanes(window)).toEqual([id, narrow]);
+  const frame = await open(window, dataDir, narrow, SMALL + LONG);
+  // Nothing of the bar lies outside it or over another part of it.
+  const bar = (): Promise<{ inside: boolean; apart: boolean }> =>
+    frame.evaluate(() => {
+      const parts = [...document.querySelectorAll('header button, header .at, header input, header .count')].map((part) => part.getBoundingClientRect()).filter(({ width }) => width > 0).sort((a, b) => a.left - b.left);
+      return { inside: parts.every(({ left, right }) => left >= 0 && right <= document.documentElement.clientWidth), apart: parts.every((part, i) => i === 0 || part.left >= parts[i - 1]!.right - 1) };
+    });
+  expect(await bar()).toEqual({ inside: true, apart: true });
+  await frame.locator('.step').last().click();
+  await screenshot(window, 'view-diff-narrow');
+  await find(window);
+  await window.keyboard.type('fresh');
+  await expect(frame.locator('.find .count')).toHaveText('1 of 32');
+  expect(await bar()).toEqual({ inside: true, apart: true });
+  await screenshot(window, 'view-diff-narrow-search');
+
+  // A session that is not shown gets its diff: it is there, from its start, once the session is shown.
+  const hidden = (await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', 'default', '--name', 'hidden-one'])).id;
+  expect((await viewDiff(dataDir, hidden, LONG)).code).toBe(0);
+  await sessionRow(window, 'hidden-one').click();
+  const shown = await (async () => {
+    await expect(viewerFrame(window, hidden).locator('.file').first()).toBeVisible();
+    return (await (await window.locator(`.pane[data-session="${hidden}"] .viewer-frame`).elementHandle())!.contentFrame())!;
+  })();
+  await expect.poll(async () => (await view(shown)).lines.length).toBeGreaterThan(10);
+  expect(await view(shown)).toMatchObject({ at: '30 changes', files: ['src/one.ts'] });
+
+  expect((await mindal(dataDir, ['settings', 'set', 'terminal.font-size', '22'])).code).toBe(0);
+  await expect.poll(() => shown.evaluate(() => getComputedStyle(document.body).fontSize)).toBe('22px');
+  await shown.locator('#diff').click({ position: { x: 300, y: 200 } });
+  await window.keyboard.press('End');
+  await expect.poll(async () => (await view(shown)).lines.at(-1)).toBe("const third205 = compute(205, 'text');");
+  await screenshot(window, 'view-diff-large-font');
+});

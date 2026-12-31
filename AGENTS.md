@@ -64,7 +64,7 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
   following a log, search, wrapping) plan and decisions:
   [`docs/plans/2026-12-30-viewer-code.md`](docs/plans/2026-12-30-viewer-code.md)
 - Diff view (a git diff that an agent passes in shown as a page over its session: the module
-  `src/diff-view/` over `@pierre/diffs`; being built) plan and decisions:
+  `src/diff-view/` over `@pierre/diffs`; `mindal view diff`; being built) plan and decisions:
   [`docs/plans/2026-12-31-diff-view.md`](docs/plans/2026-12-31-diff-view.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
@@ -330,17 +330,21 @@ src/
                         as runs, `PacedWork`), bottom-line.ts (what the page's bottom line says),
                         row-geometry.ts (rows by scroll position),
                         row-view.ts (`RowView`: the rows in view, the marked place and matches,
-                        selection, copying, the width lines wrap at), find-bar.ts (`FindBar`: the
-                        search field and its keys); all but text-page.ts, row-view.ts and
-                        find-bar.ts without DOM
+                        selection, copying, the width lines wrap at), find-bar.ts (`findControls`,
+                        `findKey`: the search field and its keys, for the diff page too;
+                        `FindBar`); all but text-page.ts, row-view.ts and find-bar.ts without
+                        DOM; controls-css.ts (the buttons' and the field's CSS, for both pages;
+                        Node)
   diff-view/            the viewer's diff page, a module of its own that knows nothing of git, agents
                         or sessions (own tsconfig with DOM types; bundled with `@pierre/diffs` into
                         one string by `?page-script`): diff-text.ts (a diff's lines, git's colouring
                         taken out, why a text is refused; no library, for the CLI and the core),
                         diff-files.ts (the files: names, kinds, counts, parsed hunks), languages.ts
                         (the languages in the bundle, a file's language), changes.ts (the runs of
-                        changed lines, steps between them), diff-copy.ts (the text between two
-                        places), diff-page.ts (the entry); all but diff-page.ts without DOM; and page.ts (Node,
+                        changed lines, `ChangeSteps`: the reader's way through them), diff-copy.ts
+                        (the text between two places); with DOM: diff-page.ts (the entry),
+                        diff-bar.ts (the bar at the top), file-list.ts (the list of files),
+                        file-line.ts (a file in one line, for its header and the list); and page.ts (Node,
                         for the core: the page's HTML and CSP, its `?info` and `?diff`), page-data.ts
                         (types of what main tells the page)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
@@ -694,6 +698,13 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   the frame. Playwright's keys reach a viewer's frame only while Mindal's window is the active one
   of the OS: a click into another app during a run sends them to the app's page, and the test fails.
   `still()` waits for the end of a key's smooth scroll before the next key or click.
+- Diff page E2E (`tests/e2e/view-diff.spec.ts`): the diffs are made in the test (`changedFile(path,
+  lines)`: a hunk around each changed line) and piped to `mindal view diff` through `mindal()`'s
+  `input`. The library draws each file in a shadow root and only what is near the view, in elements it
+  uses again: their order in the document is not the order on the page. `view(frame)` gives what is in
+  view from top to bottom (files, lines, the bar's `3 of 41`, columns, wrapping); find a file's header
+  by its path (`header(frame, path)`). A step moves the view a frame after the bar's number: poll for
+  the lines.
 - Terminal links E2E (`tests/e2e/terminal-links.spec.ts`): `start()` replaces
   `shell.openExternal`, `openPath` and `showItemInFolder` in main before anything is clicked (a
   real call opens a browser tab or a file manager window on the desktop) and puts the session into

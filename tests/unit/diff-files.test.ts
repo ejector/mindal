@@ -1,6 +1,6 @@
 // The diff page's files, from texts as git 2.50 writes them.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { diffFiles } from '../../src/diff-view/diff-files';
+import { diffFiles, fileMarks } from '../../src/diff-view/diff-files';
 import { bundledLanguages, languageOf } from '../../src/diff-view/languages';
 import { BY_EXTENSION, BY_NAME } from '../../src/viewer-page/text-names';
 
@@ -66,6 +66,22 @@ describe('diffFiles: kinds', () => {
     const mode = { from: '100644', to: '100755' };
     expect(file('diff --git a/run it.sh b/run it.sh\nold mode 100644\nnew mode 100755\n')).toEqual(like('run it.sh', { added: 0, removed: 0, mode }));
     expect(file(`diff --git a/r.sh b/r.sh\nold mode 100644\nnew mode 100755\nindex 1..2\n--- a/r.sh\n+++ b/r.sh\n${HUNK}`)).toEqual(like('r.sh', { mode }));
+  });
+});
+
+describe('fileMarks', () => {
+  const marks = (text: string): string[] => fileMarks(diffFiles(text)[0]!);
+
+  it('says what happened to a file besides its lines', () => {
+    expect(marks(`diff --git a/x b/x\n--- a/x\n+++ b/x\n${HUNK}`)).toEqual([]);
+    expect(marks('diff --git a/x b/y\nsimilarity index 100%\nrename from x\nrename to y\n')).toEqual(['Renamed']);
+    expect(marks('diff --git a/x b/x\nold mode 100644\nnew mode 100755\n')).toEqual(['Mode 100644 → 100755']);
+    expect(marks('diff --git a/x.png b/x.png\nnew file mode 100644\nindex 0..1\nBinary files /dev/null and b/x.png differ\n')).toEqual(['New', 'Binary']);
+  });
+
+  it('names an empty file, new or deleted', () => {
+    expect(marks('diff --git a/x b/x\nnew file mode 100644\nindex 0..e69de29\n')).toEqual(['New', 'Empty']);
+    expect(marks('diff --git a/x b/x\ndeleted file mode 100644\nindex e69de29..0\n')).toEqual(['Deleted', 'Empty']);
   });
 });
 
