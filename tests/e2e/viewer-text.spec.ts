@@ -331,11 +331,19 @@ test('is at its line once its hidden session is shown; hiding, showing and resiz
   const top = await topLine(window, id);
   await sessionRow(window, 'other').click();
   await expect.poll(async () => (await viewerState(window, id))?.shown).toBe(false);
-  // Rewritten while it is hidden.
+  // Rewritten while it is hidden, and shown after the hidden page has read it.
   writeFileSync(join(dir, 'main.ts'), source(400, 'renamed'));
+  await readWhileHidden(window, id);
   await sessionRow(window, name).click();
   await expect.poll(async () => (await viewerState(window, id))?.shown).toBe(true);
   await expect(viewerFrame(window, id).locator('.code', { hasText: 'renamed' }).first()).toBeVisible();
+  expect(await topLine(window, id)).toBe(top);
+  // And shown at once.
+  await sessionRow(window, 'other').click();
+  await expect.poll(async () => (await viewerState(window, id))?.shown).toBe(false);
+  writeFileSync(join(dir, 'main.ts'), source(400, 'changed'));
+  await sessionRow(window, name).click();
+  await expect(viewerFrame(window, id).locator('.code', { hasText: 'changed' }).first()).toBeVisible();
   expect(await topLine(window, id)).toBe(top);
 
   const resize = (by: number): Promise<void> =>
@@ -506,6 +514,26 @@ async function lastLine(window: Page, session: string): Promise<number | undefin
     const rows = [...document.querySelectorAll('.row')].filter((row) => row.getBoundingClientRect().bottom <= end + 0.5);
     return Number(rows.at(-1)?.querySelector<HTMLElement>('.number')!.dataset.number);
   });
+}
+
+/** Waits until the hidden page has read what its file holds now: a question for the file's size follows a whole poll. */
+async function readWhileHidden(window: Page, session: string): Promise<void> {
+  const frame = await textFrame(window, session);
+  await expect.poll(() => frame.evaluate(() => document.documentElement.getClientRects().length)).toBe(0);
+  await frame.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const asked = globalThis.fetch;
+        let infos = 0;
+        globalThis.fetch = (...request) => {
+          if (request[0] === '?info' && ++infos === 3) {
+            globalThis.fetch = asked;
+            resolve();
+          }
+          return asked(...request);
+        };
+      }),
+  );
 }
 
 /** Waits until a key's smooth scroll has ended: one under way goes on over the next key or click. */
@@ -699,12 +727,20 @@ test('a log is at its end when its session is shown, first and again; a paused o
   await show();
   await expect.poll(() => lastLine(window, id)).toBe(700);
   expect(await bottom(window, id)).toBe('Following');
+  // With lines that the hidden page has read before it is shown.
+  await hide();
+  appendFileSync(file, logLines(701, 720));
+  await readWhileHidden(window, id);
+  expect(await bottom(window, id)).toBe('Following');
+  await show();
+  await expect.poll(() => lastLine(window, id)).toBe(720);
+  expect(await bottom(window, id)).toBe('Following');
   // With nothing new meanwhile, too.
   await hide();
   await show();
-  await expect.poll(() => lastLine(window, id)).toBe(700);
-  appendFileSync(file, logLines(701, 710));
-  await expect.poll(() => lastLine(window, id)).toBe(710);
+  await expect.poll(() => lastLine(window, id)).toBe(720);
+  appendFileSync(file, logLines(721, 730));
+  await expect.poll(() => lastLine(window, id)).toBe(730);
 
   const resize = (by: number): Promise<void> =>
     app.evaluate(({ BrowserWindow }, change) => {
@@ -715,17 +751,17 @@ test('a log is at its end when its session is shown, first and again; a paused o
   const count = (await view(window, id)).lines.length;
   await resize(-150);
   await expect.poll(async () => (await view(window, id)).lines.length).toBeLessThan(count - 4);
-  await expect.poll(() => lastLine(window, id)).toBe(710);
+  await expect.poll(() => lastLine(window, id)).toBe(730);
   await resize(150);
   await expect.poll(async () => (await view(window, id)).lines.length).toBe(count);
-  await expect.poll(() => lastLine(window, id)).toBe(710);
+  await expect.poll(() => lastLine(window, id)).toBe(730);
   expect(await bottom(window, id)).toBe('Following');
 
   await wheel(window, id, 0, -2000);
-  await expect.poll(() => lastLine(window, id)).toBeLessThan(680);
+  await expect.poll(() => lastLine(window, id)).toBeLessThan(700);
   const top = await topLine(window, id);
   await hide();
-  appendFileSync(file, logLines(711, 800));
+  appendFileSync(file, logLines(731, 820));
   await show();
   await expect.poll(() => bottom(window, id)).toBe('Paused · 90 new lines [Resume]');
   expect(await topLine(window, id)).toBe(top);
@@ -840,7 +876,10 @@ test('shows a part of a 300 MB file: a log’s last one within two seconds, the 
   expect(await bottom(window, id)).toBe(`Paused · Part of a ${megabytes()} MB file [Go to end]`);
   await screenshot(window, 'viewer-text-large-part');
   await wheel(window, id, 0, 100_000_000);
-  await expect.poll(async () => (await textFrame(window, id)).evaluate(() => Math.round(document.documentElement.scrollHeight - document.documentElement.clientHeight - scrollY))).toBe(0);
+  // At the end the rounded heights may be a pixel less than the scroll position (seen on Windows).
+  await expect
+    .poll(async () => (await textFrame(window, id)).evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight - scrollY))
+    .toBeLessThan(1);
   const partEnd = (await lastLine(window, id))!;
   expect(partEnd).toBeLessThan(1_800_000);
   append(1000);

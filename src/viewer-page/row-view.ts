@@ -127,6 +127,8 @@ export class RowView {
    * then: another position at the same height is the user's scrolling.
    */
   private known = { scroll: 0, height: 0 };
+  /** Whether a frame is asked for, to go to the view's place once its pane is shown. */
+  private awaitsFrame = false;
   /** Whether the text is being changed: what is drawn meanwhile would be of two texts. */
   private updating = false;
   private mark: Mark | null = null;
@@ -179,8 +181,27 @@ export class RowView {
     document.addEventListener('keydown', (event) => this.pageKey(event));
   }
 
+  /**
+   * Whether the page is laid out. In a pane hidden after it was shown the browser keeps the page's
+   * size (`clientHeight`) and has its scroll position at 0, without an event: only its boxes are gone.
+   */
   private get hasSize(): boolean {
-    return this.page.clientHeight > 0 && this.page.clientWidth > 0;
+    return this.page.clientHeight > 0 && this.page.clientWidth > 0 && this.page.getClientRects().length > 0;
+  }
+
+  /**
+   * The page changes while it is hidden: the scroll position is not the user's until the view is at
+   * its place again. It goes there in the next frame, which comes once the pane is shown: no event
+   * need come then.
+   */
+  private changesHidden(): void {
+    this.known.height = 0;
+    if (this.awaitsFrame) return;
+    this.awaitsFrame = true;
+    requestAnimationFrame(() => {
+      this.awaitsFrame = false;
+      this.resized();
+    });
   }
 
   /** Takes a new font size; the row at the view's top stays there. */
@@ -258,6 +279,7 @@ export class RowView {
     this.mark = marked ? place : null;
     this.goal = place;
     if (this.hasSize) this.reachGoal();
+    else this.changesHidden();
   }
 
   /** Has a match in view, scrolling only when it is not. */
@@ -327,7 +349,8 @@ export class RowView {
    * and one that came with another height is the browser's: a `resize` event follows.
    */
   private noticeScroll(): void {
-    if (!this.hasSize || this.goal || this.page.clientHeight !== this.known.height) return;
+    if (!this.hasSize) return this.changesHidden();
+    if (this.goal || this.page.clientHeight !== this.known.height) return;
     const scroll = this.page.scrollTop;
     if (Math.abs(scroll - this.known.scroll) < 1) return;
     const to = this.isAtEnd ? 'end' : scroll < this.known.scroll ? 'up' : 'down';
