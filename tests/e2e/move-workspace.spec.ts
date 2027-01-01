@@ -118,6 +118,8 @@ test("a session dropped on another workspace's row goes last there, also in an e
   await expect(workspaceGroup(window, 'B')).toHaveClass(/drop-into/);
   await expect(markers(window)).toHaveCount(1);
   await screenshot(window, 'move-workspace-row');
+  await pointAt(window, workspaceRow(window, 'B'), 0.3);
+  await expect(workspaceGroup(window, 'B')).toHaveClass(/drop-into/);
   await window.mouse.up();
   await expect.poll(() => names(dataDir, 'B')).toEqual(['bee', 'buzz', 'one']);
   await expect.poll(() => shownNames(window, 'B')).toEqual(['bee', 'buzz', 'one']);
@@ -159,6 +161,11 @@ test('a session with children is dropped before and after a session of another w
   await expect(window.locator('.session.dragging')).toHaveCount(3);
   await expect(markers(window)).toHaveCount(1);
   await screenshot(window, 'move-workspace-drag');
+  // On Windows (CI) the rows can move under a still pointer while the picture is taken: point there again.
+  await expect(async () => {
+    await pointAt(window, sessionRow(window, 'buzz'), 0.2);
+    await expect(sessionRow(window, 'buzz')).toHaveClass(/drop-before/, { timeout: 500 });
+  }).toPass({ timeout: 10_000 });
   await window.mouse.up();
   await expect.poll(() => names(dataDir, 'B')).toEqual(['bee', 'one', 'kid', 'grandkid', 'buzz']);
   await expect.poll(() => shownNames(window, 'B')).toEqual(['bee', 'one', 'kid', 'grandkid', 'buzz']);
