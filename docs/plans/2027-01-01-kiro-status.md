@@ -21,7 +21,7 @@ Kiro CLI before 3.14; its `--v2` harness; Kiro hooks and a `mindal setup kiro`; 
 - AC1. In a session, reports with `app=kiro-cli` in the measured order (`idle`, `working`, `blocked`, `working`, `done`, for an allowed and for a denied prompt; `working`, `idle`; `working`, `blocked`, `idle`; `clear`) set `working`, `blocked`, `working`, `done`, `working`, `idle`, `working`, `blocked`, `idle`, and the `clear` nothing more.
 - AC2. `session wait --status done,blocked,error,idle` on a program that states as Kiro does returns `blocked` at a permission prompt, `done` at a turn's end and `idle` after Esc.
 - AC3. Ctrl+Z and `fg` of one such program leave its status; resumed beside another stopped job, a first stated `done` only settles (the row goes `idle`, no `done` is notified or given to `session wait`) and a `working` followed by `done` sets both. A `clear` in mid-turn sets `idle`, also where the end of the command line is seen.
-- AC4. The hook guard counts one run for the process chain `kiro-cli` → `bun … tui.js` → `node …`, and two when a `claude` or `codex` runs below it; `agentSessions` names a session where `kiro-cli` runs.
+- AC4. The hook guard counts one run for the process chain `kiro-cli` → `bun …` → `node …`, and two when a `claude` or `codex` runs below it; `agentSessions` names a session where `kiro-cli` runs.
 - AC5. After a stated `working` and `done` of Kiro and no end of a line, a `working` and then a `done` hook apply; while Kiro's turn runs, hooks are judged as today; after a stated `done` of Claude Code or Codex they are judged as today.
 - AC6. The existing tests of Claude Code's and Codex's statuses pass unchanged, and a program with another `app` still sets nothing.
 - AC7. README.md, ARCHITECTURE.md, AGENTS.md and the skill say what R6 asks.
@@ -55,7 +55,7 @@ kiro-cli 3.14.0, run in a PTY on macOS; every report has `app=kiro-cli`:
 
 It sends no support query and states the same with and without an answer. Its source also has `error` for a failed turn, and child records (`id`, `title`, `app`) with an aggregated root for KMUX (several Kiro sessions in one terminal); neither was run. Through its hooks an Esc in mid-turn is not seen (no `Stop`), so hooks would be worse than what it states.
 
-Process tree: shell → `kiro-cli chat …` → `…/kiro-cli/runtime/<v>/bun --aot-program-file=… …/tui.js` → `…/runtime/<v>/node …` → the shells of its tools.
+Process tree: shell → `kiro-cli chat …` → `…/kiro-cli/runtime/<v>/bun --aot-program-file=…/runtime/<v>/aot/bun` (no script; its source falls back to `bun …/tui.js`) → `…/runtime/<v>/node --experimental-wasm-modules …/runtime/<v>/kas/node_modules/@kiro/agent/dist/server/acp-server.js --transport=stdio --auth=acp-callback` → the shells of its tools. On macOS the runtime folder is in `~/Library/Application Support`, a path with a space; Linux's folder was not checked.
 
 ### Changes
 - `src/core/program-status.ts`: `App` gains `kiro-cli` (`isApp`). The rule for an unknown turn (`became`), now tied to `codex`, asks whether the app states its state again after `fg`: Codex and Kiro do, Claude Code does not. `clear` needs no change: only Codex's keeps the turn open. Header and comments name Kiro, and the decision in `docs/plans/2026-12-29-accurate-statuses.md` that only the two agents set a status points here.

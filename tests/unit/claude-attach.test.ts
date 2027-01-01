@@ -106,15 +106,17 @@ describe('isCodexCommandLine', () => {
 
 /** Kiro CLI 3.14.0's runtime folder on macOS, as measured: `ps` prints its space unquoted. */
 const KIRO_RUNTIME = '/Users/u/Library/Application Support/kiro-cli/runtime/3.14.0-16362ad33f480ad8';
-const KIRO_BUN = `${KIRO_RUNTIME}/bun --aot-program-file=${KIRO_RUNTIME}/aot/bun ${KIRO_RUNTIME}/tui.js`;
-const KIRO_NODE = `${KIRO_RUNTIME}/node --experimental-wasm-modules ${KIRO_RUNTIME}/kas/server.js`;
+const KIRO_BUN = `${KIRO_RUNTIME}/bun --aot-program-file=${KIRO_RUNTIME}/aot/bun`;
+const KIRO_NODE = `${KIRO_RUNTIME}/node --experimental-wasm-modules ${KIRO_RUNTIME}/kas/node_modules/@kiro/agent/dist/server/acp-server.js --transport=stdio --auth=acp-callback`;
+/** `bun` with a script: Kiro's fallback, from its source, not seen running. */
+const KIRO_BUN_FALLBACK = `${KIRO_RUNTIME}/bun ${KIRO_RUNTIME}/tui.js`;
 
 describe('isKiroCommandLine', () => {
   it.each(['kiro-cli', '/Users/u/.local/bin/kiro-cli chat "fix it"', '"C:\\Program Files\\Kiro CLI\\kiro-cli.exe" chat'])('Kiro CLI: %s', (line) => {
     expect(isKiroCommandLine(line)).toBe(true);
   });
 
-  it.each(['', KIRO_BUN, KIRO_NODE, 'vim kiro-cli', '/bin/bash -c kiro-cli', 'kiro-cli-helper', 'claude'])('not Kiro CLI: %s', (line) => {
+  it.each(['', KIRO_BUN, KIRO_BUN_FALLBACK, KIRO_NODE, 'vim kiro-cli', '/bin/bash -c kiro-cli', 'kiro-cli-helper', 'claude'])('not Kiro CLI: %s', (line) => {
     expect(isKiroCommandLine(line)).toBe(false);
   });
 });
