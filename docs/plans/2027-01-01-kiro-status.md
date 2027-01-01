@@ -27,6 +27,7 @@ Kiro CLI before 3.14; its `--v2` harness; Kiro hooks and a `mindal setup kiro`; 
 - AC7. README.md, ARCHITECTURE.md, AGENTS.md and the skill say what R6 asks.
 - AC8. `npm run typecheck`, `npm test` and `npm run test:e2e` pass.
 - AC9. Against the real Kiro CLI 3.14.0 (by hand, macOS): `session wait` and `session list` of a core built from this branch show `blocked` at a permission prompt, `done` after it is allowed, and `idle` after Esc in mid-turn.
+  Checked with the code of Task 1 (fda5983), kiro-cli 3.14.0 and a bash session: `session wait --status done,blocked,error,idle` gave `blocked` at the prompt, `done` after "Allow once", and `idle` after Esc in the next turn; `session list` showed the same, `working` in the turn, and `idle` after `/quit`.
 
 ## Architecture
 
@@ -91,7 +92,7 @@ Kiro writes `OSC 7501 ; state=…:app=kiro-cli` → main's headless terminal →
 - [ ] `npm run typecheck`, `npm test`, `npm run test:e2e`
 
 ### Task 4: Check with the real Kiro CLI
-- [ ] By hand, never by an implementing agent: run a core built from this branch with a temp `MINDAL_DATA_DIR` and no inherited `MINDAL_*`, `CLAUDE*` variables, start Kiro CLI 3.14.0 in a session, and record under AC9 what `session wait` and `session list` show at a prompt, after it is allowed, and after Esc in mid-turn
+- [x] By hand, never by an implementing agent: run a core built from this branch with a temp `MINDAL_DATA_DIR` and no inherited `MINDAL_*`, `CLAUDE*` variables, start Kiro CLI 3.14.0 in a session, and record under AC9 what `session wait` and `session list` show at a prompt, after it is allowed, and after Esc in mid-turn
 
 ## Decisions
 - Kiro's own statement (OSC 7501) is the only signal; no hooks and no setup command. Why: it covers Esc, which Kiro's hooks miss, tells an approval at once, and works with nothing to install.
