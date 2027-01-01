@@ -113,9 +113,16 @@ function head(response: ViewerResponse): { status: number; headers: Record<strin
 /**
  * Waits until the viewers' file watchers have their baseline: `fs.watchFile` takes its first `stat`
  * on libuv's thread pool after `view.open` returns, and a change made before it is never reported.
- * A few poll intervals cover it.
+ * A few poll intervals cover it on an idle machine; on a busy one the `stat` waits in the pool's
+ * queue, and the test's own ones, asked for after it, wait behind it.
  */
-const watchersStarted = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 4 * WATCH_INTERVAL_MS));
+const watchersStarted = async (): Promise<void> => {
+  await new Promise((resolve) => setTimeout(resolve, 4 * WATCH_INTERVAL_MS));
+  for (let i = 0; i < 3; i++) {
+    await fsp.stat(import.meta.filename);
+    await new Promise((resolve) => setTimeout(resolve, WATCH_INTERVAL_MS));
+  }
+};
 
 const revision = (core: Core, id: SessionId): number | undefined => core.model.getSession(id)?.viewer?.revision;
 
