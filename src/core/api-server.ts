@@ -22,6 +22,7 @@ import {
   toErrorPayload,
   type EventMessage,
   type Message,
+  type OverlayEnd,
   type RequestId,
   type SessionId,
   type StatusState,
@@ -161,6 +162,8 @@ function listen(server: Server, path: string): Promise<void> {
 export interface ApiTarget {
   model: Model;
   dispatch: Dispatch;
+  /** `overlay.open` with `block`: an aborted `signal` (the client left) gives up the wait, not the overlay. */
+  openOverlayAndWait(params: Params, signal: AbortSignal): Promise<OverlayEnd>;
 }
 
 export interface ApiServerOptions {
@@ -386,13 +389,20 @@ class Connection {
         this.subscribe(target.model, params, () => answer({ id, result: { subscribed: true } }));
         return;
       }
-      const result = method === 'session.wait' ? await waitForSession(target.model, params, this.aborter.signal) : await target.dispatch(method, params);
-      answer({ id, result });
+      answer({ id, result: await this.resultOf(target, method, params) });
     } catch (error) {
       // A wait cancelled because the client left has nobody to answer.
       if (this.socket.destroyed) this.unanswered.delete(request);
       else answer({ id, error: toErrorPayload(error) });
     }
+  }
+
+  /** The answer to a request; the waits among them end with the connection. */
+  private resultOf(target: ApiTarget, method: string, params: Params): Promise<unknown> {
+    const { signal } = this.aborter;
+    if (method === 'session.wait') return waitForSession(target.model, params, signal);
+    if (method === 'overlay.open' && params?.block === true) return target.openOverlayAndWait(params, signal);
+    return target.dispatch(method, params);
   }
 
   /**

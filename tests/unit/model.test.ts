@@ -202,6 +202,7 @@ describe('sessions', () => {
       split: null,
       splitPlace: null,
       viewer: null,
+      overlay: null,
     });
     expect(s.id).toMatch(/^s_/);
     expect(events).toEqual([

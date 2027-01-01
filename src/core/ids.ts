@@ -1,7 +1,8 @@
-// Short, prefixed, never-reused IDs (`ws_…`, `s_…`, `sp_…`).
+// Short, prefixed, never-reused IDs (`ws_…`, `s_…`, `sp_…`, `ov_…`).
 import { randomInt } from 'node:crypto';
 
-export type IdKind = 'ws' | 's' | 'sp';
+/** Workspaces, sessions, splits, and the overlays over sessions (`overlays.ts`). */
+export type IdKind = 'ws' | 's' | 'sp' | 'ov';
 
 const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';
 const BASE_LENGTH = 4;

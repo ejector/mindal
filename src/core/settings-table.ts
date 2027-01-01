@@ -224,6 +224,9 @@ export function defaultSettings(): AppSettings {
 /** The settings file's name, as the messages name it. */
 export const SETTINGS_FILE = 'settings.yaml';
 
+/** The list of the user's own commands in the file: no setting of `SETTINGS` (`user-commands.ts` checks it). */
+export const COMMANDS_KEY = 'commands';
+
 /** The end of `setSettingInText`'s refusals: the file is left as it was. */
 export const SETTINGS_UNCHANGED = `${SETTINGS_FILE} was not changed`;
 

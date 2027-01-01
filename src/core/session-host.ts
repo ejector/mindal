@@ -26,7 +26,7 @@ import {
   type SessionStart,
   type UnreachableSession,
 } from './session-backend';
-import { execPlan, runningShellKind, shellIntegration, type IntegratedShell, type ShellSpec } from './shell';
+import { execPlan, isMissingOnWindows, runningShellKind, shellIntegration, type IntegratedShell, type ShellSpec } from './shell';
 import { sessionEnv, type Env } from './shell-env';
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
 
@@ -150,8 +150,18 @@ export interface SessionHostOptions {
   events?: SessionHostEvents;
 }
 
-/** The fields of a Session the host needs to start it. */
-export type SessionSpec = Pick<Session, 'id' | 'workspace' | 'cwd' | 'mode' | 'exec' | 'shell'>;
+/** The fields of a Session the host needs to start it, and what is different for an overlay. */
+export type SessionSpec = Pick<Session, 'id' | 'workspace' | 'cwd' | 'mode' | 'exec' | 'shell'> & { covers?: OverlaySpec };
+
+/** A program over a session (`overlays.ts`): it is run like an exec session, but is none. */
+export interface OverlaySpec {
+  /** The session it covers: `MINDAL_SESSION_ID` of its program. */
+  session: SessionId;
+  /** Takes what is reported of it, in place of `SessionHostOptions.events`. */
+  events: SessionHostEvents;
+  /** The size that its terminal starts with; the host's default without one. */
+  size?: { cols: number; rows: number };
+}
 
 export type OutputListener = (data: string) => void;
 
@@ -188,7 +198,7 @@ export interface Readiness {
 const PASTE_START = '\x1b[200~';
 const PASTE_END = '\x1b[201~';
 
-function isDirectory(path: string): boolean {
+export function isDirectory(path: string): boolean {
   try {
     return statSync(path).isDirectory();
   } catch {
@@ -288,6 +298,14 @@ export class HostedSession {
   private sawCommandStart = false;
   /** An exec session (a program, not a shell): changes only the timeout message. */
   private readonly isExec: boolean;
+  /** Set for an overlay: its end gets no line here, since only `Overlays` knows whether it stays to show one. */
+  readonly covers: OverlaySpec | undefined;
+  /** Its program was started (or a shell for it, which may not find it: see `hasRun`). */
+  private isStarted = false;
+  /** See `isLost`. */
+  private _isLost = false;
+  /** The user typed something into it. */
+  private isTypedInto = false;
   /**
    * The secret the shell integration sends after the line of an OSC 633 E and the exit code of an
    * OSC 133 D (`MINDAL_NONCE`, which the script reads and unsets; PowerShell's `-Command` text, see
@@ -312,6 +330,7 @@ export class HostedSession {
   ) {
     this.id = spec.id;
     this.isExec = spec.mode === 'exec' && spec.exec !== null;
+    this.covers = spec.covers;
     this._cols = cols;
     this._rows = rows;
   }
@@ -364,6 +383,20 @@ export class HostedSession {
 
   get exitCode(): number | null {
     return this._exitCode;
+  }
+
+  /**
+   * Whether the program of an ended exec session or overlay ever ran. It did not when it could not
+   * be started, or when it ended with 126 or 127 (its shell cannot run or find it) before the user
+   * typed anything: a shell ends with the code of its last command.
+   */
+  get hasRun(): boolean {
+    return this.isStarted && (this.isTypedInto || (this._exitCode !== 126 && this._exitCode !== 127));
+  }
+
+  /** Its process ended unexpectedly while the program ran: nobody knows how that ended, and `exitCode` only says that it failed. */
+  get isLost(): boolean {
+    return this._isLost;
   }
 
   get nonce(): string {
@@ -458,6 +491,7 @@ export class HostedSession {
   /** The program runs. */
   private runs(readiness: Readiness): void {
     this._state = 'running';
+    this.isStarted = true;
     this.readiness = readiness;
     this.updateWatch();
     for (const resolve of this.startWaiters.splice(0)) resolve();
@@ -643,7 +677,10 @@ export class HostedSession {
     else {
       this.notice(`${reason}\r\n`);
       if (unreachable) this.markRestoredExited(null);
-      else this.finish(1);
+      else {
+        this._isLost = this._state === 'running';
+        this.finish(1);
+      }
     }
     for (const resolve of this.processWaiters.splice(0)) resolve(null);
   }
@@ -757,6 +794,11 @@ export class HostedSession {
   /** Its process is there and cannot be used. */
   get isUnreachable(): boolean {
     return this.unreachable !== null;
+  }
+
+  /** Who gets its events instead of the host's `events`: of an overlay. */
+  get events(): SessionHostEvents | undefined {
+    return this.covers?.events;
   }
 
   /** The shell this session started (program and arguments as given), or null for an exec session and before its spawn. */
@@ -991,7 +1033,7 @@ export class HostedSession {
     this.emit(text);
   }
 
-  /** The process is gone (or never started): writes the exit line and reports the exit. */
+  /** The process is gone (or never started): writes the exit line (not for an overlay) and reports the exit. */
   finish(exitCode: number): void {
     if (this._state === 'exited') return;
     this._state = 'exited';
@@ -1000,7 +1042,7 @@ export class HostedSession {
     this.updateWatch();
     for (const waiter of this.readyWaiters.splice(0)) waiter.reject(this.exitedError());
     for (const resolve of this.startWaiters.splice(0)) resolve();
-    if (!this.killRequested) this.notice(`\r\n[Session exited (code ${exitCode})]\r\n`);
+    if (!this.killRequested && !this.covers) this.notice(`\r\n[Session exited (code ${exitCode})]\r\n`);
     for (const resolve of this.exitWaiters.splice(0)) resolve();
     this.report('onExit', exitCode);
   }
@@ -1029,10 +1071,11 @@ export class HostedSession {
    * Raw input to the program (user keystrokes; a Buffer for bytes that are not UTF-8, such as X10
    * mouse reports); it waits for a program that is still being started, and is ignored after its
    * exit. `typed`: the user typed it in the window (not a focus or mouse report), which
-   * `typedAtPrompt` counts once the shell showed a prompt mark.
+   * `typedAtPrompt` counts once the shell showed a prompt mark, and `hasRun` at any time.
    */
   input(data: string | Buffer, typed = false): void {
     if (this._state === 'exited') return;
+    if (typed) this.isTypedInto = true;
     if (typed && this.promptSeen) {
       this._typedAtPrompt = true;
       this.touched();
@@ -1272,9 +1315,9 @@ export class SessionHost {
     for (const session of this.sessions.values()) session.setTheme(this.theme());
   }
 
-  /** Calls an event callback; an error it throws is reported and does not fail the caller. */
+  /** Calls an event callback, for an overlay its own; an error it throws is reported and does not fail the caller. */
   report<K extends keyof SessionHostEvents>(name: K, id: SessionId, ...args: EventArgs<K>): void {
-    const callback = this.events[name] as ((id: SessionId, ...rest: EventArgs<K>) => void) | undefined;
+    const callback = (this.sessions.get(id)?.events ?? this.events)[name] as ((id: SessionId, ...rest: EventArgs<K>) => void) | undefined;
     if (!callback) return;
     try {
       callback.call(this.events, id, ...args);
@@ -1427,7 +1470,8 @@ export class SessionHost {
   /** A session whose process is being looked for: `adopt`, `start` or `restoreExited` follows, or `HostedSession.goWithout`. */
   prepare(spec: SessionSpec): HostedSession {
     if (this.sessions.has(spec.id)) throw new Error(`Session ${spec.id} is already started`);
-    const session = new HostedSession(spec, this, this.options.cols ?? DEFAULT_COLS, this.options.rows ?? DEFAULT_ROWS);
+    const { cols = DEFAULT_COLS, rows = DEFAULT_ROWS } = spec.covers?.size ?? this.options;
+    const session = new HostedSession(spec, this, cols, rows);
     this.sessions.set(spec.id, session);
     // Before the state says that the session is there: until then it may stay closed.
     this.noteEnding(spec.id, false);
@@ -1468,7 +1512,7 @@ export class SessionHost {
     try {
       if (spec.mode === 'exec' && spec.exec !== null) {
         const base = await Promise.resolve(this.options.loginEnv).catch(() => process.env);
-        launch = this.execLaunch(session, spec, base, spec.exec);
+        launch = this.execLaunch(session, spec, base, spec.exec, cwd);
       } else {
         const start = this.options.shellFor(spec);
         const { shell, notice } = (start instanceof Promise ? await start : start) ?? { shell: null, notice: null };
@@ -1488,7 +1532,7 @@ export class SessionHost {
   private env(session: HostedSession, spec: SessionSpec, base: Record<string, string | undefined>): Env {
     return sessionEnv({
       base,
-      sessionId: spec.id,
+      sessionId: spec.covers?.session ?? spec.id,
       workspaceId: spec.workspace,
       socket: this.options.socket,
       binDir: this.options.binDir,
@@ -1497,18 +1541,21 @@ export class SessionHost {
     });
   }
 
-  private execLaunch(session: HostedSession, spec: SessionSpec, base: Record<string, string | undefined>, command: string): Launch {
+  private execLaunch(session: HostedSession, spec: SessionSpec, base: Record<string, string | undefined>, command: string, cwd: string): Launch {
     const env = this.env(session, spec, base);
     const { file, args, program } = execPlan(command, this.platform, env);
     const readiness = { quietMs: this.readyQuietMs, fromStart: true, maxMs: this.execReadyMaxMs };
-    return { name: command, file, args, env, readiness, mapExit: this.exitMapper(program) };
+    return { name: command, file, args, env, readiness, mapExit: this.exitMapper(program, () => isMissingOnWindows(command, cwd, env)) };
   }
 
-  /** cmd.exe reports a missing program with 9009: it is reported like the POSIX shells do (127). */
-  private exitMapper(program: string | null): Launch['mapExit'] {
+  /**
+   * cmd.exe reports a missing program with 9009, or with 1 as `/c` may: it is reported like the POSIX
+   * shells do (127). `isMissing`: whether it is certainly not there, asked where the code does not tell.
+   */
+  private exitMapper(program: string | null, isMissing: () => boolean = () => false): Launch['mapExit'] {
     if (this.platform !== 'win32') return undefined;
     const missing = { code: 127, notice: program ? `mindal: command not found: ${program}\r\n` : undefined };
-    return (code) => (code === 9009 ? missing : { code });
+    return (code) => (code === 9009 || (code !== 0 && isMissing()) ? missing : { code });
   }
 
   private shellLaunch(session: HostedSession, spec: SessionSpec, shell: ShellSpec): Launch {
@@ -1570,12 +1617,14 @@ export class SessionHost {
   /**
    * The process of a session is there, or may be, and cannot be used: the session has exited and
    * shows its saved history and the reason. Its program may work on, so nothing but a close of the
-   * session ends it.
+   * session ends it. An overlay is closed by any key, and the next start does not try it again.
    */
   letAlone(session: HostedSession, found: UnreachableSession, history: string): void {
     if (session.killed) return session.goWithout(history, null, found);
-    const line = `mindal: ${found.reason}. Its program may still be running: start Mindal again to try once more, or close the session to end it.`;
-    session.goWithout(history, `\x1b[0m\r\n${line}`, found);
+    const advice = session.covers
+      ? 'Its program may still be running; closing this ends it.'
+      : 'Its program may still be running: start Mindal again to try once more, or close the session to end it.';
+    session.goWithout(history, `\x1b[0m\r\nmindal: ${found.reason}. ${advice}`, found);
     this.report('onLetAlone', session.id);
   }
 

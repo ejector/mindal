@@ -6,7 +6,7 @@
 // result object with `--json`; errors print `mindal: <message>` to stderr, or
 // `{"error": {"code", "message"}}` to stdout with `--json`.
 // Exit codes: 0 success, 1 error or timeout, 2 invalid arguments, 3 target not found or
-// ambiguous, 4 Mindal not running.
+// ambiguous, 4 Mindal not running; `overlay open --block` exits with the code of the program.
 import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { customizeBar } from '../core/bar-template-file';
@@ -14,8 +14,9 @@ import { dataDirFrom } from '../core/config-dirs';
 import { isId } from '../core/ids';
 import { barShown, barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE } from '../core/bar';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
-import { BAR_COLORS, foreignSessionMessage, isObject, MAX_TIMEOUT_MS, MindalError, RemoteError, SHUTTING_DOWN, STATUS_STATES, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
+import { BAR_COLORS, foreignSessionMessage, isObject, MAX_TIMEOUT_MS, MindalError, RemoteError, SHUTTING_DOWN, STATUS_STATES, type ErrorPayload, type EventMessage, type OverlayEnd, type Session, type SettingsState, type UserCommand, type Workspace } from '../core/protocol';
 import { hookObject, reportBar, reportStatus } from '../core/reports';
+import { exampleCommandKey } from '../core/user-commands';
 import { parseSettings, readSettingsFileOrThrow, SETTINGS, SETTINGS_FILE, settingsPath, withTerminalTheme, writeSetting } from '../core/settings';
 import { showValue } from '../core/settings-table';
 import type { EnvVars } from '../core/shell-env';
@@ -81,6 +82,10 @@ interface OptionSpec {
 interface Output {
   json: unknown;
   text: string | null;
+  /** Said on stderr, without `--json`. */
+  complaint?: string;
+  /** The code that the CLI exits with instead of 0. */
+  exitCode?: number;
 }
 
 interface Context {
@@ -186,6 +191,19 @@ export function viewTarget(given: string, js: boolean, cwd: string): { target: s
     if (!isFile) throw new UsageError(`Not a file: ${target}`, help);
   }
   return { target, js };
+}
+
+/** The absolute path of a folder given as an option, a relative one taken from `cwd`; a usage error when it is no existing folder. */
+function existingFolder(given: string, cwd: string, help: string): string {
+  const folder = resolve(cwd, given);
+  let isFolder: boolean;
+  try {
+    isFolder = statSync(folder).isDirectory();
+  } catch {
+    throw new UsageError(`Folder not found: ${folder}`, help);
+  }
+  if (!isFolder) throw new UsageError(`Not a folder: ${folder}`, help);
+  return folder;
 }
 
 function silent(json: unknown): Output {
@@ -902,12 +920,91 @@ export const COMMANDS: Command[] = [
     },
   },
   {
+    noun: 'overlay',
+    verb: 'open',
+    summary: "Run a program over a session's terminal and be back at that terminal when it ends",
+    usage: 'mindal overlay open <s> <command> [--workspace <W>] [--cwd <dir>] [--wait | --block] [--json]',
+    details: [
+      "The program gets a terminal of its own that covers the session's terminal in the window (only",
+      'its pane in a split), and the keyboard while the session is the one in use. What runs in the',
+      'session goes on underneath. The overlay closes when its program ends, or earlier by Close',
+      'Session (with its pane focused), `mindal overlay close`, the end of the session or of Mindal,',
+      'which end the program too. A program that could not be started (e.g. a mistyped name) keeps',
+      'its message on the screen until a key is pressed, except with --block.',
+      '<command> is one argument, a command line as for `session new --exec`: /bin/sh runs it (cmd.exe',
+      'on Windows), so &&, pipes and variables work and the aliases of your shell do not. It runs in',
+      "the session's current folder, which may be another one than yours: give --cwd for a folder of",
+      'your own. A --cwd that is not an existing folder is an error (exit 2).',
+      'A session has one overlay: opening another while its program runs is an error (exit 1); one that',
+      'only waits for a key is replaced. The window selection does not change: over a session that is',
+      'not shown, the overlay is seen when the user goes there. Prints the ID of the overlay (with',
+      '--json, the session with its `overlay`).',
+      '',
+      "With --block the command returns when the overlay is closed and exits with the program's exit",
+      'code (127: not found). There is no time limit: a program that needs the user runs until they',
+      'come to that session. An overlay whose program could not be started closes at once too, without',
+      'its message. The command prints nothing, as the output of the program is on its own screen;',
+      'with --json {"exitCode": N, "closed": false}. An overlay that was closed before its program',
+      'ended gives exit code 1 and a message, with --json {"exitCode": null, "closed": true}. When',
+      'Mindal quits meanwhile, the exit code is 4. Interrupting the command leaves the overlay open.',
+      "The exit codes 1 to 4 can be the program's or Mindal's own: Mindal's come with a message on",
+      'stderr that starts with `mindal:`, or with --json with `error` or `"closed": true`.',
+      ...SESSION_REF_DETAILS,
+    ],
+    args: [SESSION_ARG, { name: 'command', help: 'the command line to run, as one argument' }],
+    options: [
+      SESSION_WORKSPACE,
+      { name: 'cwd', value: 'dir', help: "the folder to run it in, a relative one taken from yours (default: the session's current folder)" },
+      { name: 'wait', help: 'keep the last screen with the exit code after the program ends, until a key is pressed' },
+      { name: 'block', help: 'wait until the program ends and exit with its exit code' },
+    ],
+    run: async (ctx) => {
+      const help = 'mindal overlay open';
+      const command = ctx.args.command!;
+      if (command.trim() === '') throw new UsageError('<command> needs a command line', help);
+      const wait = ctx.options.wait === true;
+      const block = ctx.options.block === true;
+      if (wait && block) throw new UsageError('Give either --wait or --block, not both', help);
+      const params: Record<string, unknown> = { ...sessionRef(ctx), command };
+      const cwd = stringOption(ctx, 'cwd');
+      if (cwd !== undefined) params.cwd = existingFolder(cwd, ctx.cwd, help);
+      if (wait) params.wait = true;
+      if (!block) {
+        const session = (await ctx.call('overlay.open', params)) as Session;
+        return { json: session, text: session.overlay?.id ?? null };
+      }
+      let end: OverlayEnd;
+      try {
+        end = (await ctx.call('overlay.open', { ...params, block })) as OverlayEnd;
+      } catch (error) {
+        // 1 would read as an overlay that the user closed.
+        throw hasGone(error) && !(error instanceof NotRunningError) ? new NotRunningError('it ended before there was an exit code to give') : error;
+      }
+      if (end.closed) return { json: end, text: null, complaint: 'The overlay was closed before its program ended', exitCode: EXIT.error };
+      return { json: end, text: null, exitCode: end.exitCode ?? EXIT.error };
+    },
+  },
+  {
+    noun: 'overlay',
+    verb: 'close',
+    summary: "Close a session's overlay and end its program",
+    details: [
+      'Ends the program of the overlay with everything it started; the session stays. Succeeds also',
+      'when the session has no overlay (its program may have ended). Prints nothing (with --json, the',
+      'overlay after the close: null).',
+      ...SESSION_REF_DETAILS,
+    ],
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE],
+    run: async (ctx) => silent(((await ctx.call('overlay.close', sessionRef(ctx))) as Session).overlay),
+  },
+  {
     noun: 'events',
     verb: '',
     summary: 'Print events as JSON lines until interrupted',
     details: [
       'Each line is {"event": "<name>", "data": <the workspace or session after the change>};',
-      'settings.changed (without --workspace) carries {"values", "errors"} of settings.yaml.',
+      'settings.changed (without --workspace) carries {"values", "errors", "commands"} of settings.yaml.',
     ],
     args: [],
     options: [{ name: 'workspace', value: 'W', help: 'only the events of this workspace (ID or name)' }],
@@ -929,6 +1026,20 @@ export const COMMANDS: Command[] = [
       'file with the defaults and comments at its first start and applies saved changes at once.',
       "Change one with 'mindal settings set <key> <value>'. Works without a running Mindal.",
       '',
+      "Also lists the user's own commands: programs that open over the selected session, by a key",
+      'or in the Commands menu. They are written into the file by hand:',
+      '',
+      '  commands:',
+      '    - name: Lazygit',
+      `      key: ${exampleCommandKey(process.platform)}`,
+      '      run: lazygit',
+      '    - name: Tests',
+      '      run: npm test',
+      '      wait: true',
+      '',
+      '`name` and `run` (a command line) are required. `key` is modifiers (Cmd, on macOS only, Ctrl,',
+      'Alt, Shift) and a key; `wait: true` keeps the output until a key is pressed.',
+      '',
       'Settings:',
       ...SETTINGS.map((spec) => `  ${spec.key.padEnd(KEY_WIDTH)} ${spec.comment} (default ${showValue(spec.default)})`),
     ],
@@ -938,7 +1049,7 @@ export const COMMANDS: Command[] = [
       const dataDir = dataDirFrom(ctx.env, ctx.cwd);
       const path = settingsPath(dataDir);
       const { text, state } = readSettingsFile(dataDir);
-      return { json: { path, values: state.values, errors: state.errors }, text: settingsReport(path, text === null, state) };
+      return { json: { path, values: state.values, errors: state.errors, commands: state.commands }, text: settingsReport(path, text === null, state) };
     },
   },
   {
@@ -948,6 +1059,7 @@ export const COMMANDS: Command[] = [
     details: [
       `Writes <value> for <key> into <data folder>/${SETTINGS_FILE} (created from the default when`,
       "missing), keeping the file's comments and other keys; a running Mindal applies it at once.",
+      'The list `commands` is edited by hand and stays as it is.',
       'An unknown key or a wrong value is refused, and so is a file whose YAML does not parse: it',
       'is left as it is. Works without a running Mindal.',
       '',
@@ -977,7 +1089,7 @@ export const COMMANDS: Command[] = [
         throw error;
       }
       const lines = [`${ctx.args.key} set in ${path}`, ...state.errors];
-      return { json: { path, values: state.values, errors: state.errors }, text: lines.join('\n') };
+      return { json: { path, values: state.values, errors: state.errors, commands: state.commands }, text: lines.join('\n') };
     },
   },
   {
@@ -1041,12 +1153,19 @@ function readSettingsFile(dataDir: string): { text: string | null; state: Settin
   return { text, state: withTerminalTheme(dataDir, parseSettings(text ?? '')) };
 }
 
-/** `mindal settings`' text: the path, each setting's value, default and range, the problems. */
+/** One of the user's commands in `mindal settings`' text: `Lazygit: lazygit  (key Cmd+G)`; of several lines the first, without control characters. */
+function commandReport({ name, key, run, wait }: UserCommand): string {
+  const [first, ...more] = run.split(/\r?\n/);
+  return `  ${name}: ${first!.replace(/[\p{Cc}\u2028\u2029]/gu, ' ')}${more.length > 0 ? ' …' : ''}  (${key === null ? 'no key' : `key ${key}`}${wait ? ', wait' : ''})`;
+}
+
+/** `mindal settings`' text: the path, each setting's value, default and range, the user's commands, the problems. */
 function settingsReport(path: string, missing: boolean, state: SettingsState): string {
   const lines = [`Settings: ${path}${missing ? ' (not there yet: the defaults)' : ''}`];
   for (const spec of SETTINGS) {
     lines.push(`  ${`${spec.key}:`.padEnd(KEY_WIDTH + 1)} ${showValue(spec.get(state.values))}  (default ${showValue(spec.default)}, ${spec.range})`);
   }
+  if (state.commands.length > 0) lines.push('Commands:', ...state.commands.map(commandReport));
   if (state.errors.length > 0) lines.push('Problems:', ...state.errors.map((e) => `  ${e}`));
   return lines.join('\n');
 }
@@ -1107,7 +1226,7 @@ export function mainHelp(): string {
     'Every command takes --json (machine-readable output) and --help.',
     '',
     'Exit codes: 0 success, 1 error or timeout, 2 invalid arguments, 3 target not found or',
-    'ambiguous, 4 Mindal is not running.',
+    'ambiguous, 4 Mindal is not running. `overlay open --block` exits with the code of its program.',
   ].join('\n');
 }
 
@@ -1287,8 +1406,11 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       connection,
     });
     if (parsed.json) io.stdout(`${JSON.stringify(output.json ?? null)}\n`);
-    else if (output.text !== null) io.stdout(`${output.text}\n`);
-    return EXIT.ok;
+    else {
+      if (output.text !== null) io.stdout(`${output.text}\n`);
+      if (output.complaint) io.stderr(`mindal: ${output.complaint}\n`);
+    }
+    return output.exitCode ?? EXIT.ok;
   } catch (error) {
     if (error instanceof UsageError && error.json) json = true;
     const payload = errorPayload(error);

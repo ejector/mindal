@@ -1080,6 +1080,7 @@ describe('mindal CLI without a running Mindal', () => {
       path,
       values: { ...defaultSettings(), bar: { height: 28, 'font-size': 16, color: '#d4d4d4' } },
       errors: [],
+      commands: [],
     });
     expect(readFileSync(path, 'utf8')).toBe(DEFAULT_SETTINGS_TEXT.replace('font-size: 12', 'font-size: 16'));
     expect(await ok(['settings', 'set', 'bar.color', '#FFFFFF'], { env: senv })).toBe(`bar.color set in ${path}`);
@@ -1087,6 +1088,7 @@ describe('mindal CLI without a running Mindal', () => {
       path,
       values: { ...defaultSettings(), bar: { height: 28, 'font-size': 16, color: '#ffffff' } },
       errors: [],
+      commands: [],
     });
     expect(readFileSync(path, 'utf8')).toContain('# session bar text colour');
 
@@ -1151,6 +1153,67 @@ describe('mindal CLI without a running Mindal', () => {
     const shown = await cli(['settings'], { env: senv });
     expect(shown.code).toBe(0);
     expect(shown.stdout).toContain('Problems:\n  settings.yaml: All mapping items must start at the same column at line 3, column 1; the defaults are used');
+  });
+
+  it("lists the user's commands and what is wrong with them, and leaves them as they are in settings set", async () => {
+    const settingsDir = join(root, 'settings-commands');
+    const path = join(settingsDir, 'settings.yaml');
+    const senv = { MINDAL_DATA_DIR: settingsDir };
+    const mac = process.platform === 'darwin';
+    mkdirSync(settingsDir);
+    const file = [
+      '# mine',
+      'commands:',
+      '  -  name:  Lazygit    # git',
+      '     key:   Ctrl+G',
+      '     run:   lazygit',
+      '  # the tests',
+      '  -  name: Tests',
+      `     key: ${mac ? 'Cmd+T' : 'Ctrl+Shift+T'}`,
+      `     run: npm test -- ${'--project unit '.repeat(12)}`,
+      '     wait:  true',
+      '  -  name: Script',
+      '     run: |',
+      '       echo\tone',
+      '       echo two',
+      '  -  run: htop',
+      '',
+      '',
+    ].join('\n');
+    writeFileSync(path, file);
+    const taken = `settings.yaml: command "Tests": ${mac ? 'Cmd+T' : 'Ctrl+Shift+T'} is a key of Mindal itself; the command has no key`;
+    const nameless = 'settings.yaml: commands[4]: no name; it is left out';
+    const shown = await ok(['settings'], { env: senv });
+    expect(shown.slice(shown.indexOf('Commands:'))).toBe(
+      [
+        'Commands:',
+        '  Lazygit: lazygit  (key Ctrl+G)',
+        `  Tests: ${`npm test -- ${'--project unit '.repeat(12)}`.trim()}  (no key, wait)`,
+        '  Script: echo one …  (no key)',
+        'Problems:',
+        `  ${taken}`,
+        `  ${nameless}`,
+      ].join('\n'),
+    );
+    expect(await json(['settings'], { env: senv })).toMatchObject({
+      errors: [taken, nameless],
+      commands: [
+        { name: 'Lazygit', key: 'Ctrl+G', run: 'lazygit', wait: false },
+        { name: 'Tests', key: null, wait: true },
+        { name: 'Script', key: null, run: 'echo\tone\necho two', wait: false },
+      ],
+    });
+
+    // A section that is not there yet, a setting added to it, and a value changed: every other byte stays.
+    expect(await ok(['settings', 'set', 'bar.height', '30'], { env: senv })).toBe(`bar.height set in ${path}\n${taken}\n${nameless}`);
+    expect(readFileSync(path, 'utf8')).toBe(`${file}bar:\n  height: 30\n`);
+    await ok(['settings', 'set', 'bar.font-size', '14'], { env: senv });
+    await ok(['settings', 'set', 'bar.height', '31'], { env: senv });
+    expect(readFileSync(path, 'utf8')).toBe(`${file}bar:\n  height: 31\n  font-size: 14\n`);
+    // The list itself is edited by hand.
+    expect(await cli(['settings', 'set', 'commands', '[]'], { env: senv })).toMatchObject({ code: 2, stderr: expect.stringContaining('Unknown setting: commands') });
+    const help = await ok(['settings', '--help'], { env: senv });
+    expect(help).toContain(`      key: ${mac ? 'Cmd+G' : 'Ctrl+Shift+G'}\n`);
   });
 
   it('names a missing or broken theme file in settings set and settings', async () => {

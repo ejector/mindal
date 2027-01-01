@@ -8,6 +8,7 @@ import {
   BADGE_CHANNEL,
   EVENT_CHANNEL,
   INVOKE_CHANNEL,
+  MENU_CHANNEL,
   OUTPUT_CHANNEL,
   SELECT_CHANNEL,
   terminalBackgroundArg,
@@ -48,6 +49,7 @@ const api: MindalApi = {
     listen<AppCommand>(COMMAND_CHANNEL, (command) => {
       if (isAppCommand(command)) listener(command);
     }),
+  onMenu: (listener) => listen<void>(MENU_CHANNEL, () => listener()),
   onWindowState: (listener) =>
     listen<WindowStateMessage>(WINDOW_STATE_CHANNEL, (state) => {
       if (state && typeof state === 'object' && typeof state.fullScreen === 'boolean') {

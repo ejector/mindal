@@ -66,6 +66,12 @@ describe('lifecycle', () => {
       });
     });
 
+    it('says that open overlays are closed, but does not ask because of them', () => {
+      const { detail, ...rest } = quitQuestion(TWO)!;
+      expect(quitQuestion(TWO, true)).toEqual({ ...rest, detail: `${detail}\n\nOpen overlays are closed in both cases, and their programs end.` });
+      expect(quitQuestion([], true)).toBeNull();
+    });
+
     it('names a few of many programs, and cuts long names', () => {
       const many = (count: number) => Array.from({ length: count }, (_, i) => ({ session: `agent-${i + 1}`, program: 'claude' }));
       expect(programs(many(4))).toBe(

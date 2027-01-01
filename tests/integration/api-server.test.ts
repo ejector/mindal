@@ -487,12 +487,35 @@ describe.runIf(posix)('API server (real socket, real hosts)', () => {
     expect(await client.call('app.ping')).toEqual({ pong: true });
   });
 
+  it('tells who opens an overlay with `block` that the client has left', async () => {
+    const api = await ApiServer.listen({ dataDir: newDataDir() });
+    const asked = new Promise<{ params: unknown; signal: AbortSignal }>((resolve) => {
+      api.serve({
+        model: new Model({ defaultCwd: home }),
+        dispatch: async (method) => ({ method }),
+        openOverlayAndWait: (params, signal) => {
+          resolve({ params, signal });
+          return new Promise(() => {});
+        },
+      });
+    });
+    const client = await Client.connect(api.socketPath);
+    expect(await client.call('overlay.open', { session: 's_1' })).toEqual({ method: 'overlay.open' });
+    void client.request('overlay.open', { session: 's_1', block: true });
+    const { params, signal } = await asked;
+    expect(params).toEqual({ session: 's_1', block: true });
+    const left = new Promise((resolve) => signal.addEventListener('abort', resolve));
+    client.close();
+    await left;
+    await api.close();
+  });
+
   it('lets requests sent before the core serves wait for it, or answers them "shutting down" if it never does', async () => {
     const api = await ApiServer.listen({ dataDir: newDataDir() });
     const early = await Client.connect(api.socketPath);
     const ping = early.request('app.ping');
     expect(await pendingAfter(ping, 100)).toBe(true);
-    api.serve({ model: new Model({ defaultCwd: home }), dispatch: async (method) => ({ method }) });
+    api.serve({ model: new Model({ defaultCwd: home }), dispatch: async (method) => ({ method }), openOverlayAndWait: async () => ({ exitCode: 0, closed: false }) });
     expect(await ping).toEqual({ id: 1, result: { method: 'app.ping' } });
     await api.close();
 

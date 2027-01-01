@@ -25,7 +25,9 @@ import { pathToFileURL } from 'node:url';
 import { expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import {
+  CLOSE_SESSION,
   expectTerminalText,
+  frameFocused,
   knownViewer,
   launchApp,
   mac,
@@ -37,6 +39,7 @@ import {
   repoRoot,
   screenshot,
   selectedSession,
+  sendKey,
   sessionRow,
   shownPanes,
   tempDir,
@@ -133,27 +136,8 @@ function rgb(hex: string): string {
   return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
 }
 
-/** A key sent from main (`webContents.sendInputEvent`), as the OS's would come: it reaches the focused frame. */
-function sendKey(app: ElectronApplication, key: { keyCode: string; modifiers: string[] }): Promise<void> {
-  return app.evaluate(({ BrowserWindow }, { keyCode, mods }) => {
-    const contents = BrowserWindow.getAllWindows()[0]!.webContents;
-    const modifiers = mods as Electron.KeyboardInputEvent['modifiers'];
-    contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
-    contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
-  }, { keyCode: key.keyCode, mods: key.modifiers });
-}
-
-/** Close Session and Next Session as `sendInputEvent` takes them on this OS. */
-const CLOSE_SESSION = mac ? { keyCode: 'W', modifiers: ['meta'] } : { keyCode: 'W', modifiers: ['control', 'shift'] };
+/** Next Session as `sendInputEvent` takes it on this OS. */
 const NEXT_SESSION = mac ? { keyCode: ']', modifiers: ['meta', 'shift'] } : { keyCode: 'Tab', modifiers: ['control'] };
-
-/** Whether main sees a viewer frame (a frame but the app page's own) with the keyboard focus. */
-function frameFocused(app: ElectronApplication): Promise<boolean> {
-  return app.evaluate(({ BrowserWindow }) => {
-    const frame = BrowserWindow.getAllWindows()[0]!.webContents.focusedFrame;
-    return frame !== null && frame.parent !== null;
-  });
-}
 
 /** Replaces `shell.openExternal` in main: the URLs it is asked to open are recorded instead. */
 function recordExternalOpens(app: ElectronApplication): Promise<void> {

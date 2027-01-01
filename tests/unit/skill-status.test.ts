@@ -54,6 +54,7 @@ describe("the skill's statuses section", () => {
       split: null,
       splitPlace: null,
       viewer: null,
+      overlay: null,
     };
     const table = formatSessions([session], new Map([['w_1', 'demo']]));
     expect(table).toContain('working: reading the parser');

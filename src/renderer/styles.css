@@ -230,6 +230,7 @@ body {
 /* The page menu's open list, below its top-level item. */
 .titlebar-dropdown {
   min-width: 220px;
+  max-width: calc(100vw - 8px);
   max-height: calc(100vh - var(--titlebar-height) - 8px);
 }
 
@@ -271,6 +272,8 @@ body {
 
 .menu-label {
   flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .menu-accelerator {
@@ -940,6 +943,20 @@ body.pane-resizing * {
 .viewer[data-kind='html'] .viewer-frame,
 .viewer[data-kind='url'] .viewer-frame {
   background: #fff;
+}
+
+/* What runs over a session (an overlay): a terminal of its own over the session's terminal and
+   viewer, under the focused pane's outline. */
+.overlay {
+  grid-row: 1;
+  grid-column: 1;
+  z-index: 15;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  background: var(--terminal-bg);
 }
 
 /* A pane's session bar: its session's items in one line under its terminal, left-aligned and

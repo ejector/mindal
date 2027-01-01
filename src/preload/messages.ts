@@ -48,6 +48,14 @@ export const UNLOCK_KEY = '\r';
  */
 export const FOCUS_REPORTS: readonly string[] = ['\x1b[I', '\x1b[O'];
 
+/** Mouse reports: X10/normal (`ESC [ M` + 3 bytes) or SGR (`ESC [ <` b;x;y `M`/`m`). */
+const MOUSE_REPORTS = /^(\x1b\[(M[\s\S]{3}|<\d+;\d+;\d+[Mm]))+$/;
+
+/** Whether input is what the terminal reports by itself (the focus, the mouse), not what the user types. */
+export function isReport(data: string): boolean {
+  return FOCUS_REPORTS.includes(data) || MOUSE_REPORTS.test(data);
+}
+
 /** A reply to `invoke`: errors travel as data, so their code survives IPC. */
 export type InvokeReply = { result: unknown } | { error: ErrorPayload };
 
@@ -114,6 +122,9 @@ export const TRAFFIC_LIGHT_GAP = TRAFFIC_LIGHT_X + 52 + 14;
  * installed menu (`pageMenu()` in `src/main/menu.ts`), so the two cannot drift.
  */
 export type PageMenu = PageMenuTop[];
+
+/** Main → renderer, without data: another app menu was installed (the user's commands changed); the page asks for `app.menu` again. */
+export const MENU_CHANNEL = 'mindal:menu';
 
 /** A top-level menu: `File`, `Edit`… */
 export interface PageMenuTop {

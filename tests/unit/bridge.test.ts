@@ -89,11 +89,12 @@ describe('WindowBridge', () => {
   it('carries the app settings in the window state and forwards settings.changed when settings.yaml changes', async () => {
     const { bridge, events, core } = await setup();
     const state = (await bridge.invoke('app.state', undefined)) as WindowState;
-    expect(state.settings).toEqual({ values: defaultSettings(), errors: [], terminalTheme: DARK_THEME });
+    expect(state.settings).toEqual({ values: defaultSettings(), errors: [], commands: [], terminalTheme: DARK_THEME });
     writeFileSync(join(core.dataDir, 'settings.yaml'), 'bar:\n  height: 40\n  font-size: 99\n');
     const expected = {
       values: { ...defaultSettings(), bar: { height: 40, 'font-size': 12, color: '#d4d4d4' } },
       errors: ['settings.yaml: bar.font-size must be a whole number from 9 to 20; 12 is used'],
+      commands: [],
       terminalTheme: DARK_THEME,
     };
     // The last one: the file's creation at the start may still bring an earlier settings.changed.
@@ -671,6 +672,112 @@ describe('WindowBridge', () => {
     program.output('after reset');
     bridge.flush();
     expect(output).toEqual([]);
+  });
+
+  describe('an overlay', () => {
+    async function covered() {
+      const s = await setup();
+      const open = async (params: Record<string, unknown> = {}) => {
+        const { overlay } = (await s.bridge.invoke('overlay.open', { session: s.session.id, command: 'lazygit', ...params })) as Session;
+        await s.core.host.get(overlay!.id)!.whenSpawned();
+        return { id: overlay!.id, program: s.backend.processOf(overlay!.id)! };
+      };
+      return { ...s, shell: s.program, open, ...(await open()) };
+    }
+
+    it("opens with one of the user's commands (app.runCommand): its command line and wait from the settings in use, in the session's folder", async () => {
+      const { core, backend, bridge, session, root } = await setup();
+      const command = { name: 'Tests', key: null, run: 'npm test', wait: true };
+      core.model.setSettings({ ...core.settings(), commands: [command] });
+      core.model.setCwd(session.id, root);
+      expect(await bridge.invoke('app.runCommand', { name: 'Tests', session: session.id })).toMatchObject({
+        id: session.id,
+        overlay: { command: 'npm test', name: 'Tests', wait: true, state: 'running' },
+      });
+      const { id } = core.model.getSession(session.id)!.overlay!;
+      await core.host.get(id)!.whenSpawned();
+      expect(backend.last().start.cwd).toBe(root);
+      // Its program still runs.
+      await expect(bridge.invoke('app.runCommand', { name: 'Tests', session: session.id })).rejects.toMatchObject({ code: 'busy', message: expect.stringContaining('Tests') });
+      await expect(bridge.invoke('app.runCommand', { name: 'Gone', session: session.id })).rejects.toMatchObject({ code: 'not_found', message: 'No command "Gone" in settings.yaml' });
+      await expect(bridge.invoke('app.runCommand', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params' });
+      await expect(bridge.invoke('app.runCommand', { name: 'Tests' })).rejects.toMatchObject({ code: 'invalid_params' });
+      expect(core.model.getSession(session.id)!.overlay!.id).toBe(id);
+    });
+
+    it('is attached, resized and typed into by its own ID, and the session under it hears nothing of that', async () => {
+      const { core, bridge, output, session, shell, id, program } = await covered();
+      await program.output('status');
+      expect(await bridge.invoke('session.snapshot', { session: id })).toMatchObject({ data: expect.stringContaining('status'), cols: 120, rows: 30 });
+      expect(bridge.attachedSessions()).toEqual([id]);
+      await program.output('more');
+      bridge.flush();
+      expect(dataMessages(output)).toMatchObject([{ session: id, data: 'more' }]);
+      bridge.ack(id, 4);
+
+      await bridge.invoke('session.resize', { session: id, cols: 90, rows: 20 });
+      await bridge.invoke('session.input', { session: id, data: 'q' });
+      await bridge.invoke('session.input', { session: id, data: '\x1b[M \xa1\xff', binary: true });
+      await core.host.get(id)!.readText();
+      expect(program.sizes).toEqual([[90, 20]]);
+      expect(program.written).toEqual(['q', Buffer.from([0x1b, 0x5b, 0x4d, 0x20, 0xa1, 0xff])]);
+      expect(shell.written).toEqual([]);
+      expect(shell.sizes).toEqual([]);
+      expect(core.host.get(session.id)).toMatchObject({ cols: 120, rows: 30 });
+    });
+
+    it('takes what is typed over a locked session, and Enter there does not unlock it', async () => {
+      const { core, backend, bridge, session, open } = await covered();
+      const worker = (await bridge.invoke('session.create', { workspace: 'default', owner: session.id })) as Session;
+      expect(worker.userInput).toBe('locked');
+      await core.host.get(worker.id)!.whenSpawned();
+      const { id, program } = await open({ session: worker.id });
+      await bridge.invoke('session.input', { session: id, data: 'y' });
+      await bridge.invoke('session.input', { session: id, data: '\r' });
+      expect(program.written).toEqual(['y', '\r']);
+      expect(backend.processOf(worker.id)!.written).toEqual([]);
+      expect(core.model.getSession(worker.id)!.userInput).toBe('locked');
+    });
+
+    it('counts keys and pastes as typing, not what the terminal reports: a program that is not found keeps its message', async () => {
+      const { core, bridge, session, id, program, open } = await covered();
+      for (const data of ['\x1b[I', '\x1b[<35;10;5M', '\x1b[<0;1;1m']) await bridge.invoke('session.input', { session: id, data });
+      await bridge.invoke('session.input', { session: id, data: '\x1b[M !!', binary: true });
+      await program.exit(127);
+      expect(core.model.getSession(session.id)!.overlay).toMatchObject({ id, state: 'exited', exitCode: 127 });
+      const next = await open();
+      await bridge.invoke('session.input', { session: next.id, data: 'x' });
+      await next.program.exit(127);
+      expect(core.model.getSession(session.id)!.overlay).toBeNull();
+    });
+
+    it('is detached when it ends, is replaced or closes with its session; the session stays attached', async () => {
+      const { bridge, session, id, program, open } = await covered();
+      await bridge.invoke('session.snapshot', { session: session.id });
+      await bridge.invoke('session.snapshot', { session: id });
+      await program.exit(0);
+      expect(bridge.attachedSessions()).toEqual([session.id]);
+      for (const [method, params] of [['session.snapshot', {}], ['session.resize', { cols: 80, rows: 24 }], ['session.input', { data: 'x' }]] as const) {
+        await expect(bridge.invoke(method, { session: id, ...params })).rejects.toMatchObject({ code: 'not_found', message: `Overlay not found: ${id}` });
+      }
+
+      const waiting = await open({ wait: true });
+      await bridge.invoke('session.snapshot', { session: waiting.id });
+      await waiting.program.exit(0);
+      // Its last screen waits for a key: a reloaded window can still ask for it.
+      expect(bridge.attachedSessions()).toEqual([session.id, waiting.id]);
+      expect(await bridge.invoke('session.snapshot', { session: waiting.id })).toMatchObject({ data: expect.stringContaining('Press any key to close') });
+      const next = await open();
+      expect(bridge.attachedSessions()).toEqual([session.id]);
+
+      const other = (await bridge.invoke('session.create', { workspace: 'default' })) as Session;
+      await bridge.invoke('session.snapshot', { session: other.id });
+      // It fails before the close is answered.
+      const closing = expect(bridge.invoke('session.snapshot', { session: next.id })).rejects.toMatchObject({ code: 'not_found' });
+      await bridge.invoke('session.close', { session: session.id });
+      await closing;
+      expect(bridge.attachedSessions()).toEqual([other.id]);
+    });
   });
 
   it('fails a snapshot still being taken when its session closes or the window reloads', async () => {

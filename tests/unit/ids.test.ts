@@ -29,5 +29,7 @@ describe('isId', () => {
     expect(isId('s', 'shell')).toBe(false);
     expect(isId('s', 's_')).toBe(false);
     expect(isId('ws', 'ws_k3f9')).toBe(true);
+    expect(isId('ov', newId('ov'))).toBe(true);
+    expect(isId('s', 'ov_a1b2')).toBe(false);
   });
 });

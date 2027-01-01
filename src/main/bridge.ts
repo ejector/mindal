@@ -6,9 +6,10 @@
 //   `session.resize`, `session.input`, `workspace.new` (folder picker), `app.claudeSessions`
 //   (the folder's recent Claude sessions and where each is open), `app.resumeClaude` (switch,
 //   or type `claude --resume` / `claude attach` in the background after the session is chosen),
-//   `app.newClaude` (type `claude` the same way) and `app.splitSession` (a shell session beside a
-//   session, in a split with it). `session.input` honours the agent lock: a locked session drops
-//   the user's input (focus reports aside), and Enter unlocks it. `app.state` carries the app's
+//   `app.newClaude` (type `claude` the same way), `app.splitSession` (a shell session beside a
+//   session, in a split with it) and `app.runCommand` (one of the user's own `commands` over a session). `session.input` honours the agent lock: a locked session drops
+//   the user's input (focus reports aside), and Enter unlocks it. These three take an overlay's
+//   ID (`ov_…`) in place of a session's: its own terminal, which no lock concerns. `app.state` carries the app's
 //   notice (a corrupted state was reset) until the user dismisses it in any window, and the app
 //   settings in use. `app.openLink` opens an http(s) or mailto link (a terminal hyperlink) with
 //   the system's handler. For the title bar: `app.menu` (the page's description of the app menu,
@@ -50,6 +51,7 @@ import { pathToFileURL } from 'node:url';
 import type { Core } from '../core/core';
 import { ensureSettingsFile, settingsPath, settingsProblems, themeNames, writeSetting } from '../core/settings';
 import { isClaudeSessionId } from '../core/claude-id';
+import { isId } from '../core/ids';
 import type { Params } from '../core/model';
 import { nameProblem } from '../core/model';
 import {
@@ -57,6 +59,7 @@ import {
   type ClaudeSessionOffer,
   type EventMessage,
   type EventName,
+  type OverlayId,
   type Session,
   type SessionId,
   type Workspace,
@@ -76,6 +79,7 @@ import {
 } from './lifecycle';
 import {
   FOCUS_REPORTS,
+  isReport,
   UNLOCK_KEY,
   type OutputMessage,
   type PageMenu,
@@ -160,7 +164,7 @@ interface Chunk {
   data: string;
 }
 
-/** A session the window has attached: its output is numbered and sent. */
+/** A session or an overlay the window has attached: its output is numbered and sent. */
 interface Attachment {
   hosted: HostedSession;
   unsubscribe: () => void;
@@ -294,7 +298,7 @@ async function browserPage(path: string): Promise<boolean> {
 export class WindowBridge {
   private readonly core: BridgeOptions['core'];
   private readonly options: BridgeOptions;
-  private readonly attached = new Map<SessionId, Attachment>();
+  private readonly attached = new Map<SessionId | OverlayId, Attachment>();
   private readonly unsubscribeModel: () => void;
   private flushTimer: NodeJS.Timeout | null = null;
   /** When output was last sent (`performance.now()`). */
@@ -349,6 +353,8 @@ export class WindowBridge {
         return this.newClaude(params);
       case 'app.splitSession':
         return this.splitSession(params);
+      case 'app.runCommand':
+        return this.runCommand(params);
       case 'session.snapshot':
         return this.snapshot(params);
       case 'session.resize':
@@ -391,7 +397,7 @@ export class WindowBridge {
    * batches written since its latest snapshot request, and IPC delivers an ack sent before that
    * request ahead of it, so a snapshot can restart the count at 0.
    */
-  ack(session: SessionId, chars: number): void {
+  ack(session: SessionId | OverlayId, chars: number): void {
     const a = this.attached.get(session);
     if (!a || !Number.isFinite(chars) || chars <= 0) return;
     a.unacked = Math.max(0, a.unacked - chars);
@@ -413,8 +419,8 @@ export class WindowBridge {
     this.unsubscribeModel();
   }
 
-  /** Attached sessions (tests). */
-  attachedSessions(): SessionId[] {
+  /** Attached sessions and overlays (tests). */
+  attachedSessions(): Array<SessionId | OverlayId> {
     return [...this.attached.keys()];
   }
 
@@ -433,13 +439,28 @@ export class WindowBridge {
     return hosted;
   }
 
+  /** The overlay that a request of its terminal names in place of a session, or null when it names a session. */
+  private overlay(params: Params): HostedSession | null {
+    const id = params?.session;
+    if (typeof id !== 'string' || !isId('ov', id)) return null;
+    const hosted = this.core.host.get(id);
+    if (!hosted) throw new MindalError('not_found', `Overlay not found: ${id}`);
+    return hosted;
+  }
+
+  /** The terminal of the session or the overlay that a request names. */
+  private terminal(params: Params): HostedSession {
+    return this.overlay(params) ?? this.hostedSession(this.core.model.resolveSession(params));
+  }
+
   /**
-   * The session's screen as output for an empty terminal, with the number of the last output chunk
-   * it contains. Starts sending the session's output to the window.
+   * The screen of a session or an overlay as output for an empty terminal, with the number of the
+   * last output chunk it contains. Starts sending its output to the window.
    */
   private async snapshot(params: Params): Promise<SnapshotResult> {
-    const session = this.core.model.resolveSession(params);
-    const a = this.attach(session.id, this.hostedSession(session));
+    const hosted = this.terminal(params);
+    const { id } = hosted;
+    const a = this.attach(hosted);
     clearTimeout(a.retry);
     // Everything received until the answer is in the snapshot: it is dropped instead of sent.
     a.pending = [];
@@ -451,10 +472,10 @@ export class WindowBridge {
       return { ...plain, seq: a.seq };
     }
     a.resyncing = true;
-    // A session closed or a window reloaded before the answer: the request fails at once.
+    // Closed, or the window reloaded, before the answer: the request fails at once.
     let cancel = (): void => {};
     const cancelled = new Promise<never>((_resolve, reject) => {
-      cancel = () => reject(new MindalError('not_found', `Session ${session.id} was closed or detached`));
+      cancel = () => reject(new MindalError('not_found', `${id} was closed or detached`));
     });
     a.cancels.add(cancel);
     try {
@@ -469,14 +490,15 @@ export class WindowBridge {
       // Another one that is still being taken makes it needless.
       if (a.cancels.delete(cancel) && a.cancels.size === 0) {
         clearTimeout(a.retry);
-        a.retry = setTimeout(() => this.attached.get(session.id) === a && this.resync(a), SNAPSHOT_RETRY_MS);
+        a.retry = setTimeout(() => this.attached.get(id) === a && this.resync(a), SNAPSHOT_RETRY_MS);
       }
       throw error;
     }
   }
 
-  /** The session's attachment: from here on its output is numbered. */
-  private attach(id: SessionId, hosted: HostedSession): Attachment {
+  /** The attachment of a session or an overlay: from here on its output is numbered. */
+  private attach(hosted: HostedSession): Attachment {
+    const { id } = hosted;
     const present = this.attached.get(id);
     if (present?.hosted === hosted) return present;
     if (present) detach(present);
@@ -584,8 +606,7 @@ export class WindowBridge {
   }
 
   private resize(params: Params): { ok: true } {
-    const session = this.core.model.resolveSession(params);
-    this.hostedSession(session).resize(requiredNumber(params, 'cols'), requiredNumber(params, 'rows'));
+    this.terminal(params).resize(requiredNumber(params, 'cols'), requiredNumber(params, 'rows'));
     return { ok: true };
   }
 
@@ -594,23 +615,25 @@ export class WindowBridge {
    * session the input is dropped, except Enter, which unlocks the session and is not sent either,
    * and focus reports, which the terminal sends (a program tracking focus stays right). `binary`
    * input (xterm.js `onBinary`: X10 mouse reports) is one byte per character, written as such.
+   * An overlay has no lock, and what is typed there does not unlock the session under it.
    */
   private input(params: Params): { ok: true } {
-    const session = this.core.model.resolveSession(params);
+    const overlay = this.overlay(params);
+    const session = overlay ? null : this.core.model.resolveSession(params);
     const data = params?.data;
     if (typeof data !== 'string') throw new MindalError('invalid_params', 'data must be a string');
     const binary = params?.binary ?? false;
     if (typeof binary !== 'boolean') throw new MindalError('invalid_params', 'binary must be a boolean');
-    if (session.userInput === 'locked') {
+    if (session?.userInput === 'locked') {
       if (binary) return { ok: true };
       if (data === UNLOCK_KEY) this.core.model.setUserInput({ session: session.id, userInput: 'unlocked' });
       else if (FOCUS_REPORTS.includes(data)) this.hostedSession(session).input(data);
       return { ok: true };
     }
     // Like VS Code: the bytes of a binary string are its characters' low bytes. Binary input
-    // (mouse reports) and focus reports are no typing.
-    const typed = !binary && !FOCUS_REPORTS.includes(data);
-    this.hostedSession(session).input(binary ? Buffer.from(data, 'latin1') : data, typed);
+    // (mouse reports), focus reports and mouse reports as text are no typing.
+    const typed = !binary && !isReport(data);
+    (overlay ?? this.hostedSession(session!)).input(binary ? Buffer.from(data, 'latin1') : data, typed);
     return { ok: true };
   }
 
@@ -832,6 +855,18 @@ export class WindowBridge {
     return this.core.model.createSession({ workspace: workspace.id, cwd, after: session.id, splitOf: session.id });
   }
 
+  /**
+   * `app.runCommand {name, session}`: one of the user's own commands, as the settings in use have it,
+   * opens as an overlay over the session, in its current folder. The answer is the session.
+   */
+  private runCommand(params: Params): Promise<unknown> {
+    const name = params?.name;
+    if (typeof name !== 'string') throw new MindalError('invalid_params', 'name must be a string');
+    const command = this.core.model.getSettings().commands.find((own) => own.name === name);
+    if (!command) throw new MindalError('not_found', `No command ${JSON.stringify(name)} in settings.yaml`);
+    return this.core.dispatch('overlay.open', { session: params?.session, command: command.run, wait: command.wait, name });
+  }
+
   /** Folder picker → a workspace named after the folder, with one shell session. Null when cancelled. */
   private async newWorkspace(): Promise<{ workspace: Workspace; session: Session } | null> {
     const folder = await this.options.pickFolder();
@@ -1000,16 +1035,20 @@ export class WindowBridge {
     // An agent closed what the open question is about: take the question away.
     const closed = message.event === 'session.closed' || message.event === 'workspace.closed';
     if (closed && message.data.id === this.question?.target) this.question.abort.abort();
-    if (message.event === 'session.closed') {
-      const a = this.attached.get(message.data.id);
-      if (a) {
-        detach(a);
-        this.attached.delete(message.data.id);
-      }
-    }
+    if (message.event === 'session.closed' || message.event === 'session.overlay') this.detachEnded(message.data, message.event === 'session.closed');
     if (message.event === 'settings.changed') this.reloadForTheme(message.data.terminalTheme);
     const events = this.options.events;
     if (!events || events.includes(message.event)) this.options.sendEvent(message);
+  }
+
+  /** Detaches what ended with an event of a session: the session when it closed, and an overlay over it that it no longer has. */
+  private detachEnded(session: Session, closed: boolean): void {
+    for (const [id, a] of this.attached) {
+      const ended = id === session.id ? closed : a.hosted.covers?.session === session.id && (closed || id !== session.overlay?.id);
+      if (!ended) continue;
+      detach(a);
+      this.attached.delete(id);
+    }
   }
 
   private onOutput(a: Attachment, data: string): void {

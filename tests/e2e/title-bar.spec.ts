@@ -463,17 +463,17 @@ function sendChord(app: ElectronApplication, keyCode: string, modifiers: string[
   );
 }
 
-test('the page menu is the installed app menu: File Edit View Go Window', async () => {
+test('the page menu is the installed app menu: File Edit View Go Commands Window', async () => {
   launched = await launchWithMenu();
   const { app, window } = launched;
   await readySelectedSession(launched);
   const expected = pageMenu(await installedMenu(app));
-  expect(expected.map((top) => top.label)).toEqual(['File', 'Edit', 'View', 'Go', 'Window']);
+  expect(expected.map((top) => top.label)).toEqual(['File', 'Edit', 'View', 'Go', 'Commands', 'Window']);
   const described = await window.evaluate(() =>
     (globalThis as unknown as { mindal: { invoke(method: string): Promise<unknown> } }).mindal.invoke('app.menu'),
   );
   expect(described).toEqual(expected);
-  await expect(window.locator('.titlebar-menu-top')).toHaveText(['File', 'Edit', 'View', 'Go', 'Window']);
+  await expect(window.locator('.titlebar-menu-top')).toHaveText(['File', 'Edit', 'View', 'Go', 'Commands', 'Window']);
   await window.locator('#titlebar').screenshot({ path: join(screenshotDir, 'title-bar-menu.png') });
 
   // Every list shows its items, separators, labels, accelerators and disabled items in order.

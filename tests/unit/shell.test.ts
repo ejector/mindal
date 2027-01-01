@@ -9,6 +9,7 @@ import {
   execPlan,
   namesItsProgram,
   findExecutable,
+  isMissingOnWindows,
   gitBashPath,
   parseShellOverride,
   pathKey,
@@ -311,6 +312,55 @@ describe('splitShellWords', () => {
   });
 });
 
+describe('isMissingOnWindows', () => {
+  const missing = (command: string): boolean => isMissingOnWindows(command, 'C:\\work', { Path: 'C:\\nowhere;C:\\tools' });
+
+  it('is true for a line that names one program which is neither in the folder nor on the PATH', () => {
+    for (const command of ['nosuch', 'nosuch.exe --flag', '"no such" x', 'sub\\nosuch', 'C:\\nowhere\\nosuch.exe', 'directory', 'dir-size']) {
+      expect([command, missing(command)]).toEqual([command, true]);
+    }
+  });
+
+  it('is false where the line does not simply name a program', () => {
+    for (const command of ['exit 3', 'EXIT/b 3', 'dir nosuch', 'cd..', 'echo.', 'start x', 'nosuch && x', 'if 1==1 nosuch', '%nosuch%', 'nosuch>out', '@nosuch', '',
+      'ipconfig/all', 'findstr/c:foo x.txt', 'cmd/c exit 3']) {
+      expect([command, missing(command)]).toEqual([command, false]);
+    }
+  });
+
+  it('is false for a file that may be there, though it cannot be looked at (an alias of the Microsoft Store)', () => {
+    const failing = (code: string) => (path: string): never => {
+      throw Object.assign(new Error(code), { code: path === 'C:\\tools\\python.EXE' ? code : 'ENOENT' });
+    };
+    const missingWith = (code: string): boolean => isMissingOnWindows('python test.py', 'C:\\work', { Path: 'C:\\nowhere;C:\\tools' }, failing(code));
+    expect(missingWith('EACCES')).toBe(false);
+    expect(missingWith('ENOTDIR')).toBe(true);
+  });
+
+  it('looks into the relative and the quoted folders of the PATH, and is false for an entry that cannot be told', () => {
+    const stat = (path: string): { isFile(): boolean } => {
+      if (['C:\\work\\bin\\foo.EXE', 'C:\\my tools\\bar.EXE', 'C:\\root\\baz.EXE'].includes(path)) return { isFile: () => true };
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    };
+    const missingOn = (name: string, Path: string): boolean => isMissingOnWindows(`${name} x`, 'C:\\work', { Path }, stat);
+    for (const path of ['.\\bin', 'bin', '"bin"', 'C:\\nowhere;.\\bin\\']) expect([path, missingOn('foo', path), missingOn('bar', path)]).toEqual([path, false, true]);
+    for (const path of ['"C:\\my tools"', 'C:\\"my tools"', 'C:\\nowhere;"C:\\my tools\\"']) expect([path, missingOn('bar', path), missingOn('foo', path)]).toEqual([path, false, true]);
+    expect(missingOn('baz', '\\root')).toBe(false);
+    for (const path of ['"C:\\a;b"', 'D:bin', '"D:bin"', 'D:']) expect([path, missingOn('nosuch', path)]).toEqual([path, false]);
+  });
+
+  it.runIf(process.platform === 'win32')('finds a program in the folder, on the PATH and by its path, with the extensions of PATHEXT', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mindal-missing-'));
+    writeFileSync(join(dir, 'tool.cmd'), '');
+    const empty = { Path: 'C:\\nowhere' };
+    expect(isMissingOnWindows('tool', dir, empty)).toBe(false);
+    expect(isMissingOnWindows('.\\tool x', dir, empty)).toBe(false);
+    expect(isMissingOnWindows(`"${join(dir, 'tool')}"`, 'C:\\', empty)).toBe(false);
+    expect(isMissingOnWindows('tool', 'C:\\', { Path: `C:\\nowhere;${dir}` })).toBe(false);
+    expect(isMissingOnWindows('tool', 'C:\\', empty)).toBe(true);
+  });
+});
+
 describe('execPlan', () => {
   it('checks the program and execs a simple command', () => {
     const plan = execPlan(`sh -c 'exit 3'`, 'darwin');
@@ -332,6 +382,16 @@ describe('execPlan', () => {
     expect(assigned.program).toBe('node');
     expect((assigned.args as string[])[1]!.endsWith('\nFOO=1 node app.js')).toBe(true);
     expect(execPlan('if true; then echo; fi', 'linux').program).toBeNull();
+  });
+
+  it('leaves exec out for a command of sh itself, and checks it all the same', () => {
+    for (const line of ['exit 7', `eval "exit 6"`, 'exec lazygit', 'export A=1', '. ./env.sh', ': x', 'command -v node']) {
+      const { args, program } = execPlan(line, 'linux');
+      expect(program, line).toBe(line.split(' ')[0]);
+      expect((args as string[])[1]!.split('\n').slice(1), line).toEqual([line]);
+    }
+    for (const line of ['echo x', 'exitcode 7', './exit 7']) expect((execPlan(line, 'linux').args as string[])[1]!.split('\n')[1], line).toBe(`exec ${line}`);
+    expect(execPlan('exit 7', 'win32').args).toBe('/d /s /c "exit 7"');
   });
 
   it('ignores operators inside quotes', () => {

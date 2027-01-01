@@ -48,6 +48,8 @@ export interface RunCore {
   env: Record<string, string>;
   /** Runs the bundled CLI against this core; `env` is added. */
   cli: (args: string[], env?: Record<string, string>) => Promise<ProcessResult>;
+  /** What it has written to stderr so far. */
+  stderr: () => string;
   /** Ends it with a signal, which leaves the sessions' programs running (on Windows it is killed). */
   leave: (signal?: NodeJS.Signals) => Promise<void>;
   /** `leave`, then ends the programs too, as if the computer had been restarted. */
@@ -99,6 +101,7 @@ export async function startRunCore(root: string, options: RunCoreOptions = {}): 
     shim: join(dataDir, 'bin', 'mindal'),
     env,
     cli: (args, extra = {}) => runProcess(process.execPath, [CLI, ...args], { ...env, ...extra }, root),
+    stderr: () => stderr,
     leave,
     stop: async () => {
       await leave();

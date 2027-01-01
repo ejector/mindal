@@ -85,6 +85,20 @@ function getEnv(env: Record<string, string | undefined>, key: string, platform: 
   return found === undefined ? undefined : env[found];
 }
 
+/** The files that a program's name may stand for, in the order in which `findExecutable` tries them. */
+function* executableCandidates(name: string, env: Record<string, string | undefined>, platform: NodeJS.Platform, absoluteOnly = false): Generator<string> {
+  const pathValue = getEnv(env, 'PATH', platform) ?? '';
+  const sep = platform === 'win32' ? ';' : delimiter;
+  const joinPath = platform === 'win32' ? win32.join : join;
+  const isAbsolute = platform === 'win32' ? win32.isAbsolute : posix.isAbsolute;
+  const exts =
+    platform === 'win32' ? ['', ...(getEnv(env, 'PATHEXT', platform) ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : [''];
+  for (const dir of pathValue.split(sep)) {
+    if (!dir || (absoluteOnly && !isAbsolute(dir))) continue;
+    for (const ext of exts) yield joinPath(dir, name + ext);
+  }
+}
+
 /**
  * Finds an executable on the PATH of `env` (Windows: also tries PATHEXT extensions). With
  * `absoluteOnly`, PATH entries that are not absolute (`.`, `bin`) are skipped, so the result is
@@ -96,23 +110,13 @@ export function findExecutable(
   platform: NodeJS.Platform = process.platform,
   absoluteOnly = false,
 ): string | null {
-  const pathValue = getEnv(env, 'PATH', platform) ?? '';
-  const sep = platform === 'win32' ? ';' : delimiter;
-  const joinPath = platform === 'win32' ? win32.join : join;
-  const isAbsolute = platform === 'win32' ? win32.isAbsolute : posix.isAbsolute;
-  const exts =
-    platform === 'win32' ? ['', ...(getEnv(env, 'PATHEXT', platform) ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : [''];
-  for (const dir of pathValue.split(sep)) {
-    if (!dir || (absoluteOnly && !isAbsolute(dir))) continue;
-    for (const ext of exts) {
-      const candidate = joinPath(dir, name + ext);
-      try {
-        if (!statSync(candidate).isFile()) continue;
-        if (platform !== 'win32') accessSync(candidate, constants.X_OK);
-        return candidate;
-      } catch {
-        // Not here.
-      }
+  for (const candidate of executableCandidates(name, env, platform, absoluteOnly)) {
+    try {
+      if (!statSync(candidate).isFile()) continue;
+      if (platform !== 'win32') accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // Not here.
     }
   }
   return null;
@@ -444,10 +448,58 @@ const RESERVED_WORDS = new Set(['if', 'then', 'else', 'elif', 'fi', 'for', 'whil
 /** Commands of sh and cmd.exe themselves with which a line may begin that runs a program later. */
 const BUILTINS = new Set(['.', ':', 'call', 'cd', 'chdir', 'command', 'echo', 'eval', 'exec', 'export', 'pushd', 'read', 'set', 'source', 'start', 'trap', 'ulimit', 'umask', 'unset', 'wait']);
 
+/**
+ * Commands that sh runs only itself: `exec` in front of one would look for a program of that name
+ * (`exec exit 7`), or run one that changes nothing here (macOS has a `/usr/bin/cd`).
+ */
+const SH_ONLY = new Set([
+  '.', ':', 'alias', 'cd', 'command', 'eval', 'exec', 'exit', 'export', 'getopts', 'hash', 'jobs', 'local', 'read', 'readonly', 'return', 'set', 'shift',
+  'source', 'times', 'trap', 'type', 'ulimit', 'umask', 'unalias', 'unset', 'wait',
+]);
+
 /** Whether an exec session's command line is one command whose first word is the program that runs. */
 export function namesItsProgram(command: string, platform: NodeJS.Platform = process.platform): boolean {
   const { program } = execPlan(command, platform);
   return program !== null && !BUILTINS.has(program.toLowerCase());
+}
+
+/** What cmd.exe runs itself. */
+const CMD_COMMANDS = new Set([
+  'assoc', 'break', 'call', 'cd', 'chdir', 'cls', 'color', 'copy', 'date', 'del', 'dir', 'echo', 'endlocal', 'erase', 'exit', 'for', 'ftype', 'goto', 'if',
+  'md', 'mkdir', 'mklink', 'move', 'path', 'pause', 'popd', 'prompt', 'pushd', 'rd', 'rem', 'ren', 'rename', 'rmdir', 'set', 'setlocal', 'shift', 'start',
+  'time', 'title', 'type', 'ver', 'verify', 'vol',
+]);
+
+/**
+ * Whether the one program that a command line of cmd.exe names is certainly not there: neither in
+ * the folder nor on the PATH of `env` (its relative entries start from the folder), with none of the
+ * PATHEXT extensions. False when the line does not simply name a program: a command of cmd.exe itself,
+ * a variable, a redirection, a `/` (cmd.exe ends an unquoted name there: `ipconfig/all`); and when the
+ * PATH has an entry that cannot be told: a `;` in quotes, a folder relative to a drive (`D:bin`).
+ * `stat` is for tests.
+ */
+export function isMissingOnWindows(command: string, cwd: string, env: Env, stat: (path: string) => { isFile(): boolean } = statSync): boolean {
+  const { program } = execPlan(command, 'win32');
+  if (program === null || !namesItsProgram(command, 'win32') || /[%^<>@/]/.test(program)) return false;
+  if (CMD_COMMANDS.has(/^[a-z]+(?![\w-])/i.exec(program)?.[0].toLowerCase() ?? '')) return false;
+  const path = /[\\:]/.test(program) ? win32.resolve(cwd, program) : null;
+  let folders: string;
+  if (path === null) {
+    const entries = (getEnv(env, 'PATH', 'win32') ?? '').split(';').filter(Boolean);
+    if (entries.some((entry) => entry.split('"').length % 2 === 0 || /^"?[a-z]:(?![\\/])/i.test(entry))) return false;
+    folders = [cwd, ...entries.map((entry) => win32.resolve(cwd, entry.replaceAll('"', '')))].join(';');
+  } else folders = win32.dirname(path);
+  const name = path === null ? program : win32.basename(path);
+  for (const candidate of executableCandidates(name, { ...env, [pathKey(env, 'win32')]: folders }, 'win32')) {
+    try {
+      if (stat(candidate).isFile()) return false;
+    } catch (error) {
+      // Any other error is of a file that may be there: cmd.exe runs the aliases of the Microsoft Store, which fail with EACCES here.
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return false;
+    }
+  }
+  return true;
 }
 
 /** Quotes a string for POSIX sh. */
@@ -483,8 +535,8 @@ export interface ExecPlan {
 /**
  * How an exec session runs its command. macOS/Linux: `/bin/sh -c` with a check that prints
  * `mindal: command not found: <program>` and exits 127 when the program is missing, then
- * `exec <command>` (plain `<command>` when it is a compound command or starts with variable
- * assignments). Windows: `cmd.exe /d /s /c "<command>"`.
+ * `exec <command>` (plain `<command>` when it is a compound command, starts with variable
+ * assignments or is a command of sh itself, `SH_ONLY`). Windows: `cmd.exe /d /s /c "<command>"`.
  */
 export function execPlan(command: string, platform: NodeJS.Platform = process.platform, env: Env = {}): ExecPlan {
   const words = splitShellWords(command, platform);
@@ -502,6 +554,7 @@ export function execPlan(command: string, platform: NodeJS.Platform = process.pl
     const message = shQuote(`mindal: command not found: ${program}`);
     lines.push(`command -v ${shQuote(program)} >/dev/null 2>&1 || { printf '%s\\n' ${message} >&2; exit 127; }`);
   }
-  lines.push(!compound && assignments === 0 ? `exec ${command}` : command);
+  const canExec = !compound && assignments === 0 && !SH_ONLY.has(first!);
+  lines.push(canExec ? `exec ${command}` : command);
   return { file: '/bin/sh', args: ['-c', lines.join('\n')], program };
 }

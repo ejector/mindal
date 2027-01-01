@@ -1,10 +1,13 @@
 // The window commands the app menu sends to the renderer, and their keyboard shortcuts per OS
 // (the design doc's table), with the key matcher (`commandFor`). Shared by main (`menu.ts` builds
 // the menu from it, `viewer-protocol.ts` matches a viewer frame's keys) and the renderer
-// (`shortcuts.ts` lets these keys through xterm.js to the menu). No Electron or DOM here.
+// (`shortcuts.ts` lets these keys through xterm.js to the menu). The keys of the user's own commands
+// are checked against the same table (`takenAccelerators`, `canonicalAccelerator`; the core and the
+// CLI do it in `user-commands.ts`) and matched after it. No Electron or DOM here.
 //
 // Accelerators use Electron's syntax. macOS uses ⌘; Windows and Linux use Ctrl+Shift, Ctrl+Tab and
 // Alt+N, because programs in the terminal need Ctrl+<letter> (like VS Code and Windows Terminal).
+import type { UserCommand } from '../core/types';
 
 /** The command channel: main → renderer, one `AppCommand` per menu click. */
 export const COMMAND_CHANNEL = 'mindal:command';
@@ -26,13 +29,19 @@ export type CommandName =
   | 'view.zoomReset'
   | 'settings.open';
 
-/** A menu command; `number` (1–9) is the session's position in the selected workspace. */
-export interface AppCommand {
+/** A command of the shortcut table; `number` (1–9) is the session's position in the selected workspace. */
+export interface TableCommand {
   command: CommandName;
   number?: number;
 }
 
-export interface Shortcut extends AppCommand {
+/**
+ * What the menu and the keys send to the window's page: a command of the table, one of the user's own
+ * by its name, or the settings file to add one (`commands.add`, the menu's item without any).
+ */
+export type AppCommand = TableCommand | { command: 'command.run'; name: string } | { command: 'commands.add' };
+
+export interface Shortcut extends TableCommand {
   /** The menu item's label. */
   label: string;
   /** Accelerator on macOS. */
@@ -92,6 +101,16 @@ export const RELOAD_ACCELERATOR = { mac: 'Cmd+R', other: 'Ctrl+Shift+R' } as con
 export const DEVTOOLS_ACCELERATOR = { mac: 'Alt+Cmd+I', other: 'Ctrl+Shift+I' } as const;
 /** Quitting the app (Ctrl+Q belongs to the programs on Windows and Linux, like Ctrl+W and Ctrl+M). */
 export const QUIT_ACCELERATOR = { mac: 'Cmd+Q', other: 'Ctrl+Shift+Q' } as const;
+/**
+ * Toggle Full Screen on Windows and Linux (macOS: the menu role's own key). Not one of
+ * `appAccelerators`: programs in the terminal get F11, the menu only what the page leaves unhandled.
+ */
+export const FULL_SCREEN_ACCELERATOR = 'F11';
+/**
+ * The key (`KeyboardEvent.key`) that renames the item selected in the sidebar while the sidebar has
+ * the focus. Not one of `appAccelerators`: programs in the terminal get it.
+ */
+export const RENAME_KEY = { mac: 'Enter', other: 'F2' } as const;
 
 /** The accelerator of `entry` on `platform` (a Node `process.platform` value). */
 export function acceleratorFor(entry: { mac: string; other: string }, platform: string): string {
@@ -124,10 +143,28 @@ export function appAccelerators(platform: string, splitShown: boolean): string[]
   ];
 }
 
+/**
+ * The keys that Electron gives the roles of the macOS menu (`menuTemplate`, the items of its Window
+ * menu included) which are not among `appAccelerators`: Hide, Hide Others, Undo, Redo, Cut, Select
+ * All, Toggle Full Screen, Minimize.
+ */
+const MAC_ROLE_ACCELERATORS = ['Cmd+H', 'Cmd+Alt+H', 'Cmd+Z', 'Cmd+Shift+Z', 'Cmd+X', 'Cmd+A', 'Cmd+Ctrl+F', 'Cmd+M'] as const;
+
+/**
+ * Every key that Mindal takes itself on `platform`, so that no command of the user's may have it:
+ * the app's (the pane keys too, whether a split is shown or not), those of the menu's roles, and off
+ * macOS the sidebar's Rename key (Enter, macOS's, alone is no key of a command).
+ */
+export function takenAccelerators(platform: string): string[] {
+  return [...appAccelerators(platform, true), ...(platform === 'darwin' ? MAC_ROLE_ACCELERATORS : [FULL_SCREEN_ACCELERATOR, RENAME_KEY.other])];
+}
+
 /** Checks a value received over IPC. */
 export function isAppCommand(value: unknown): value is AppCommand {
   if (!value || typeof value !== 'object') return false;
-  const { command, number } = value as Record<string, unknown>;
+  const { command, number, name } = value as Record<string, unknown>;
+  if (command === 'command.run') return typeof name === 'string';
+  if (command === 'commands.add') return true;
   if (!SHORTCUTS.some((s) => s.command === command)) return false;
   if (command === 'session.number') return typeof number === 'number' && Number.isInteger(number) && number >= 1 && number <= 9;
   return number === undefined;
@@ -141,6 +178,8 @@ export interface KeyLike {
   shiftKey: boolean;
   altKey: boolean;
   metaKey: boolean;
+  /** An input method composes a text: its keys (F7 for katakana) are its own. */
+  isComposing?: boolean;
 }
 
 interface ParsedAccelerator {
@@ -150,9 +189,19 @@ interface ParsedAccelerator {
   meta: boolean;
   /** `KeyboardEvent.code` of the key (physical key, so Shift+] still matches `BracketRight`). */
   code: string;
-  /** For a letter or `,`: the lowercase character, matched against the layout's character (`key`). */
+  /** For a letter or one of `CHARACTER_CODES`: the lowercase character, matched against the layout's character (`key`). */
   char?: string;
 }
+
+/** The punctuation that layouts put on different keys, some on a letter's: found by its character, as a letter is. */
+const CHARACTER_CODES: Record<string, string> = {
+  ',': 'Comma',
+  '.': 'Period',
+  '/': 'Slash',
+  ';': 'Semicolon',
+  "'": 'Quote',
+  '`': 'Backquote',
+};
 
 const NAMED_CODES: Record<string, string> = {
   '[': 'BracketLeft',
@@ -163,6 +212,8 @@ const NAMED_CODES: Record<string, string> = {
   numadd: 'NumpadAdd',
   numsub: 'NumpadSubtract',
   '\\': 'Backslash',
+  Up: 'ArrowUp',
+  Down: 'ArrowDown',
   Left: 'ArrowLeft',
   Right: 'ArrowRight',
   Tab: 'Tab',
@@ -172,7 +223,8 @@ const NAMED_CODES: Record<string, string> = {
 
 /**
  * Parses an Electron accelerator such as `Ctrl+Shift+T`, `Cmd+Shift+]`, `Alt+1`, `Cmd+=`, `Ctrl+-`,
- * `Cmd+,`, `Cmd+numadd`, `Cmd+\`, `Alt+Right` or `F2`.
+ * `Cmd+,`, `Cmd+numadd`, `Cmd+\`, `Alt+Right` or `F2`: one of the app's own table, or a canonical one
+ * (`canonicalAccelerator`). An unknown name is not noticed here.
  */
 export function parseAccelerator(accelerator: string): ParsedAccelerator {
   const parts = accelerator.split('+');
@@ -183,8 +235,8 @@ export function parseAccelerator(accelerator: string): ParsedAccelerator {
   if (/^[A-Z]$/i.test(key)) {
     code = `Key${key.toUpperCase()}`;
     char = key.toLowerCase();
-  } else if (key === ',') {
-    code = 'Comma';
+  } else if (CHARACTER_CODES[key] !== undefined) {
+    code = CHARACTER_CODES[key];
     char = key;
   } else if (/^[0-9]$/.test(key)) code = `Digit${key}`;
   else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(key)) code = key;
@@ -199,26 +251,82 @@ export function parseAccelerator(accelerator: string): ParsedAccelerator {
   };
 }
 
-/**
- * Whether the event's key is the accelerator's key. A letter or `,` matches the character the
- * layout gives (AZERTY's Cmd+Z is on the `KeyW` key and its `,` on `KeyM`; Dvorak's `Comma` key
- * gives `w`, so that Cmd+key is Cmd+W only), and the physical key only when the layout gives a
- * letter of another script (a Cyrillic layout gives U+0446 on the `KeyW` key, so that Cmd+key is
- * Cmd+W). Digits, brackets, `=`, `-`, `\`, the arrows, the keypad's + and - and Tab match the
- * physical key (Shift changes their character).
- */
-function matchesKey(event: KeyLike, a: ParsedAccelerator): boolean {
-  if (a.char === undefined) return event.code === a.code;
-  const key = event.key.toLowerCase();
-  if (key === a.char) return true;
-  return /^\p{L}$/u.test(key) && !/^[a-z]$/.test(key) && event.code === a.code;
+/** The names of the modifiers in a user's key, lower-cased, as the canonical form writes them. */
+const MODIFIER_NAMES: Record<string, string> = {
+  cmd: 'Cmd',
+  command: 'Cmd',
+  ctrl: 'Ctrl',
+  control: 'Ctrl',
+  alt: 'Alt',
+  option: 'Alt',
+  opt: 'Alt',
+  shift: 'Shift',
+};
+
+/** The modifiers in the order of the canonical form. */
+const MODIFIER_ORDER = ['Cmd', 'Ctrl', 'Alt', 'Shift'];
+
+/** The keys with a name that a user's command may have. */
+const KEY_NAMES = ['Up', 'Down', 'Left', 'Right', 'Tab', 'Enter', 'Space'];
+
+/** A key as the canonical form writes it, or null when no command may have it. */
+function canonicalKey(text: string): string | null {
+  if (/^([a-z0-9]|f([1-9]|1[0-9]|2[0-4]))$/i.test(text)) return text.toUpperCase();
+  if (/^[[\]=\-\\,./;'`]$/.test(text)) return text;
+  return KEY_NAMES.find((name) => name.toLowerCase() === text.toLowerCase()) ?? null;
 }
 
-/** True when the event is exactly this accelerator (same modifiers, same key). */
-export function matchesAccelerator(event: KeyLike, accelerator: string): boolean {
+/**
+ * A key as a person writes it (`cmd + shift + g`, `Option+Command+Up`) in the one form that keys
+ * are compared in and that Electron takes as an accelerator: `Cmd+Shift+G`, `Cmd+Alt+Up`. Null when
+ * it is no key: an unknown modifier or key name, a modifier given twice, no key at all. Unlike
+ * `parseAccelerator`, which reads the app's own table, it lets nothing unknown through.
+ */
+export function canonicalAccelerator(text: string): string | null {
+  const parts = text.split('+').map((part) => part.trim());
+  const key = canonicalKey(parts.pop() ?? '');
+  if (key === null) return null;
+  const modifiers = new Set<string>();
+  for (const part of parts) {
+    const name = part.toLowerCase();
+    if (!Object.hasOwn(MODIFIER_NAMES, name) || modifiers.has(MODIFIER_NAMES[name]!)) return null;
+    modifiers.add(MODIFIER_NAMES[name]!);
+  }
+  return [...MODIFIER_ORDER.filter((name) => modifiers.has(name)), key].join('+');
+}
+
+/**
+ * Whether the event's key is the accelerator's key. A letter or one of `, . / ; ' \`` matches the
+ * character the layout gives (AZERTY's Cmd+Z is on the `KeyW` key and its `,` on `KeyM`; Dvorak's
+ * `Comma` key gives `w`, so that Cmd+key is Cmd+W only), and the physical key only when the layout
+ * gives a letter of another script (a Cyrillic layout gives U+0446 on the `KeyW` key, so that
+ * Cmd+key is Cmd+W) or, for the punctuation, a dead key (US International's `'`). Two cases where the character says nothing about the key:
+ * - Alt on macOS makes another character of it (Alt+G types `©`, Alt+S `ß`, Alt+E waits for a
+ *   second key): the physical key counts then, unless a Latin letter was typed (for punctuation:
+ *   any ASCII character). Elsewhere Ctrl+Alt is AltGr, and a symbol that it types on one of these keys
+ *   is the program's. For the keys of the user's commands `typesAnother` says so of the other keys too.
+ * - Shift makes another character of the punctuation (Shift+, types `<`): the physical key alone
+ *   counts, unless a Latin letter is on it.
+ * Digits, brackets, `=`, `-`, `\`, the arrows, the keypad's + and -, Tab, Enter and Space match the
+ * physical key (Shift changes their character).
+ */
+function matchesKey(event: KeyLike, a: ParsedAccelerator, platform: string): boolean {
+  if (a.char === undefined) return event.code === a.code;
+  const key = event.key.toLowerCase();
+  const letter = /^[a-z]$/.test(key);
+  const punctuation = !/^[a-z]$/.test(a.char);
+  if (punctuation && a.shift) return event.code === a.code && !letter;
+  if (key === a.char) return true;
+  if (event.code !== a.code || letter) return false;
+  if (/^\p{L}$/u.test(key) || (punctuation && key === 'dead')) return true;
+  return platform === 'darwin' && a.alt && !(punctuation && /^[!-~]$/.test(key));
+}
+
+/** True when the event is exactly this accelerator (same modifiers, same key) on `platform`. */
+export function matchesAccelerator(event: KeyLike, accelerator: string, platform: string): boolean {
   const a = parseAccelerator(accelerator);
   return (
-    matchesKey(event, a) &&
+    matchesKey(event, a, platform) &&
     event.ctrlKey === a.ctrl &&
     event.shiftKey === a.shift &&
     event.altKey === a.alt &&
@@ -227,13 +335,68 @@ export function matchesAccelerator(event: KeyLike, accelerator: string): boolean
 }
 
 /**
- * The menu command of a key (the design doc's shortcut table), or null. Off macOS the pane keys
- * (Alt+Left/Right) are commands only while the window shows a split (`splitShown`).
+ * Whether the held Shift may be what the layout needs to type one of `CHARACTER_CODES` (German Shift+7
+ * types `/`, AZERTY's Shift with the `Comma` key `.`). Not on the character's own key of the US layout
+ * (with Cmd or Ctrl macOS may leave Shift out of the character: Cmd+Shift+/ types `/`), not with Alt on
+ * macOS, whose characters say nothing about the key, and not on the keypad.
  */
-export function commandFor(event: KeyLike, platform: string, splitShown = false): AppCommand | null {
+function typesWithShift(event: KeyLike, platform: string): boolean {
+  if (!event.shiftKey || !Object.hasOwn(CHARACTER_CODES, event.key) || CHARACTER_CODES[event.key] === event.code) return false;
+  return !(platform === 'darwin' && event.altKey) && !event.code.startsWith('Numpad');
+}
+
+/**
+ * Whether a press with Ctrl+Alt off macOS, which is AltGr, types a character other than that of the
+ * accelerator's key: it is the program's then (German AltGr+7 types `{`, Polish AltGr+A `ą`). For every
+ * key of a user's command that types something: letters, digits, `[ ] = - \`, the punctuation and
+ * Space. Two characters are the key's own too: a letter of another script than Latin (a Cyrillic layout
+ * gives U+043F on the `KeyG` key), and with Shift anything on a key without a letter, as each layout
+ * has its own there (Shift+7 types `&` or `/`). A dead key types nothing yet.
+ */
+function typesAnother(event: KeyLike, accelerator: string, platform: string): boolean {
+  if (platform === 'darwin' || !event.ctrlKey || !event.altKey || !/^.$/u.test(event.key)) return false;
+  const name = accelerator.slice(accelerator.lastIndexOf('+') + 1).toLowerCase();
+  if (event.shiftKey && !/^[a-z]$/.test(name)) return false;
+  if (/^\p{L}$/u.test(event.key) && !/^\p{Script=Latin}$/u.test(event.key)) return false;
+  return event.key.toLowerCase() !== (name === 'space' ? ' ' : name);
+}
+
+/**
+ * The one of the user's keys (canonical accelerators) that the event is, or null. Mindal's own keys
+ * are asked for before (`commandFor`). A press that types another character with AltGr is none
+ * (`typesAnother`). An exact match (`matchesAccelerator`) wins; without one, a Shift
+ * that the layout needs for a punctuation character does not count, so that `Ctrl+/` can be pressed on
+ * a German layout (Shift+7) unless `Ctrl+Shift+7` is a key of the user's too.
+ */
+export function fittingAccelerator(event: KeyLike, accelerators: readonly string[], platform: string): string | null {
+  const exact = accelerators.find((accelerator) => matchesAccelerator(event, accelerator, platform) && !typesAnother(event, accelerator, platform));
+  if (exact !== undefined) return exact;
+  if (!typesWithShift(event, platform)) return null;
+  // Field by field: a spread of a KeyboardEvent copies none of them.
+  const { key, code, ctrlKey, altKey, metaKey } = event;
+  const unshifted: KeyLike = { key, code, ctrlKey, altKey, metaKey, shiftKey: false };
+  return accelerators.find((accelerator) => parseAccelerator(accelerator).char === key && matchesAccelerator(unshifted, accelerator, platform)) ?? null;
+}
+
+/** The user's own command that a key runs, or null; Mindal's own keys are asked for before. */
+export function userCommandFor(event: KeyLike, commands: readonly UserCommand[], platform: string): UserCommand | null {
+  if (event.isComposing === true) return null;
+  const key = fittingAccelerator(event, commands.flatMap((command) => command.key ?? []), platform);
+  return key === null ? null : (commands.find((command) => command.key === key) ?? null);
+}
+
+/**
+ * The menu command of a key (the design doc's shortcut table, then the user's own `commands`), or
+ * null. Off macOS the pane keys (Alt+Left/Right) are commands only while the window shows a split
+ * (`splitShown`).
+ */
+export function commandFor(event: KeyLike, platform: string, splitShown = false, commands: readonly UserCommand[] = []): AppCommand | null {
   const shortcut = SHORTCUTS.find(
-    (s) => shortcutTaken(s, platform, splitShown) && shortcutAccelerators(s, platform).some((accelerator) => matchesAccelerator(event, accelerator)),
+    (s) => shortcutTaken(s, platform, splitShown) && shortcutAccelerators(s, platform).some((accelerator) => matchesAccelerator(event, accelerator, platform)),
   );
-  if (!shortcut) return null;
+  if (!shortcut) {
+    const own = userCommandFor(event, commands, platform);
+    return own && { command: 'command.run', name: own.name };
+  }
   return shortcut.number === undefined ? { command: shortcut.command } : { command: shortcut.command, number: shortcut.number };
 }

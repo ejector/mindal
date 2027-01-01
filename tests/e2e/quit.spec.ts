@@ -138,16 +138,22 @@ test('Leave Running: the programs go on, also one that started while the questio
   await typeCommand(launched!, 'node count.cjs a');
   await expectTerminalText(launched!.window, shell, /^tick 10 *$/m, 20_000);
   const idle = await newSession('--name', 'idle');
+  // An overlay is not counted, and goes with Mindal all the same.
+  await mindalJson(dataDir, ['overlay', 'open', idle.id, 'node count.cjs over']);
+  const over = await pidOf('over');
   // While a shell starts, a program of its startup files may run in it.
   await expect.poll(async () => (await mindalJson<{ text: string }>(dataDir, ['session', 'read', idle.id])).text.trim(), { timeout: 20_000 }).not.toBe('');
   await stubMessageBox(app, null);
   await quit(app);
-  await expect.poll(async () => (await askedQuestions(app)).map((q) => q.detail.split('\n')[0])).toEqual(['"node" is still running in session "shell".']);
+  await expect
+    .poll(async () => (await askedQuestions(app)).map((q) => q.detail.split('\n\n').filter((_, i) => i === 0 || i > 2)))
+    .toEqual([['"node" is still running in session "shell".', 'Open overlays are closed in both cases, and their programs end.']]);
   // Mindal still works: an agent starts something meanwhile.
   const late = await newSession('--name', 'late', '--exec', 'node count.cjs b');
   const pids = [await pidOf('a'), await pidOf('b')];
   await exits(launched!, () => answerQuestion(app, LEAVE));
   expect(processes.alive(pids)).toEqual(pids);
+  await processes.untilEnded([over]);
 
   const { window } = await launch();
   await expect(window.locator('.session.selected')).toBeVisible({ timeout: 15_000 });

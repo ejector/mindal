@@ -12,7 +12,7 @@ export interface MindalApi {
    * (`app.state`, `app.dismissNotice`, `app.openLink`, `app.menu`, `app.runMenuItem`,
    * `app.windowState`, `app.viewState`, `app.badgeImage`, `app.closeSession`, `app.closeWorkspace`,
    * `app.reopenSession`, `app.claudeSessions`, `app.resumeClaude`, `app.newClaude`, `app.splitSession`,
-   * `app.viewerFrame`, `app.reloadViewer`, `app.openViewer`, `app.splitShown`,
+   * `app.runCommand`, `app.viewerFrame`, `app.reloadViewer`, `app.openViewer`, `app.splitShown`,
    * `session.snapshot`, `session.resize`, `session.input`, `workspace.new`; for the settings window `app.settings`,
    * `app.setSetting`, `app.openSettingsFile`, `app.openSettings`).
    * Rejects with an `Error` whose `code` is the protocol error code.
@@ -24,6 +24,8 @@ export interface MindalApi {
   onOutput(listener: (message: OutputMessage) => void): () => void;
   /** Commands from the app menu (its keyboard shortcuts); returns the unsubscribe function. */
   onCommand(listener: (command: AppCommand) => void): () => void;
+  /** Another app menu was installed: ask for `app.menu` again; returns the unsubscribe function. */
+  onMenu(listener: () => void): () => void;
   /** The window entered or left full screen, or gained or lost the focus; returns the unsubscribe function. */
   onWindowState(listener: (state: WindowStateMessage) => void): () => void;
   /** `mindal session select`: select this session (unfolding its parents); returns the unsubscribe function. */

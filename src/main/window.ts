@@ -7,6 +7,7 @@
 // native menu bar too (the app menu stays installed for its accelerators; the page draws it).
 import { join } from 'node:path';
 import { BrowserWindow, shell, webFrameMain, type WebContents, type WebFrameMain } from 'electron';
+import type { UserCommand } from '../core/types';
 import { COMMAND_CHANNEL } from '../preload/commands';
 import { TERMINAL_BG_SWITCH, VIEWER_CHANNEL, WINDOW_STATE_CHANNEL, type ViewerMessage, type WindowStateMessage } from '../preload/messages';
 import { isAppPage, type AppPage } from './app-page';
@@ -46,6 +47,8 @@ export interface MainWindowOptions {
   viewerSession: (url: string) => string | null;
   /** Whether the window's page shows a split now (`app.splitShown`): the pane keys off macOS. */
   splitShown: () => boolean;
+  /** The user's own commands now: their keys in a viewer frame. */
+  commands: () => readonly UserCommand[];
 }
 
 /**
@@ -272,9 +275,11 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   contents.on('before-input-event', (event, input) => {
     if (!viewerFocused(contents)) return;
     if (input.type === 'keyDown' || input.type === 'rawKeyDown') externalOpens.input(Date.now());
-    const command = shortcutForInput(input, process.platform, options.splitShown());
+    const command = shortcutForInput(input, process.platform, options.splitShown(), options.commands());
     if (!command) return;
     event.preventDefault();
+    // As in the page: a held key runs a command of the user's once.
+    if (command.command === 'command.run' && input.isAutoRepeat) return;
     contents.send(COMMAND_CHANNEL, command);
   });
 

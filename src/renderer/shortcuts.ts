@@ -5,8 +5,9 @@
 // program nor cancels them, so the rest (copy, paste, ⌘Q…) reach the menu. No DOM here
 // (unit-tested with plain objects). Also: the bytes of keys the terminal sends itself
 // (Shift+Enter), and which input flashes the lock line.
-import { appAccelerators, matchesAccelerator, type KeyLike } from '../preload/commands';
-import { FOCUS_REPORTS, UNLOCK_KEY } from '../preload/messages';
+import type { UserCommand } from '../core/types';
+import { acceleratorFor, appAccelerators, FULL_SCREEN_ACCELERATOR, matchesAccelerator, RENAME_KEY, userCommandFor, type KeyLike } from '../preload/commands';
+import { isReport, UNLOCK_KEY } from '../preload/messages';
 
 // The key matcher lives in `commands.ts` (main matches a viewer frame's keys with it too).
 export { commandFor, matchesAccelerator, parseAccelerator, type KeyLike } from '../preload/commands';
@@ -15,17 +16,27 @@ export { commandFor, matchesAccelerator, parseAccelerator, type KeyLike } from '
  * True when the key belongs to the app, not the program in the terminal: on macOS every ⌘ key
  * (the menu's shortcuts, copy/paste, Quit, Hide…; programs never get ⌘), elsewhere exactly the
  * app's accelerators; the pane keys (Alt+Left/Right) only while the window shows a split
- * (`splitShown`).
+ * (`splitShown`). The keys of the user's own `commands` are the app's too.
  */
-export function isAppShortcut(event: KeyLike, platform: string, splitShown = false): boolean {
+export function isAppShortcut(event: KeyLike, platform: string, splitShown = false, commands: readonly UserCommand[] = []): boolean {
   if (platform === 'darwin' && event.metaKey) return true;
-  return appAccelerators(platform, splitShown).some((accelerator) => matchesAccelerator(event, accelerator));
+  if (appAccelerators(platform, splitShown).some((accelerator) => matchesAccelerator(event, accelerator, platform))) return true;
+  return userCommandFor(event, commands, platform) !== null;
+}
+
+/**
+ * Whether a key that xterm.js takes for the program counts as typing (it closes an overlay that
+ * waits for a key): all but Toggle Full Screen's key off macOS, which a program gets, but which is
+ * the app's in the menu.
+ */
+export function isTypingKey(event: KeyLike, platform: string): boolean {
+  return platform === 'darwin' || !matchesAccelerator(event, FULL_SCREEN_ACCELERATOR, platform);
 }
 
 /** The key that renames the item selected in the sidebar while the sidebar has focus. */
 export function isRenameKey(event: KeyLike, platform: string): boolean {
   if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return false;
-  return platform === 'darwin' ? event.key === 'Enter' : event.key === 'F2';
+  return event.key === acceleratorFor(RENAME_KEY, platform);
 }
 
 /**
@@ -39,7 +50,6 @@ export const SHIFT_ENTER_INPUT = '\x1b\r';
 /** The parts of a key event `keyInput` reads. */
 export interface KeyInputEvent extends KeyLike {
   type: string;
-  isComposing?: boolean;
   keyCode?: number;
 }
 
@@ -56,14 +66,11 @@ export function keyInput(event: KeyInputEvent): string | null {
   return SHIFT_ENTER_INPUT;
 }
 
-/** A mouse report: X10/normal (`ESC [ M` + 3 bytes) or SGR (`ESC [ <` b;x;y `M`/`m`). */
-const MOUSE_REPORT = /^(\x1b\[(M[\s\S]{3}|<\d+;\d+;\d+[Mm]))+$/;
-
 /**
  * Whether input the terminal produced in a locked session flashes the lock line: not Enter
  * (it unlocks instead), focus reports or mouse reports (a program's mouse tracking would make
  * it flicker on every move).
  */
 export function flashesLockLine(data: string): boolean {
-  return data !== UNLOCK_KEY && !FOCUS_REPORTS.includes(data) && !MOUSE_REPORT.test(data);
+  return data !== UNLOCK_KEY && !isReport(data);
 }

@@ -9,7 +9,7 @@ built on Electron + xterm.js; a Rust program, `mindal-host`, runs each session. 
 sessions; the terminal of the selected session is on the right. Agents running in sessions
 (primarily Claude Code) use the `mindal` CLI to create workspaces and sessions, write to them,
 read them and wait for their statuses, which the sidebar shows, and to show the user a page
-(a markdown or HTML file, a web page) over a session's terminal.
+(a markdown or HTML file, a web page) or run a program for them over a session's terminal.
 
 The plans, each with its specification and its decisions, are in [`docs/plans/`](docs/plans); a later one
 wins over an earlier one:
@@ -28,6 +28,8 @@ wins over an earlier one:
   `2026-12-09-claude-menu-new.md`, `2026-12-17-claude-menu-loading.md`
 - `2026-12-11-v0-2-features.md`: restore, notifications, terminal look, the session tree, `session select`
 - `2026-12-19-shell-choice.md` (`terminal.shell`, `--shell`), `2026-12-19-viewer.md` (`mindal view`)
+- `2026-12-31-command-overlays.md`: a program over a session's terminal (`mindal overlay`), the user's `commands` in
+  `settings.yaml`
 - `2026-12-08-release-builds.md`: packaging and the release workflow; `2026-12-19-next-version.md`: the order of the
   features after 0.2.0
 

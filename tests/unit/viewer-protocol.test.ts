@@ -278,6 +278,17 @@ describe('shortcutForInput', () => {
     expect(shortcutForInput(input('KeyW', { meta: true }, { type: 'char' }), 'darwin', false)).toBeNull();
     expect(shortcutForInput(input('KeyW', { meta: true }, { isComposing: true }), 'darwin', false)).toBeNull();
   });
+
+  it("matches the keys of the user's own commands after the table", () => {
+    const commands = [
+      { name: 'Git', key: 'Ctrl+Shift+G', run: 'lazygit', wait: false },
+      { name: 'Never', key: 'Ctrl+Shift+W', run: 'x', wait: false },
+    ];
+    const keys = { control: true, shift: true };
+    expect(shortcutForInput(input('KeyG', keys, { key: 'G' }), 'linux', false, commands)).toEqual({ command: 'command.run', name: 'Git' });
+    expect(shortcutForInput(input('KeyG', keys, { key: 'G', type: 'keyUp' }), 'linux', false, commands)).toBeNull();
+    expect(shortcutForInput(input('KeyW', keys, { key: 'W' }), 'linux', false, commands)).toEqual({ command: 'session.close' });
+  });
 });
 
 describe('ViewerFrameSessions', () => {

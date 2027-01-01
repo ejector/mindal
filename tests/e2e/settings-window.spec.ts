@@ -307,6 +307,33 @@ test('the file\'s problems show under their fields and are fixed from them; a wr
   await expect(errorOf('bar.height')).toHaveText('');
 });
 
+test("mistakes in commands show in the window's message and at the top of the settings window, whose edits leave the list as it is", async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const file = join(dataDir, 'settings.yaml');
+  await openSettings(window);
+  const page = await settingsPage(launched);
+  const text = ['commands:   # mine', '  -  name:  Git    # log', '     run:   git log', '     key: G', '  - {run: htop}', '  # the end', '', ''].join('\n');
+  await writeSettingsFile(file, text);
+  const problems = [
+    `settings.yaml: command "Git": G needs ${mac ? 'Cmd, Ctrl or Alt' : 'Ctrl or Alt'}; the command has no key`,
+    'settings.yaml: commands[2]: no name; it is left out',
+  ];
+  // The message first: it goes after some seconds.
+  await expect(window.locator('.error-bar')).toHaveText(problems.join('\n'));
+  await screenshot(window, 'commands-problems');
+  await expect(page.locator('#settings-problems li')).toHaveText(problems);
+  await screenshot(page, 'settings-window-commands');
+
+  // The section is not in the file yet: it is added, and nothing else changes.
+  await page.locator('#field-bar-height').fill('32');
+  await page.locator('#field-bar-height').press('Enter');
+  await expect.poll(() => readFileSync(file, 'utf8')).toBe(`${text}bar:\n  height: 32\n`);
+
+  await writeSettingsFile(file, text.replace('key: G', 'key: Ctrl+G').replace('{run: htop}', '{name: Top, run: htop}'));
+  await expect(page.locator('#settings-problems li')).toHaveCount(0);
+});
+
 test('text pasted in the settings window lands in its field, not in the terminal', async () => {
   launched = await launchApp();
   const { app, window, dataDir } = launched;

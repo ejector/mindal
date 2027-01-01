@@ -17,6 +17,7 @@ import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
 import { Model, programName, type ClosedEntry, type ClosedSession, type KeptAt, type ModelState, type Params, type ReopenLine, type RestoreLine, type SavedSession } from './model';
 import { hasRunLine } from './command-marks';
 import { isId } from './ids';
+import { Overlays } from './overlays';
 import { Persistence, STATE_FILE } from './persistence';
 import { MindalError, SHUTTING_DOWN, type EventMessage, type Session, type SessionId, type SettingsState, type ViewerKind } from './protocol';
 import type { FoundSession, SessionBackend, SessionProcess } from './session-backend';
@@ -254,8 +255,8 @@ export interface Core {
   /** The sessions that show a viewer now, with its kind and target (main's frame navigation rules). */
   openViewers(): Array<{ session: SessionId; kind: ViewerKind; target: string }>;
   /**
-   * Closes the API server, saves the snapshots and the state, then ends the sessions' programs or
-   * leaves them running (default: `stop`). Runs once: a later call gets the promise of the first.
+   * Closes the API server, ends the overlays, saves the snapshots and the state, then ends the
+   * sessions' programs or leaves them running (default: `stop`). Runs once: a later call gets the promise of the first.
    */
   shutdown(programs?: ProgramsAtShutdown): Promise<void>;
 }
@@ -684,6 +685,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       },
     },
   });
+  const overlays = new Overlays(model, host, () => stopping);
   /** How a session's shell quotes its command lines (PowerShell's, or POSIX for any other shell). */
   const syntaxOf = (id: SessionId): LineSyntax => (host.get(id)?.shellKind === 'pwsh' ? 'pwsh' : 'posix');
   /**
@@ -1039,6 +1041,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
         const run = backend.runOf(id);
         if (run) closedRuns.set(id, run);
         forgetViewer(id);
+        overlays.sessionClosed(id);
         // A session the Model lists for a reopen keeps its history, as it was at the close.
         const listed = model.isListedClosed(id);
         const history = host.close(id, { history: listed });
@@ -1054,11 +1057,12 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     // Statuses are not saved. A title change alone schedules no save either: programs animate
     // their titles (Claude Code several times a second), and the title is only restored for an
     // exited session, so it is written with the next other change, the exit or the shutdown.
-    // Bars, viewers and settings are not saved either.
+    // Bars, viewers, overlays and settings are not saved either.
     if (
       message.event === 'session.status' ||
       message.event === 'session.bar' ||
       message.event === 'session.viewer' ||
+      message.event === 'session.overlay' ||
       message.event === 'settings.changed' ||
       titleChange
     ) {
@@ -1274,12 +1278,12 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     return keptReports.replay(id);
   };
   /**
-   * Which sessions an earlier Mindal may have left a process for. When nobody can tell, each of those
-   * that the state names: a program that still runs must not be taken for ended.
+   * The sessions and overlays that an earlier Mindal may have left a process for. When nobody can
+   * tell, each of the sessions that the state names: a program that still runs must not be taken for ended.
    */
-  const findSessions = async (named: readonly SessionId[]): Promise<SessionId[]> => {
+  const findLeft = async (named: readonly SessionId[]): Promise<string[]> => {
     try {
-      return (await backend.find()).filter((id) => isId('s', id));
+      return await backend.find();
     } catch (error) {
       console.error('Mindal: looking for programs left running failed:', error);
       leftoversError = messageOf(error);
@@ -1290,7 +1294,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     const state = loaded.kind === 'loaded' ? loaded.state : null;
     const savedIds = (state?.sessions ?? []).map((s) => s.id);
     for (const [id, run] of Object.entries(state?.closedRuns ?? {})) closedRuns.set(id, run);
-    const found = new Set(await findSessions([...savedIds, ...closedRuns.keys()]));
+    const left = await findLeft([...savedIds, ...closedRuns.keys()]);
+    const found = new Set(left.filter((id) => isId('s', id)));
     if (state) {
       // The user turned restore off: the closed sessions' lines lose their `VAR=value` words too
       // (a close made while restore was on kept them), so state.json holds no line as typed.
@@ -1319,6 +1324,12 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       host.lookUp(id, (process) => decideUnknown(id, process, wasClosed || isClosedRun(id)));
     }
     await inTime(host.whenAllFound(), ADOPT_WAIT_MS);
+    // Overlays of a Mindal that was killed: they end, and nobody waits for that.
+    for (const id of left.filter((name) => isId('ov', name))) {
+      host.lookUp(id, (process) => {
+        if (process) host.endLeftover(id, process, true);
+      });
+    }
     if (!state && model.listSessions().length === 0) {
       const ws = model.listWorkspaces()[0] ?? model.createWorkspace({ name: 'default', cwd: home });
       model.createSession({ workspace: ws.id });
@@ -1433,7 +1444,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     return run;
   };
 
-  const dispatchNow = createDispatch(model, host, reportHandlers, takeReports, reopen, findShell, openViewer, () => stopping, options.onSelect);
+  const dispatchNow = createDispatch(model, host, reportHandlers, takeReports, reopen, findShell, openViewer, overlays, () => stopping, options.onSelect);
   // Whoever has the answer to a close may rely on it: Mindal may be killed right after that.
   const dispatch: Dispatch = async (method, params) => {
     const result = await dispatchNow(method, params);
@@ -1564,7 +1575,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     for (const id of askedUnknown) lost.set(id, null);
     return lost;
   };
-  api?.serve({ model, dispatch });
+  api?.serve({ model, dispatch, openOverlayAndWait: (params, signal) => overlays.openAndWait(params, signal) });
   // Reports that were written after their folder was read, by a hook that had found Mindal closed.
   const lateReports = host.whenAllFound().then(() => keptReports.replayAllLate());
 
@@ -1604,6 +1615,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       const histories = saveSnapshots();
       // Agents get "shutting down" answers and then "not running", never a half-stopped core.
       await api?.close();
+      // After the answers to those who wait for one, and however the programs of the sessions go on.
+      overlays.end();
       try {
         await inTime(histories, HISTORY_WAIT_MS);
         // Sessions stay `running` in the saved state, so they get a new shell after the restart, or go on.
@@ -2171,6 +2184,7 @@ function createDispatch(
   reopen: (params: Params) => Promise<Session>,
   findShell: (value: string) => Promise<ShellSpec | null>,
   openViewer: (params: Params) => Promise<Session>,
+  overlays: Overlays,
   isStopping: () => boolean,
   onSelect?: (session: SessionId) => void,
 ): Dispatch {
@@ -2228,6 +2242,8 @@ function createDispatch(
     'session.markSeen': (p) => model.markSeen(p),
     'view.open': (p) => openViewer(p),
     'view.close': (p) => model.closeViewer(p),
+    'overlay.open': (p) => (p?.block === true ? overlays.openAndWait(p) : overlays.open(p)),
+    'overlay.close': (p) => overlays.close(p),
     'session.read': async (p) => {
       const session = model.resolveSession(p);
       const lines = optionalNumber(p, 'lines');
