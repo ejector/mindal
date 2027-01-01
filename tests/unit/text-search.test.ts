@@ -68,9 +68,10 @@ describe('TextSearch', () => {
     await search.start('needle');
     expect(found(search)).toEqual([...expected, '2:0:6']);
     expect(slices).toBeGreaterThan(3);
-    const long = 'needle in a haystack, '.repeat(1000).trimEnd();
+    // Longer than a slice's row; Node 22 refuses a pattern of about 15,000 characters (the find field takes 1,000).
+    const long = 'needle in a haystack, '.repeat(250).trimEnd();
     await search.start(long);
-    expect(search.count).toBe(5);
+    expect(search.count).toBe(20);
   });
 
   it('keeps the first matches up to the cap and goes on when old ones are dropped', async () => {
