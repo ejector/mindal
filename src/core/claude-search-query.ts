@@ -26,8 +26,8 @@ export const SEARCH_LENGTH_MAX = 1000;
 export const SNIPPET_LENGTH = 200;
 /** At most this much of a snippet is before the found words, so that they show in a narrow row, … */
 export const SNIPPET_LEAD = 50;
-/** … and less when they stand apart, so that they end within this much, which a row shows, … */
-export const SNIPPET_SIGHT = 85;
+/** … and less when they stand apart, so that they end within this much, which a row shows in a wide font too (Linux), … */
+export const SNIPPET_SIGHT = 70;
 /** … but never limited to less than this. */
 export const SNIPPET_LEAD_MIN = 10;
 /** At least this much text after the found words is considered (the rest of a word they are in). */

@@ -147,8 +147,8 @@ describe('the snippet', () => {
     };
     // `wordNN ` is 7 characters: the lead is cut at the start of such a word.
     expect(lead(0)).toBe(1 + 49);
-    expect(lead(9)).toBe(1 + 49);
-    expect(lead(15)).toBe(1 + 28);
+    expect(lead(9)).toBe(1 + 35);
+    expect(lead(15)).toBe(1 + 14);
     expect(lead(22)).toBe(1 + 7);
     expect(lead(38)).toBe(1 + 7);
     for (let apart = 0; apart < 38; apart++) lead(apart);
