@@ -77,7 +77,9 @@ async function start(files: Record<string, string>): Promise<{ window: Page; dat
   writeFiles(dir, files);
   const id = await readySelectedSession(launched);
   await typeCommand(launched, `cd '${dir}'`);
-  await expect.poll(async () => (await sessionOf(dataDir, id)).cwd).toBe(dir);
+  // A folder that PowerShell reports has forward slashes.
+  const slashed = (path: string): string => path.replaceAll('\\', '/');
+  await expect.poll(async () => slashed((await sessionOf(dataDir, id)).cwd)).toBe(slashed(dir));
   return { window, dataDir, id, dir };
 }
 
