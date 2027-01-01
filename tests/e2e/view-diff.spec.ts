@@ -1060,8 +1060,13 @@ test('selects words, whole lines and a cut line’s hidden end, also where lines
   await mouse.move(from.x + 60, from.y + from.height * 2);
   const old = await lineStart(frame, 'const after', '[data-deletions]');
   await mouse.move(old.x, old.y);
-  const end = await lineStart(frame, 'const last', '[data-additions]');
-  await mouse.move(end.x, end.y);
+  // In a low window the line is near the edge, where the drag scrolls the view: follow it until it stays.
+  await expect(async () => {
+    const end = await lineStart(frame, 'const last', '[data-additions]');
+    await mouse.move(end.x, end.y);
+    await window.waitForTimeout(50);
+    expect(await lineStart(frame, 'const last', '[data-additions]')).toEqual(end);
+  }).toPass({ intervals: [0], timeout: 10_000 });
   await mouse.up();
   expect(await copied(app)).toBe(`${CUT_LINE.slice(second)}\nconst after = 3;\n`);
   await screenshot(window, 'view-diff-selection-wrapped');
