@@ -4,6 +4,7 @@
 // changed; it takes a new diff in place, with the reader's place and choices kept.
 import { CodeView, preloadHighlighter, registerCustomCSSVariableTheme, type CodeViewDiffItem, type CodeViewOptions, type SearchPanelView, type SearchSession } from '@pierre/diffs';
 import { matchesAccelerator } from '../preload/commands';
+import type { ViewerPageMessage } from '../preload/messages';
 import { findControls, findKey } from '../viewer-page/find-bar';
 import { rowHeightOf } from '../viewer-page/row-geometry';
 import type { TextLook } from '../viewer-page/page-data';
@@ -506,9 +507,9 @@ function searchPanel(session: SearchSession): SearchPanelView {
   };
 }
 
-// The keyboard was in the viewer's strip: the window sends the search's key on. The message says nothing else.
+// The keyboard was in the viewer's strip: the window sends the search's key on.
 window.addEventListener('message', (event) => {
-  if (event.source === window.parent) openSearch();
+  if (event.source === window.parent && (event.data as ViewerPageMessage) === 'find') openSearch();
 });
 
 // -------------------------------------------------------------------------------------------
