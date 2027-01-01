@@ -1,8 +1,8 @@
 // The Program Status Protocol (OSC 7501, revision 0.4), by which a program tells its terminal what
 // it is doing: `parseProgramStatus` reads a report, `PROGRAM_STATUS_REPLY` answers the support
 // query, and `ProgramStatus` keeps what the programs of one session stated and says what that means
-// for the session's status. Only Claude Code and Codex set a status; other programs' reports are
-// ignored. No Node APIs, no I/O.
+// for the session's status. Only Claude Code, Codex and Kiro CLI set a status; other programs'
+// reports are ignored. No Node APIs, no I/O.
 import type { StatusState } from './types';
 
 const STATES = ['idle', 'working', 'done', 'blocked', 'error'] as const satisfies readonly StatusState[];
@@ -66,9 +66,12 @@ export type ProgramEnds = 'line' | 'exec' | 'unknown';
  */
 export type LineEnd = 'stopped' | 'noJob' | 'ended';
 
-type App = 'claude-code' | 'codex';
+type App = 'claude-code' | 'codex' | 'kiro-cli';
 
-const isApp = (app: string | null): app is App => app === 'claude-code' || app === 'codex';
+const isApp = (app: string | null): app is App => app === 'claude-code' || app === 'codex' || app === 'kiro-cli';
+
+/** Whether the app states its state again after every `fg`, so that it may be an old one; Claude Code states only changes. */
+const statesAgain = (app: App | undefined): boolean => app === 'codex' || app === 'kiro-cli';
 
 /** What the program at the terminal stated. */
 interface Stated {
@@ -137,9 +140,12 @@ export class ProgramStatus {
    * only when they are stated, and `idle` unless one of them is: a hook arrives later than the
    * statement. `error` always: whether Claude Code states a failed turn is not known. `done` never:
    * the agent states its own, after all Stop hooks (another one may make the turn go on).
+   * Kiro has no hooks of Mindal's, and states nothing at its exit after a `done` or `error`: outside
+   * its turn a hook is another agent's, started after it, so what Kiro stated is forgotten.
    * `shellsLeft`: a Stop hook that names background shells and nothing else.
    */
   hook(state: StatusState, shellsLeft = false): boolean {
+    if (this.now.turn === 'none' && this.now.records.get('')?.app === 'kiro-cli') this.now = nothingStated();
     const stated = statedBy(this.now.records);
     if (stated !== null) {
       if (state === 'done') {
@@ -256,8 +262,7 @@ export class ProgramStatus {
     this.closeTurn();
     if (turn === 'running' || turn === 'question') return { set: state };
     if (turn === 'left') return { settle: true };
-    // Claude Code states only changes; Codex states its state again after every `fg`, so it may be old.
-    if (turn === 'unknown') return this.now.records.get('')?.app === 'codex' ? { settle: true } : { set: state };
+    if (turn === 'unknown') return statesAgain(this.now.records.get('')?.app) ? { settle: true } : { set: state };
     // An `idle` before the first turn is no news, nor is an old result (`claude attach`).
     return state === 'idle' && (before === 'done' || before === 'error') ? { settle: true } : null;
   }

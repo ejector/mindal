@@ -70,12 +70,12 @@ Kiro writes `OSC 7501 ; state=…:app=kiro-cli` → main's headless terminal →
 ## Tasks
 
 ### Task 1: Follow the status Kiro states (user-facing)
-- [ ] `src/core/program-status.ts`: `kiro-cli` as an app, the rule for an unknown turn for apps that state again after `fg`, comments
-- [ ] `ProgramStatus.hook`: a hook after Kiro's turn is another agent's (R5)
-- [ ] Unit tests in `tests/unit/program-status.test.ts`: the measured order of AC1, the hooks of AC5, `clear` in mid-turn with each `ends`, Ctrl+Z and `fg` alone and beside another stopped job, a KMUX child record
-- [ ] `tests/stating-agent.ts` takes `kiro-cli`; integration test: `session wait` returns `blocked`, `done` and `idle` for it (AC2)
-- [ ] ARCHITECTURE.md: the stated status (rules, hooks) with Kiro; AGENTS.md: this plan's entry and the `program-status.ts` and `stating-agent.ts` lines; a pointer to this plan at the decision in `docs/plans/2026-12-29-accurate-statuses.md` that only `claude-code` and `codex` set a status
-- [ ] `npm run typecheck`, `npm test`
+- [x] `src/core/program-status.ts`: `kiro-cli` as an app, the rule for an unknown turn for apps that state again after `fg`, comments
+- [x] `ProgramStatus.hook`: a hook after Kiro's turn is another agent's (R5)
+- [x] Unit tests in `tests/unit/program-status.test.ts`: the measured order of AC1, the hooks of AC5, `clear` in mid-turn with each `ends`, Ctrl+Z and `fg` alone and beside another stopped job, a KMUX child record
+- [x] `tests/stating-agent.ts` takes `kiro-cli`; integration test: `session wait` returns `blocked`, `done` and `idle` for it (AC2)
+- [x] ARCHITECTURE.md: the stated status (rules, hooks) with Kiro; AGENTS.md: this plan's entry and the `program-status.ts` and `stating-agent.ts` lines; a pointer to this plan at the decision in `docs/plans/2026-12-29-accurate-statuses.md` that only `claude-code` and `codex` set a status
+- [x] `npm run typecheck`, `npm test`
 
 ### Task 2: Know a Kiro process (user-facing)
 - [ ] `src/cli/hook-guard.ts`: `isKiroProcess`, counted as an agent run; unit tests with the measured chain (`comm` and `args`), with a `claude` and a `codex` below it

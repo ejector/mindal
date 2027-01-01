@@ -1,5 +1,5 @@
-// The Program Status Protocol (OSC 7501): reading reports, and what the states Claude Code and
-// Codex state mean for a session's status.
+// The Program Status Protocol (OSC 7501): reading reports, and what the states Claude Code, Codex
+// and Kiro CLI state mean for a session's status.
 import { describe, expect, it } from 'vitest';
 import {
   parseProgramStatus,
@@ -225,6 +225,16 @@ describe('ProgramStatus: turns', () => {
     expect(question.status.exited()).toEqual(set('idle'));
   });
 
+  it("Kiro's clear ends the turn at once, also where the end is seen", () => {
+    for (const ends of ['line', 'exec', 'unknown'] as const) {
+      const { status, states } = session('kiro-cli', ends);
+      expect(states('working', 'clear')).toEqual([set('working'), set('idle')]);
+      expect(status.lineEnded('ended')).toBeNull();
+      expect(states('working', 'blocked', 'clear')).toEqual([set('working'), set('blocked'), set('idle')]);
+      expect(status.exited()).toBeNull();
+    }
+  });
+
   it('a clear without a turn changes nothing', () => {
     expect(session().states('idle', 'clear')).toEqual([null, null]);
     expect(session().states('working', 'done', 'clear')).toEqual([set('working'), set('done'), null]);
@@ -269,6 +279,45 @@ describe('ProgramStatus: hooks', () => {
     left.states('blocked', 'clear');
     left.status.hook('idle');
     expect(left.states('idle')).toEqual([null]);
+  });
+
+  it.each(['done', 'error', 'idle'] as const)("after Kiro's `%s` they are another agent's and apply", (stated) => {
+    for (const state of ['working', 'blocked', 'done', 'error', 'idle'] as const) {
+      const { status, states } = session('kiro-cli', 'unknown');
+      states('working', stated);
+      expect(status.hook(state), state).toBe(true);
+      expect(status.stated).toBeNull();
+    }
+    const { status, states } = session('kiro-cli', 'unknown');
+    states('working', stated);
+    for (const state of ['working', 'done', 'working', 'blocked', 'idle'] as const) expect(status.hook(state), state).toBe(true);
+    // A turn only hooks told of is not a stated one.
+    expect(status.lineEnded('ended')).toBeNull();
+    // The next Kiro in that shell.
+    expect(states('idle', 'working', 'done')).toEqual([null, set('working'), set('done')]);
+  });
+
+  it("while Kiro's turn runs they are judged as for Claude Code and Codex", () => {
+    for (const [stated, applied] of [
+      ['working', ['working', 'error']],
+      ['blocked', ['blocked', 'error']],
+    ] as const)
+      for (const state of ['working', 'blocked', 'done', 'error', 'idle'] as const) {
+        const { status, states } = session('kiro-cli');
+        states('working', stated);
+        expect(status.hook(state), `${stated}, ${state}`).toBe((applied as readonly string[]).includes(state));
+        expect(status.stated).toBe(stated);
+      }
+  });
+
+  it('after a `done` of Claude Code or Codex they still yield to it', () => {
+    for (const app of ['claude-code', 'codex']) {
+      const { status, states } = session(app, 'unknown');
+      states('working', 'done');
+      expect(status.hook('working')).toBe(false);
+      expect(status.hook('done')).toBe(false);
+      expect(status.stated).toBe('done');
+    }
   });
 
   it('one that does not apply leaves the turn open', () => {
@@ -473,10 +522,10 @@ describe('ProgramStatus: several stopped jobs', () => {
       expect(status.lineEnded('noJob')).toEqual(set('idle'));
     });
 
-    it('Codex states its state again: an old one only settles, a turn that goes on is set', () => {
-      for (const state of ['idle', 'done', 'error']) expect(resumed(order, 'codex').states(state)).toEqual([SETTLE]);
-      expect(resumed(order, 'codex').states('working', 'done')).toEqual([set('working'), set('done')]);
-      expect(resumed(order, 'codex').states('blocked', 'idle')).toEqual([set('blocked'), set('idle')]);
+    it.each(['codex', 'kiro-cli'])('%s states its state again: an old one only settles, a turn that goes on is set', (app) => {
+      for (const state of ['idle', 'done', 'error']) expect(resumed(order, app).states(state)).toEqual([SETTLE]);
+      expect(resumed(order, app).states('working', 'done')).toEqual([set('working'), set('done')]);
+      expect(resumed(order, app).states('blocked', 'idle')).toEqual([set('blocked'), set('idle')]);
     });
   });
 
@@ -618,5 +667,48 @@ describe('ProgramStatus: what the agents send', () => {
     const trust = session('codex');
     expect(trust.states('blocked:id=startup/trust', 'clear:id=startup/trust', 'idle')).toEqual([set('blocked'), null, SETTLE]);
     expect(trust.states('working', 'error')).toEqual([set('working'), set('error')]);
+  });
+
+  it('Kiro: prompts allowed and denied, Esc in mid-turn and at a prompt, its exit', () => {
+    const { status, raw, states } = session('kiro-cli');
+    expect(states('idle', 'working')).toEqual([null, set('working')]);
+    expect(raw('state=working:app=kiro-cli:msg=UnVubmluZw==')).toBeNull();
+    expect(raw('state=blocked:app=kiro-cli:kind=permission')).toEqual(set('blocked'));
+    // Allowed and "Deny once" state the same: the turn goes on.
+    expect(states('working', 'done')).toEqual([set('working'), set('done')]);
+    expect(states('working', 'idle')).toEqual([set('working'), set('idle')]);
+    expect(states('working', 'blocked', 'idle')).toEqual([set('working'), set('blocked'), set('idle')]);
+    expect(states('clear')).toEqual([null]);
+    expect(status.lineEnded('ended')).toBeNull();
+  });
+
+  it('Kiro: an exit after a `done` states nothing and leaves it, a kill in mid-turn leaves `idle`', () => {
+    const { status, states } = session('kiro-cli');
+    expect(states('idle', 'working', 'done')).toEqual([null, set('working'), set('done')]);
+    expect(status.lineEnded('ended')).toBeNull();
+    expect(states('idle', 'working')).toEqual([null, set('working')]);
+    expect(status.lineEnded('ended')).toEqual(set('idle'));
+  });
+
+  it('Kiro: Ctrl+Z and `fg` alone in the shell, in mid-turn and after a finished one', () => {
+    const { status, states } = session('kiro-cli');
+    states('working');
+    expect(status.lineEnded('stopped')).toBeNull();
+    expect(status.resumed()).toEqual(set('working'));
+    expect(states('working', 'done')).toEqual([null, set('done')]);
+    expect(status.lineEnded('stopped')).toBeNull();
+    expect(status.resumed()).toBeNull();
+    expect(states('done', 'working')).toEqual([null, set('working')]);
+  });
+
+  it('Kiro: several sessions in one terminal (KMUX), child records below a root that sums them up', () => {
+    const { raw, states } = session('kiro-cli');
+    expect(states('working', 'working:id=a')).toEqual([set('working'), null]);
+    expect(raw('state=idle:app=kiro-cli:id=b:title=VGVzdHM=')).toBeNull();
+    expect(states('blocked:id=b', 'blocked')).toEqual([set('blocked'), set('blocked')]);
+    // The root still says `blocked` until it is summed up again.
+    expect(states('working:id=b', 'working')).toEqual([null, set('working')]);
+    expect(states('done:id=b', 'clear:id=b', 'done:id=a', 'done')).toEqual([null, null, null, set('done')]);
+    expect(states('clear')).toEqual([null]);
   });
 });

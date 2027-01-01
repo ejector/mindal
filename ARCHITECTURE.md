@@ -111,7 +111,7 @@ command.
 | PtyBackend | `src/core/pty-backend.ts` | `spawn` → `PtyProcess` (`write`, `resize`, `onData`, `onExit`, `kill`, `foreground`); the only node-pty import | **implemented** |
 | Shell | `src/core/shell.ts`, `src/core/shell-env.ts`, `src/core/shell-integration/` | default shell per OS, shell override, the shell choices of `terminal.shell` and `session new --shell` (`resolveShellChoice`), exec command plan, login-shell environment capture, env sanitizing, OSC 133/633 E/7 integration scripts and their injection | **implemented** |
 | SessionHost | `src/core/session-host.ts`, `src/core/keys.ts`, `src/core/terminal-queries.ts` | per session: PTY + headless terminal, readiness, write/press/read, OSC 0/2/7/133/633 E/7501, replies to terminal queries, exit | **implemented** |
-| Program status | `src/core/program-status.ts` | the Program Status Protocol (OSC 7501), by which Claude Code and Codex state what they are doing: `parseProgramStatus` (a report, the support query or null), `PROGRAM_STATUS_REPLY`, `ProgramStatus` (one per session: the records, the agent's turn, and what a report, the end of the program, a Ctrl+Z or an `fg` changes: an `Effect`); no Node APIs, no I/O | **implemented** |
+| Program status | `src/core/program-status.ts` | the Program Status Protocol (OSC 7501), by which Claude Code, Codex and Kiro CLI state what they are doing: `parseProgramStatus` (a report, the support query or null), `PROGRAM_STATUS_REPLY`, `ProgramStatus` (one per session: the records, the agent's turn, and what a report, the end of the program, a Ctrl+Z or an `fg` changes: an `Effect`); no Node APIs, no I/O | **implemented** |
 | Restore lines | `src/core/restore.ts` | which command lines a restart types again and how (no Node APIs): each takes the line's `LineSyntax` (`posix`: zsh, bash, fish quoting; `pwsh`: PowerShell's backtick escapes, `''`/`""` inside quotes, `\` a plain character, no `VAR=value` prefixes); a substitution (`$(…)`, `` `…` ``, PowerShell's `(…)`/`@(…)`) is part of its word, quotes and nesting followed; `programOf` (the first word after `VAR=value` words, its last path part), `isChained` (an unquoted `;`, `&`, `|`, `&&`, `||`, newline), `keptLine(line, commands)` (null: not in `restore.commands`, chained, `claude -p`/`--print`, `claude --cloud`, `claude -w`/`--worktree`, a `claude` line with an unquoted redirection, a `claude` subcommand other than `attach`), `claudeLineId` (the UUID of `--session-id`, else of `--resume`/`-r` without `--fork-session`), `claudeResumeLine(line, id)` (the prompt and other operands, `-c`/`--continue`, `-r`/`--resume [id]`, `--fork-session`, `--session-id <id>`, `--from-pr [value]`, `--teleport [session]` dropped, `--resume <id>` added; `claude attach …` unchanged; line continuations removed), parsed as Claude's commander parser does from a table of its options (`claude --help`: value-taking, optional-value and variadic options, short flags, subcommands) ; `isClaudeAttachLine` (a `claude attach …` line, typed again as it is); `withoutAssignments` (the line from its program word on: a closed session's line saved while restore is off) | **implemented** |
 | Persistence | `src/core/persistence.ts`, `src/core/atomic-write.ts`, `src/core/local-time.ts` | `state.json` (atomic, debounced), validation, corrupt-file handling, history snapshots; `atomicWrite` (temp file, fsync, mode, rename, folder fsync) is shared with the CLI shim, `setup claude` and `setup codex`, and its non-blocking twin `atomicWriteAsync` writes the history snapshots; `local-time.ts`: local date/time parts for the restart separator and file names | **implemented** |
 | Core | `src/core/core.ts`, `src/core/run-core.ts` | `startCore()` wires Model + SessionHost + Persistence (+ ApiServer with `api: true`), first launch and restore, periodic snapshots, `shutdown()`; the dispatch shared by IPC and the API server; the run id (`runId`, `MINDAL_RUN_ID`), the routing of Claude Code reports (`session.route`) and the reset of routed sessions on detach; `run-core` runs it with the API without Electron | **implemented** |
@@ -265,7 +265,8 @@ command.
   server-side `reported` value (the last `setStatus` since the agent's last `write`/`press`)
   backs `session wait --status`.
 - Stated status (OSC 7501; plan, rules and decisions in
-  `docs/plans/2026-12-29-accurate-statuses.md`): Claude Code and Codex state `working`, `blocked`,
+  `docs/plans/2026-12-29-accurate-statuses.md`, for Kiro in `docs/plans/2027-01-01-kiro-status.md`):
+  Claude Code, Codex and Kiro CLI (`app=claude-code`, `codex`, `kiro-cli`) state `working`, `blocked`,
   `done`, `error` and `idle` themselves, at once; other programs' reports change nothing. The core
   keeps a `ProgramStatus` per session (`programs`, from its first report or job stop to its exit or close) and
   tells it the reports (with whether the program's end will be seen: the shell announced the line
@@ -280,12 +281,18 @@ command.
   status, and `fg` sets a stated `working` or `blocked` again. The shell does not say which job an
   `fg` resumes, so `ProgramStatus` counts the stopped jobs: with more than one it keeps the records
   of none, and an `fg` then sets nothing and lets hooks apply until the agent's next statement.
+  Codex and Kiro state their state again after every `fg`, so their first `idle`, `done` or `error`
+  then may be an old one and only settles; Claude Code's is set. A `clear` in mid-turn sets `idle`
+  for Claude Code and Kiro, which send it only when no turn goes on; Codex also clears around an
+  external editor, so its turn stays open where the program's end will be seen.
 - Hooks yield to the stated status: `session.setStatus` with the internal boolean `hook` (anything
   else is `invalid_params`; `status set --hook` sends it) first asks `ProgramStatus.hook`, as a
   hook arrives through a process, later than the terminal's output. While nothing is stated it
   applies. Else `working` and `blocked` apply only when they are stated, `idle` unless one of them
-  is, `error` always, `done` never. A report that does not apply gives the session, unchanged, with
-  no event. The internal boolean `shellsLeft` (a Stop hook whose JSON names only background shells)
+  is, `error` always, `done` never. Kiro has no hooks of Mindal's and states nothing at its exit after
+  a `done` or `error`, so a hook outside its turn is another agent's, started after it in the same
+  shell: what Kiro stated is forgotten and the hook applies. A report that does not apply gives the
+  session, unchanged, with no event. The internal boolean `shellsLeft` (a Stop hook whose JSON names only background shells)
   makes the turn `done` at the agent's next stated root `working`, which Claude Code sends after
   its last Stop hook, unless a `working` hook or another state comes first (the turn went on).
   Without `hook` a report always applies and changes nothing of what is stated.
