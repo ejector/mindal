@@ -2006,9 +2006,10 @@ telling the user instead of waiting again; under an older Codex's auto review a 
 the reviewer, so `session read` the child first, and when it shows the reviewer wait for
 `working,done,error,idle`, then the first list again, without telling the user),
 a Kiro child (`kiro-cli chat "<task>"`, 3.14 and later with its default agent harness, waited on the same way with nothing to
-set up; in a new folder or worktree `session read` it soon after the start, as it states nothing while it asks whether to
-trust the folder, which is the user's answer; after a timed-out wait a printed answer with only background jobs left needs no
-other wait; a denied prompt ends in `done`; no status inside tmux or with `KIRO_NO_PROGRAM_STATUS`), `status set` (Claude Code, Codex and Kiro CLI state
+set up; in a new folder or worktree a 20 s wait for any status first and, when it times out, `session read`, as it states nothing
+while it asks whether to trust the folder, which is the user's answer; after a timed-out wait a printed answer with only
+background jobs left needs no other wait; `session read` after an answered prompt, as a second queued one is not reported;
+a denied prompt ends in `done`; no status inside tmux or with `KIRO_NO_PROGRAM_STATUS`), `status set` (Claude Code, Codex and Kiro CLI state
 their status themselves, older versions of the first two report through hooks: `mindal setup claude`, `mindal setup codex`; `tests/unit/skill-status.test.ts`
 checks the setup commands, the lists of every wait and the Codex and Kiro lines), the session bar (the `bar` commands, the item format, the bar template with its
 kinds, blocks, colours, escapes and settings (`meter style: graphic` for drawn meters, `▰▱` in

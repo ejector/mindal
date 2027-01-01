@@ -393,7 +393,7 @@ The sidebar, the badge, the notifications and `mindal session wait` show what an
 
 | What happens | Claude Code, hooks alone | Codex, hooks alone | Stated by the agent |
 | --- | --- | --- | --- |
-| You stop a turn with Esc | stays `working` until the next prompt | `idle` | `idle` |
+| You stop a turn with Esc | stays `working` until the next prompt | `idle` | `idle`; Kiro with background jobs running: `working` until they end |
 | You deny a permission prompt | no report until the next prompt | `idle` | `idle`; Kiro: `working`, then `done` (Esc there: `idle`) |
 | You approve a long command | no report until the command ends | no report until the command ends | `working` at once |
 | The question whether to trust the folder | no status | no status | `blocked`; Kiro: no status |
@@ -421,9 +421,9 @@ Limits:
   when Mindal's hooks are not installed.
 - `error` raises no notification.
 - Checked on macOS with Claude Code 2.1.358 (its documentation names 2.1.295) and Kiro CLI 3.14.0.
-  Kiro's `error` and its turns that leave background jobs running come from its source, not from a
-  run. Codex's versions come from its source (0.180.0); it was not run. Linux and Windows are not
-  verified.
+  Kiro's `error`, its turns that leave background jobs running and its queued permission prompts
+  come from its source, not from a run. Codex's versions come from its source (0.180.0); it was not
+  run. Linux and Windows are not verified.
 
 ## Claude Code
 
@@ -557,15 +557,19 @@ Limits:
 ## Kiro
 
 There is nothing to set up: run `kiro-cli` in any Mindal session, and its status shows in the
-sidebar, the badge and the notifications (see [Agent statuses](#agent-statuses)). This works with
-Kiro CLI 3.14 and later and its default agent harness.
+sidebar, the badge and, once you turn them on, the notifications (see
+[Agent statuses](#agent-statuses) and [Notifications](#notifications)). This works with Kiro CLI
+3.14 and later and its default agent harness.
 
 Limits:
 
 - While Kiro asks whether to trust a new folder, the session shows no status.
 - After "Deny once" at a permission prompt Kiro goes on with its turn, so the session shows
   `working`, then `done`. Esc stops the turn (`idle`).
-- A turn that leaves background jobs running, such as a dev server, stays `working` until they end.
+- A turn that leaves background jobs running, such as a dev server, stays `working` until they end,
+  also after Esc.
+- When several permission prompts are queued, Kiro states `blocked` only for the first. Once you
+  have answered it, the session may show `idle` while the next prompt waits for you.
 - Kiro sessions get statuses only: no session bar, no sessions submenu and no restore after a
   restart.
 
@@ -851,8 +855,9 @@ have not been run:
 - code and logs in the viewer on Linux and Windows: Ctrl+F and F3, a log that is rotated or replaced
   while it is followed, and the UTF-16 logs PowerShell writes;
 - the Windows named pipe's access rules;
-- statuses that a running Codex states itself, Kiro CLI's `error` and its turns that leave
-  background jobs running, and the statuses of all three agents on Linux and Windows.
+- statuses that a running Codex states itself, Kiro CLI's `error`, its turns that leave background
+  jobs running and its queued permission prompts, and the statuses of all three agents on Linux and
+  Windows.
 
 ## License
 

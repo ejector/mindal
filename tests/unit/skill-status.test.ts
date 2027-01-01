@@ -2,7 +2,8 @@
 // says what the code does with it: the commands it quotes parse, the line `session list` prints is
 // the one it quotes, and `mindal skill show` prints the section. Its Codex lines name the setup
 // command and how to start and wait on a Codex child, its Kiro lines how to start and wait on a
-// Kiro child and when a wait cannot end, and every wait it shows lists the same statuses. Pure: no files but the skill.
+// Kiro child and when a wait cannot end, and every wait it shows lists the same statuses, but for
+// the short first wait on a Kiro child in a new folder. Pure: no files but the skill.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -86,9 +87,13 @@ describe("the skill's waits", () => {
   // The lists every wait uses: for a turn, and after `blocked`.
   const TURN = 'done,blocked,error,idle';
   const ANSWERED = 'working,done,error,idle';
+  // Whether a Kiro child in a new folder reports anything: the one short wait.
+  const ANY = 'working,done,blocked,error,idle';
 
   it('lists the end of a turn in every wait, also a failed and a stopped one', () => {
-    const lists = [...skill.matchAll(/--status ([\w,]+)/g)].map((match) => match[1]);
+    const waits = [...skill.replace(/\s+/g, ' ').matchAll(/--status ([\w,]+)(?: --timeout (\d+))?/g)].map(([, list, timeout]) => ({ list, timeout }));
+    expect(waits.filter(({ list }) => list === ANY)).toEqual([{ list: ANY, timeout: '20' }]);
+    const lists = waits.map(({ list }) => list).filter((list) => list !== ANY);
     expect(lists.filter((list) => list === TURN).length).toBeGreaterThanOrEqual(4);
     expect(new Set(lists)).toEqual(new Set([TURN, ANSWERED]));
     for (const list of [TURN, ANSWERED]) {
@@ -161,17 +166,20 @@ describe("the skill's Kiro lines", () => {
     expect(flat).toContain('Kiro CLI (3.14 and later)');
   });
 
-  it('has a child in a new folder read soon after the start, and leaves the trust to the user', () => {
+  it('has a short first wait tell whether a child in a new folder asks for trust, and leaves the trust to the user', () => {
     const trust = kiroFlat.slice(kiroFlat.indexOf('- In a folder'), kiroFlat.indexOf('- After a timed-out wait'));
-    for (const term of ['git worktree', '`session read` it soon after the start', '`mindal session select "$S"`', 'only when the user asked for it']) {
+    const first = /`mindal (session wait [^`]+)`/.exec(trust)?.[1] ?? '';
+    expect(first).toBe('session wait "$S" --status working,done,blocked,error,idle --timeout 20');
+    expect(parseArgs(words(first))).toMatchObject({ kind: 'command' });
+    for (const term of ['git worktree', 'If it times out, `session read` the child', '`mindal session select "$S"`', 'only when the user asked for it']) {
       expect(trust).toContain(term);
     }
     expect(skill).not.toContain('--trust-all-tools');
   });
 
-  it('says when not to wait again, and how a denied prompt ends', () => {
+  it('says when not to wait again, that a queued prompt is not reported, and how a denied prompt ends', () => {
     const timedOut = kiroFlat.slice(kiroFlat.indexOf('- After a timed-out wait'));
-    for (const term of ['the trust question, tell the user', 'only background jobs are left', 'do not wait again', '`done`', '`KIRO_NO_PROGRAM_STATUS`']) {
+    for (const term of ['the trust question, tell the user', 'only background jobs are left', 'do not wait again', 'also after Esc', 'only once for a queue of permission prompts', '`done`', '`KIRO_NO_PROGRAM_STATUS`']) {
       expect(timedOut).toContain(term);
     }
   });

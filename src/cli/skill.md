@@ -231,15 +231,19 @@ mindal session wait "$S" --status done,blocked,error,idle --timeout 540
 ```
 
 - In a folder that is new to it (also a new git worktree) Kiro first asks whether to trust the
-  folder, and reports nothing until that is answered: the wait would only time out. So for a child
-  in such a folder, `session read` it soon after the start, before the wait. If it shows the
-  question, show the user that session (`mindal session select "$S"`), tell them that it needs
-  them, then wait as above. The answer is theirs, and so is starting Kiro with
-  `--trust-workspace`, which trusts the folder for that launch (its hooks, MCP servers and agents
-  load): use it only when the user asked for it.
+  folder, and reports nothing until that is answered. So for a child in such a folder, first run
+  `mindal session wait "$S" --status working,done,blocked,error,idle --timeout 20`. If it returns,
+  go on with the wait above. If it times out, `session read` the child: if it shows the question,
+  show the user that session (`mindal session select "$S"`) and tell them that it needs them; then
+  wait as above. The answer is theirs, and so is starting Kiro with `--trust-workspace`, which
+  trusts the folder for that launch (its hooks, MCP servers and agents load): use it only when the
+  user asked for it.
 - After a timed-out wait, read the session. If it shows the trust question, tell the user. If the
   answer is printed and only background jobs are left (a dev server), do not wait again: Kiro
-  stays `working` until they end. Read the result.
+  stays `working` until they end, also after Esc. Read the result.
+- Kiro reports `blocked` only once for a queue of permission prompts. After you answer one,
+  `session read` the child before you wait again: if it shows another prompt, that one needs an
+  answer too, and no wait will report it.
 - A permission prompt the user denied does not stop Kiro's turn: it goes on (`working`) and ends
   in `done`. Read the result to see what was left out. Esc at the prompt gives `idle`.
 - Inside tmux, or with `KIRO_NO_PROGRAM_STATUS` set, Kiro reports nothing: `session read` it

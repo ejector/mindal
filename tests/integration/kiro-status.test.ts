@@ -22,7 +22,8 @@ afterAll(async () => {
 });
 
 describe.runIf(posix)('session wait on a program that states as Kiro does', () => {
-  const wait = (id: string, statuses = 'done,blocked,error,idle') => core.cli(['session', 'wait', id, '--status', statuses, '--timeout', '30']);
+  const wait = (id: string, statuses = 'done,blocked,error,idle', timeout = '30') =>
+    core.cli(['session', 'wait', id, '--status', statuses, '--timeout', timeout]);
   const listed = async (id: string) => {
     const { stdout } = await core.cli(['session', 'list', '--json']);
     return (JSON.parse(stdout) as Session[]).find((session) => session.id === id)!.status.state;
@@ -31,9 +32,11 @@ describe.runIf(posix)('session wait on a program that states as Kiro does', () =
   it('returns blocked at a prompt, done at the end of the turn, and idle after Esc', async () => {
     const agent = await StatingAgent.start(core, root, 'kiro-cli');
     const { id } = agent;
-    // Started before the first turn: the `idle` of the start is no news.
+    // The `idle` of the start, which Mindal has read here, is no news.
+    await agent.state('idle');
+    expect((await wait(id, 'done,blocked,error,idle', '1')).code).toBe(1);
     const asked = wait(id);
-    await agent.state('idle', 'working', 'blocked:kind=permission');
+    await agent.state('working', 'blocked:kind=permission');
     expect(await asked).toMatchObject({ code: 0, stdout: 'blocked\n' });
     expect(await listed(id)).toBe('blocked');
 

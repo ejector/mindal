@@ -701,14 +701,14 @@ describe('ProgramStatus: what the agents send', () => {
     expect(states('done', 'working')).toEqual([null, set('working')]);
   });
 
-  it('Kiro: several sessions in one terminal (KMUX), child records below a root that sums them up', () => {
+  it('Kiro: several sessions in one terminal (KMUX), a root that sums up the child records, stated before them', () => {
     const { raw, states } = session('kiro-cli');
     expect(states('working', 'working:id=a')).toEqual([set('working'), null]);
     expect(raw('state=idle:app=kiro-cli:id=b:title=VGVzdHM=')).toBeNull();
-    expect(states('blocked:id=b', 'blocked')).toEqual([set('blocked'), set('blocked')]);
-    // The root still says `blocked` until it is summed up again.
-    expect(states('working:id=b', 'working')).toEqual([null, set('working')]);
-    expect(states('done:id=b', 'clear:id=b', 'done:id=a', 'done')).toEqual([null, null, null, set('done')]);
+    expect(states('blocked', 'blocked:id=b')).toEqual([set('blocked'), set('blocked')]);
+    // The child still says `blocked` until its own record follows the root's.
+    expect(states('working', 'working:id=b')).toEqual([null, set('working')]);
+    expect(states('done', 'done:id=a', 'done:id=b', 'clear:id=b')).toEqual([set('done'), null, null, null]);
     expect(states('clear')).toEqual([null]);
   });
 });

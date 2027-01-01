@@ -52,6 +52,8 @@ kiro-cli 3.14.0, run in a PTY on macOS; every report has `app=kiro-cli`:
 | Trust question for a new folder | nothing until it is answered, then `idle`, `working` |
 | Two sub-agents | the root record only |
 | A turn ends while background jobs or workflows run (from the source, not run) | `working` with a `msg` until they end, then `done` |
+| Esc while background jobs or workflows run (from the source, not run) | `working` until they end |
+| Several permission prompts queued (from the source, not run) | `blocked` once: after an answer the next prompt follows with no `working` in between, and a report equal to the last one is not sent |
 
 It sends no support query and states the same with and without an answer. Its source also has `error` for a failed turn, and child records (`id`, `title`, `app`) with an aggregated root for KMUX (several Kiro sessions in one terminal); neither was run. Through its hooks an Esc in mid-turn is not seen (no `Stop`), so hooks would be worse than what it states.
 
@@ -99,4 +101,5 @@ Kiro writes `OSC 7501 ; state=…:app=kiro-cli` → main's headless terminal →
 - Only Kiro CLI 3.14 and later with its default harness is supported; nothing detects an older one. Why: that is the version measured; a report carries no version.
 - A turn of Kiro's that leaves background jobs shows `working` until they end, as Kiro states it. Why: only the report's `msg`, a text for people, names them, and it does not tell a dev server from an agent at work.
 - Not done: a status while Kiro asks whether to trust a folder. Why: it states nothing then.
+- Not done: a status for a second queued permission prompt. Why: Kiro states nothing new for it. The README and the skill name the limit.
 - Not done: a test against the real `kiro-cli` in the repository. Why: it needs a login and spends credits; the order of its reports is recorded here and replayed by the tests.
