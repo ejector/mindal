@@ -1,14 +1,16 @@
 // A session's status follows what its program states (OSC 7501): the wiring of `ProgramStatus`
 // (its rules: program-status.test.ts) over a core with a fake PTY backend.
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { constants as osConstants, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { startCore, type Core } from '../../src/core/core';
+import { JOB_STOP_EXIT_CODES, startCore, type Core } from '../../src/core/core';
 import type { Session, StatusState } from '../../src/core/protocol';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess } from '../../src/core/pty-backend';
 
-const JOB_STOP = 128 + osConstants.signals.SIGTSTP;
+/** The exit code of a line that Ctrl+Z stopped; undefined on Windows: no job control, and the tests that need it are skipped. */
+const JOB_STOP = [...JOB_STOP_EXIT_CODES][0];
+const withJobControl = it.skipIf(JOB_STOP === undefined);
 
 class FakePty implements PtyProcess {
   readonly pid = 4242;
@@ -184,7 +186,7 @@ describe('the status a program states', () => {
     expect(announced.status).toBe('idle');
   });
 
-  it('Ctrl+Z keeps the status, and fg brings the stated one back, also after other lines', async () => {
+  withJobControl('Ctrl+Z keeps the status, and fg brings the stated one back, also after other lines', async () => {
     const t = await setup();
     await t.run('claude');
     await t.state('working');
@@ -210,7 +212,7 @@ describe('the status a program states', () => {
     expect([t.status, t.reported]).toEqual(['idle', 'idle']);
   });
 
-  it('the end of a resumed job ends its turn; fg for no such job, jobs and bg leave the stopped one', async () => {
+  withJobControl('the end of a resumed job ends its turn; fg for no such job, jobs and bg leave the stopped one', async () => {
     const t = await setup();
     await t.run('claude');
     await t.state('blocked');
@@ -227,7 +229,7 @@ describe('the status a program states', () => {
     expect([t.status, t.reported]).toEqual(['idle', 'idle']);
   });
 
-  it('an editor and an agent stopped in one shell: either may be resumed, so nothing is set before the agent states it', async () => {
+  withJobControl('an editor and an agent stopped in one shell: either may be resumed, so nothing is set before the agent states it', async () => {
     const t = await setup();
     // Stopped before anything was stated, the editor counts too.
     await t.run('vim notes');
