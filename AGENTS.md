@@ -221,7 +221,8 @@ src/
                         Bash, WSL and Cygwin (`windowsDrivePath`, also for OSC 7), the network
                         rule on Windows
     claude-attach.ts    `claude attach <ref>` clients in the process table: which sessions show
-                        a background Claude session (`session.route`; no I/O)
+                        a background Claude session (`session.route`), which run an agent
+                        (Claude Code, Codex, Kiro CLI); no I/O
     process-table.ts    pid, ppid and command line of every process (`ps`, Windows PowerShell),
                         parsers and a 1 s cached reader with one shared read (`session.route`);
                         hook-guard reuses the `ps` arguments and parser
@@ -361,7 +362,7 @@ src/
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line),
                         setup-codex.ts (`mindal setup codex`: Codex's status hooks in
                         `<codex home>/hooks.json`), hook-guard.ts
-                        (`status set --hook`: the nested-agent check (claude or codex) over `ps`), report-target.ts (which
+                        (`status set --hook`: the nested-agent check (claude, codex or kiro-cli) over `ps`), report-target.ts (which
                         sessions a hook or status line report goes to: background routing,
                         stale run ids), claude-plan.ts
                         (the session bar's Claude plan from the env, `.claude.json`, `settings.json`

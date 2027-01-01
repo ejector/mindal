@@ -1234,7 +1234,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   // (an attach client of another job does not keep it); an unreadable table keeps it. A check
   // skips a session that was routed again or saw a command end while it awaited. What the ended
   // client stated ends too, unless the table names an agent there (a client of another job, a plain
-  // `claude` or `codex`) and something is stated: that is this agent's, so it stays with the status.
+  // `claude`, `codex` or `kiro-cli`) and something is stated: that is this agent's, so it stays with
+  // the status.
   let routedCheckPending = false;
   const checkRouted = async (): Promise<void> => {
     const fresh = freshTable(processTable);

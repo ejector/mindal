@@ -1,17 +1,19 @@
 // `mindal status set --hook`: whether a Claude Code or Codex hook may change its session's status.
 // An agent started by another agent in the same session (e.g. `claude -p` or `codex exec` run by
-// Claude Code's Bash tool, or a `claude` run by Codex) inherits `MINDAL_SESSION_ID`, and its hooks
-// would report `done` for the outer agent that is still working. Like agterm's Claude status
-// script, the hook walks its parent processes up to the session's root process (the one whose
+// Claude Code's Bash tool, or a `claude` run by Codex or Kiro CLI) inherits `MINDAL_SESSION_ID`, and
+// its hooks would report `done` for the outer agent that is still working. Like agterm's Claude
+// status script, the hook walks its parent processes up to the session's root process (the one whose
 // parent is Mindal, `MINDAL_APP_PID`) and stays silent when it finds two or more separate agent
-// runs (Claude Code or Codex) on the way. Two agent processes in a row are the same run only in
-// the observed cases: a `claude` directly under a `claude` (`claude rc` starts its sessions as
+// runs (Claude Code, Codex or Kiro CLI) on the way. Two agent processes in a row are the same run
+// only in the observed cases: a `claude` directly under a `claude` (`claude rc` starts its sessions as
 // `claude --print --sdk-url …` children) and the native `codex` directly under Codex's npm
 // launcher (`node …/@openai/codex/bin/codex.js`). Any other agent process starts a run, also one
 // directly under another agent: Codex runs a tool command as `[shell, "-lc", cmd]` through its
 // sandbox wrappers (`sandbox-exec`, `codex-linux-sandbox`), each of which execs the next, and a
 // shell execs a single simple `-c` command, so no shell is left between Codex and a `claude` or
-// `codex` it starts. A native interactive `claude` or `codex` is a single process.
+// `codex` it starts. A native interactive `claude` or `codex` is a single process. Kiro CLI has no
+// hooks of Mindal's, but an agent it starts is nested; its `kiro-cli` counts, and the `bun` and
+// `node` of its runtime below it run no agent's script, so a Kiro is one run.
 // A process that inherited the session's variables but left Mindal's process tree (tmux, screen
 // or nohup started in a session re-parent to pid 1; Codex's shared background app-server, which
 // runs hooks of sessions started anywhere) is outside Mindal: its hooks stay silent too.
@@ -109,9 +111,17 @@ function isCodexLauncher(command: string, column: 'comm' | 'args', args?: string
   return script !== undefined && (basename(script) === 'codex' || CODEX_SCRIPT.test(script));
 }
 
-/** Whether a process is an agent whose hooks report statuses: Claude Code or Codex. */
+/**
+ * Whether a process is Kiro CLI: an executable named `kiro-cli`. The `bun` and `node` it starts from
+ * its runtime folder (`…/kiro-cli/runtime/<version>/`) are not: they belong to its run.
+ */
+export function isKiroProcess(command: string, column: 'comm' | 'args'): boolean {
+  return basename(programOf(command, column)) === 'kiro-cli';
+}
+
+/** Whether a process is an agent that Mindal shows a status for: Claude Code, Codex or Kiro CLI. */
 export function isAgentProcess(command: string, column: 'comm' | 'args', args?: string): boolean {
-  return isClaudeProcess(command, column, args) || isCodexProcess(command, column, args);
+  return isClaudeProcess(command, column, args) || isCodexProcess(command, column, args) || isKiroProcess(command, column);
 }
 
 /**
@@ -147,8 +157,8 @@ function continuesRun(child: ProcessInfo, parent: ProcessInfo, column: 'comm' | 
 }
 
 /**
- * The number of separate agent runs (Claude Code or Codex) in a chain (listed from the start up):
- * every agent process starts a run, except one that continues the run of the process right below
+ * The number of separate agent runs (Claude Code, Codex or Kiro CLI) in a chain (listed from the
+ * start up): every agent process starts a run, except one that continues the run of the process right below
  * it (`continuesRun`).
  */
 export function countAgentRuns(chain: ProcessInfo[], column: 'comm' | 'args'): number {

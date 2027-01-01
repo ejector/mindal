@@ -79,10 +79,10 @@ Kiro writes `OSC 7501 ; state=…:app=kiro-cli` → main's headless terminal →
 - [x] `npm run typecheck`, `npm test`
 
 ### Task 2: Know a Kiro process (user-facing)
-- [ ] `src/cli/hook-guard.ts`: `isKiroProcess`, counted as an agent run; unit tests with the measured chain (`comm` and `args`), with a `claude` and a `codex` below it
-- [ ] `src/core/claude-attach.ts`: `isKiroCommandLine` in `agentSessions`; unit tests
-- [ ] ARCHITECTURE.md and AGENTS.md: the nested-agent guard and the agents in a session count Kiro
-- [ ] `npm run typecheck`, `npm test`
+- [x] `src/cli/hook-guard.ts`: `isKiroProcess`, counted as an agent run; unit tests with the measured chain (`comm` and `args`), with a `claude` and a `codex` below it
+- [x] `src/core/claude-attach.ts`: `isKiroCommandLine` in `agentSessions`; unit tests
+- [x] ARCHITECTURE.md and AGENTS.md: the nested-agent guard and the agents in a session count Kiro
+- [x] `npm run typecheck`, `npm test`
 
 ### Task 3: Documentation and skill (user-facing)
 - [ ] README.md, `Agent statuses`: Kiro CLI 3.14 and later in the text; in the table Kiro's value wherever the column "Stated by the agent" is not true for it (a denied prompt: `working`, then `done`, Esc there: `idle`; the trust question: no status; background agents and shells: `working` until they end; a failed turn: `error`, from its source, not run); the limits (tmux, `KIRO_NO_PROGRAM_STATUS`); what is verified

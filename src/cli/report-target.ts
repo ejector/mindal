@@ -57,7 +57,7 @@ export interface ReportTarget {
 export interface RouteOptions {
   env: EnvVars;
   call: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
-  /** The nested-agent guard (claude or codex); `hookShouldReport` by default (tests replace it). */
+  /** The nested-agent guard (claude, codex or kiro-cli); `hookShouldReport` by default (tests replace it). */
   guard?: (env: EnvVars) => boolean;
 }
 

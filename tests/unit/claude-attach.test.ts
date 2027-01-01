@@ -1,7 +1,7 @@
 // `claude attach <ref>` clients: parsing their command lines, matching refs, and the Mindal
 // sessions they run in.
 import { describe, expect, it } from 'vitest';
-import { agentSessions, attachedSessions, isClaudeCommandLine, isCodexCommandLine, parseClaudeAttach, refMatches, splitCommandLine } from '../../src/core/claude-attach';
+import { agentSessions, attachedSessions, isClaudeCommandLine, isCodexCommandLine, isKiroCommandLine, parseClaudeAttach, refMatches, splitCommandLine } from '../../src/core/claude-attach';
 import type { ProcessEntry } from '../../src/core/process-table';
 
 const UUID = '9cb27d19-0cfd-4a2b-8c3d-1234567890ab';
@@ -104,6 +104,21 @@ describe('isCodexCommandLine', () => {
   );
 });
 
+/** Kiro CLI 3.14.0's runtime folder on macOS, as measured: `ps` prints its space unquoted. */
+const KIRO_RUNTIME = '/Users/u/Library/Application Support/kiro-cli/runtime/3.14.0-16362ad33f480ad8';
+const KIRO_BUN = `${KIRO_RUNTIME}/bun --aot-program-file=${KIRO_RUNTIME}/aot/bun ${KIRO_RUNTIME}/tui.js`;
+const KIRO_NODE = `${KIRO_RUNTIME}/node --experimental-wasm-modules ${KIRO_RUNTIME}/kas/server.js`;
+
+describe('isKiroCommandLine', () => {
+  it.each(['kiro-cli', '/Users/u/.local/bin/kiro-cli chat "fix it"', '"C:\\Program Files\\Kiro CLI\\kiro-cli.exe" chat'])('Kiro CLI: %s', (line) => {
+    expect(isKiroCommandLine(line)).toBe(true);
+  });
+
+  it.each(['', KIRO_BUN, KIRO_NODE, 'vim kiro-cli', '/bin/bash -c kiro-cli', 'kiro-cli-helper', 'claude'])('not Kiro CLI: %s', (line) => {
+    expect(isKiroCommandLine(line)).toBe(false);
+  });
+});
+
 describe('refMatches', () => {
   it('matches the job id and UUID prefixes of 8+ characters, in any case', () => {
     expect(refMatches(JOB, UUID, JOB)).toBe(true);
@@ -182,5 +197,24 @@ describe('agentSessions', () => {
       ['s_a', 200],
     ]);
     expect(agentSessions(table, roots)).toEqual(['s_c', 's_b', 's_a']);
+  });
+
+  it('finds the sessions where Kiro CLI runs, in a shell or as the root', () => {
+    const row = (pid: number, ppid: number, commandLine: string): ProcessEntry => ({ pid, ppid, commandLine });
+    const table = [
+      row(200, 1, '/bin/zsh'),
+      row(201, 200, '/Users/u/.local/bin/kiro-cli chat hi'),
+      row(202, 201, KIRO_BUN),
+      row(203, 202, KIRO_NODE),
+      row(300, 1, 'kiro-cli'),
+      row(400, 1, '/bin/zsh'),
+      row(401, 400, 'vim kiro-cli'),
+    ];
+    const roots = new Map([
+      ['s_c', 400],
+      ['s_b', 300],
+      ['s_a', 200],
+    ]);
+    expect(agentSessions(table, roots)).toEqual(['s_b', 's_a']);
   });
 });

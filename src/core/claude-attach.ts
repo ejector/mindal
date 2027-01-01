@@ -1,7 +1,7 @@
 // `claude attach <ref>` clients in the process table: which Mindal sessions show a Claude Code
 // session that runs under Claude's background supervisor. Host-free and without I/O: the core
 // gives the process table (`process-table.ts`) and each session's PTY root pid. Also which sessions
-// run an agent (Claude Code or Codex) at all.
+// run an agent (Claude Code, Codex or Kiro CLI) at all.
 import type { ProcessEntry } from './process-table';
 import type { SessionId } from './protocol';
 
@@ -109,6 +109,15 @@ export function isCodexCommandLine(commandLine: string): boolean {
   return runs(commandLine, (path) => programBase(path) === 'codex', isCodexScript);
 }
 
+/**
+ * Whether a command line runs Kiro CLI: its program is `kiro-cli` (any path, `.exe`). The `bun` and
+ * `node` it starts from its runtime folder are not it (`isKiroProcess` in `src/cli/hook-guard.ts`).
+ */
+export function isKiroCommandLine(commandLine: string): boolean {
+  const program = splitCommandLine(commandLine.trim())[0];
+  return program !== undefined && programBase(program) === 'kiro-cli';
+}
+
 /** Whether a command line's program is `isBinary`, or a JS runtime whose script (after its own options) is `isScript`. */
 function runs(commandLine: string, isBinary: (path: string) => boolean, isScript: (path: string) => boolean): boolean {
   const words = splitCommandLine(commandLine.trim());
@@ -192,9 +201,13 @@ export function attachedSessions(
   });
 }
 
-/** The Mindal sessions where Claude Code (an attach client too) or Codex runs, in the order of `sessionRoots`. */
+/** The Mindal sessions where Claude Code (an attach client too), Codex or Kiro CLI runs, in the order of `sessionRoots`. */
 export function agentSessions(table: readonly ProcessEntry[], sessionRoots: ReadonlyMap<SessionId, number>): SessionId[] {
-  return sessionsRunning(table, sessionRoots, (commandLine) => isClaudeCommandLine(commandLine) || isCodexCommandLine(commandLine));
+  return sessionsRunning(
+    table,
+    sessionRoots,
+    (commandLine) => isClaudeCommandLine(commandLine) || isCodexCommandLine(commandLine) || isKiroCommandLine(commandLine),
+  );
 }
 
 /** The Mindal sessions whose PTY root process is (or is an ancestor of) a process whose command line `matches`. */

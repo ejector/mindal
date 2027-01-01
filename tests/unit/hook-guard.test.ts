@@ -1,6 +1,6 @@
-// `status set --hook`: the nested-agent check (Claude Code or Codex) over a process table.
+// `status set --hook`: the nested-agent check (Claude Code, Codex or Kiro CLI) over a process table.
 import { describe, expect, it } from 'vitest';
-import { countAgentRuns, hookShouldReport, isAgentProcess, isClaudeProcess, isCodexProcess, isJsRuntime, parseProcessTable, psColumn, sessionChain } from '../../src/cli/hook-guard';
+import { countAgentRuns, hookShouldReport, isAgentProcess, isClaudeProcess, isCodexProcess, isJsRuntime, isKiroProcess, parseProcessTable, psColumn, sessionChain } from '../../src/cli/hook-guard';
 
 /** A `ps` table from `[pid, ppid, command]` rows. */
 function ps(rows: Array<[number, number, string]>): string {
@@ -76,10 +76,36 @@ describe('isCodexProcess', () => {
     expect(isCodexProcess('/opt/homebrew/bin/node', 'comm', 'node /x/codex.js')).toBe(false);
   });
 
-  it('isAgentProcess is Claude Code or Codex', () => {
+  it('isAgentProcess is Claude Code, Codex or Kiro CLI', () => {
     expect(isAgentProcess('claude', 'comm')).toBe(true);
     expect(isAgentProcess('/opt/homebrew/bin/codex', 'comm')).toBe(true);
+    expect(isAgentProcess('/Users/u/.local/bin/kiro-cli', 'comm')).toBe(true);
     expect(isAgentProcess('/bin/zsh', 'comm')).toBe(false);
+  });
+});
+
+/** Kiro CLI 3.14.0's runtime folder on macOS, as measured: its path has a space. */
+const KIRO_RUNTIME = '/Users/u/Library/Application Support/kiro-cli/runtime/3.14.0-16362ad33f480ad8';
+const KIRO_BUN_ARGS = `${KIRO_RUNTIME}/bun --aot-program-file=${KIRO_RUNTIME}/aot/bun ${KIRO_RUNTIME}/tui.js`;
+const KIRO_NODE_ARGS = `${KIRO_RUNTIME}/node --experimental-wasm-modules ${KIRO_RUNTIME}/kas/server.js`;
+
+describe('isKiroProcess', () => {
+  it('knows kiro-cli by name', () => {
+    expect(isKiroProcess('kiro-cli', 'comm')).toBe(true);
+    expect(isKiroProcess('/Users/u/.local/bin/kiro-cli', 'comm')).toBe(true);
+    expect(isKiroProcess('/Applications/Kiro CLI.app/Contents/MacOS/kiro-cli', 'comm')).toBe(true);
+    expect(isKiroProcess('/home/u/.local/bin/kiro-cli chat "fix it"', 'args')).toBe(true);
+  });
+
+  it('does not take its runtime, shells or other programs for kiro-cli', () => {
+    for (const [comm, args] of [[`${KIRO_RUNTIME}/bun`, KIRO_BUN_ARGS], [`${KIRO_RUNTIME}/node`, KIRO_NODE_ARGS]] as const) {
+      expect(isKiroProcess(comm, 'comm')).toBe(false);
+      expect(isAgentProcess(comm, 'comm', args)).toBe(false);
+      expect(isAgentProcess(args, 'args')).toBe(false);
+    }
+    expect(isKiroProcess('/bin/zsh', 'comm')).toBe(false);
+    expect(isKiroProcess('vim kiro-cli', 'args')).toBe(false);
+    expect(isKiroProcess('kiro-cli-helper', 'comm')).toBe(false);
   });
 });
 
@@ -280,6 +306,45 @@ describe('hookShouldReport', () => {
     asked.length = 0;
     expect(hookShouldReport({ env, platform: 'darwin', startPid: 430, readTable })).toBe(false);
     expect(asked).toEqual(['comm', 'args']);
+  });
+
+  it('counts kiro-cli, its bun and its node as one run, and a claude or codex below it as a second', () => {
+    // app 100 → zsh 200 → kiro-cli 300 → bun 310 → node 320 → a tool's or hook's shell 330, under
+    // which run claude 400 → hook sh 410, codex 500 → hook sh 510, and Codex's npm launcher
+    // 600 → codex 610 → hook sh 620.
+    const rows: Array<[pid: number, ppid: number, comm: string, args?: string]> = [
+      [100, 1, 'Electron'],
+      [200, 100, '/bin/zsh'],
+      [300, 200, '/Users/u/.local/bin/kiro-cli', '/Users/u/.local/bin/kiro-cli chat hi'],
+      [310, 300, `${KIRO_RUNTIME}/bun`, KIRO_BUN_ARGS],
+      [320, 310, `${KIRO_RUNTIME}/node`, KIRO_NODE_ARGS],
+      [330, 320, '/bin/sh', '/bin/sh -c x'],
+      [400, 330, 'claude', 'claude -p hi'],
+      [410, 400, '/bin/sh'],
+      [500, 330, '/opt/homebrew/bin/codex', 'codex exec hi'],
+      [510, 500, '/bin/sh'],
+      [600, 330, '/opt/homebrew/bin/node', 'node /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js'],
+      [610, 600, '/opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/codex/codex'],
+      [620, 610, '/bin/sh'],
+    ];
+    const readTable = (column: 'comm' | 'args') => ps(rows.map(([pid, ppid, comm, args]) => [pid, ppid, column === 'comm' ? comm : (args ?? comm)]));
+    for (const platform of ['darwin', 'linux'] as const) {
+      const report = (startPid: number) => hookShouldReport({ env, platform, startPid, readTable });
+      expect(report(330)).toBe(true);
+      expect(report(410)).toBe(false);
+      expect(report(510)).toBe(false);
+      expect(report(620)).toBe(false);
+    }
+    // `true` above could also be no run at all: the exact counts.
+    for (const column of ['comm', 'args'] as const) {
+      const args = parseProcessTable(readTable('args'));
+      const count = (startPid: number) => {
+        const chain = sessionChain(parseProcessTable(readTable(column)), startPid, 100);
+        if (!Array.isArray(chain)) throw new Error('no chain');
+        return countAgentRuns(chain.map((info) => ({ ...info, args: args.get(info.pid)?.command })), column);
+      };
+      expect([330, 410, 510, 620].map(count)).toEqual([1, 2, 2, 2]);
+    }
   });
 
   it('reports when ps fails, the chain is broken, and always on Windows', () => {

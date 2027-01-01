@@ -534,6 +534,32 @@ describe('a routed session after its attach client ends (R9)', () => {
     expect(statuses).toEqual(['done']);
   });
 
+  it("the end of a job's attach client leaves what Kiro CLI stated since", async () => {
+    const { core, table, first, firstPty } = await setup(20);
+    const shell = { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' };
+    const states = async (app: string, ...list: string[]): Promise<void> => {
+      firstPty.print(list.map((state) => `\x1b]7501;state=${state}:app=${app}\x07`).join(''));
+      await core.host.get(first.id)!.flush();
+    };
+    table.rows = [shell, { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` }];
+    firstPty.foregroundName = 'claude';
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true, jobId: JOB });
+    await states('claude-code', 'clear', 'working', 'clear');
+    await states('kiro-cli', 'idle', 'working');
+    const statuses: string[] = [];
+    core.model.subscribe((m) => {
+      if (m.event === 'session.status') statuses.push(m.data.status.state);
+    });
+    firstPty.foregroundName = 'kiro-cli';
+    table.rows = [shell, { pid: 5002, ppid: firstPty.pid, commandLine: '/Users/me/.local/bin/kiro-cli chat hi' }];
+    await expect.poll(() => bar(core, first.id)).toEqual([]);
+    expect(status(core, first.id)).toBe('working');
+    // Its turn is still open: its end is seen.
+    await states('kiro-cli', 'done');
+    expect(statuses).toEqual(['done']);
+  });
+
   it("the end of a job's attach client ends what it stated when no agent is left", async () => {
     const { core, table, first, firstPty } = await setup(20);
     const shell = { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' };
