@@ -623,6 +623,7 @@ export class TerminalArea {
     this.empty.hidden = ids.length > 0;
     for (const pane of this.shownPanes()) {
       if (ids.includes(pane.view.session)) continue;
+      pane.viewer?.paneShown(false);
       pane.element.hidden = true;
       pane.element.classList.remove('focused');
       pane.view.hide();
@@ -647,7 +648,11 @@ export class TerminalArea {
     });
     this.applySizes();
     this.updateSashes();
-    for (const pane of this.shownPanes()) pane.element.hidden = false;
+    for (const pane of this.shownPanes()) {
+      if (!pane.element.hidden) continue;
+      pane.element.hidden = false;
+      pane.viewer?.paneShown(true);
+    }
     for (const pane of this.shownPanes()) {
       if (pane.view.visible && !created.has(pane.view.session)) continue;
       pane.view.show(); // sized before the snapshot, so main's terminal already has the pane's size

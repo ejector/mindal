@@ -1557,7 +1557,9 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   ('session.close')`) closes the focused pane's viewer (`terminals.focusedViewer()`) instead of
   the session, and Close and Close Session then focus the terminal. A pane with a viewer takes
   no dropped files. Cmd+F / Ctrl+F pressed in the strip of a text page gives its frame the
-  keyboard and an empty `postMessage`, at which the page opens its search. The renderer tells main whether a split is shown (`app.splitShown`, sent when
+  keyboard and posts `find` to it (`ViewerPageMessage`), at which the page opens its search. The
+  window also posts `hidden` and `shown` to a text page when its pane is: Chromium may show a page
+  again at its top, so the page goes back to its place itself. The renderer tells main whether a split is shown (`app.splitShown`, sent when
   it changes) for the pane keys of a focused frame. `mindalDebug.viewer(session)` (shown, the
   strip's name, the frame's `src` and `sandbox`, the error panel's text, whether it has the focus)
   and `mindalDebug.knownViewer(session)` (the state's viewer) serve E2E.

@@ -337,13 +337,20 @@ test('is at its line once its hidden session is shown; hiding, showing and resiz
   await sessionRow(window, name).click();
   await expect.poll(async () => (await viewerState(window, id))?.shown).toBe(true);
   await expect(viewerFrame(window, id).locator('.code', { hasText: 'renamed' }).first()).toBeVisible();
-  expect(await topLine(window, id)).toBe(top);
+  await expect.poll(() => topLine(window, id)).toBe(top);
   // And shown at once.
   await sessionRow(window, 'other').click();
   await expect.poll(async () => (await viewerState(window, id))?.shown).toBe(false);
   writeFileSync(join(dir, 'main.ts'), source(400, 'changed'));
   await sessionRow(window, name).click();
   await expect(viewerFrame(window, id).locator('.code', { hasText: 'changed' }).first()).toBeVisible();
+  await expect.poll(() => topLine(window, id)).toBe(top);
+  // And with nothing new.
+  await sessionRow(window, 'other').click();
+  await expect.poll(async () => (await viewerState(window, id))?.shown).toBe(false);
+  await sessionRow(window, name).click();
+  await expect.poll(async () => (await viewerState(window, id))?.shown).toBe(true);
+  await still(window, id);
   expect(await topLine(window, id)).toBe(top);
 
   const resize = (by: number): Promise<void> =>

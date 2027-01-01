@@ -3,6 +3,7 @@
 // whether the file or the terminal's look changed. A log opens at its end and follows it; the line
 // at the page's bottom says so and has the buttons for wrapping and the search.
 import { matchesAccelerator } from '../preload/commands';
+import type { ViewerPageMessage } from '../preload/messages';
 import { bottomLine } from './bottom-line';
 import { FindBar } from './find-bar';
 import type { TextLook, TextPageStart } from './page-data';
@@ -104,9 +105,12 @@ const findBar: FindBar = new FindBar(document.body, platform, {
   toggled: () => view.layoutChanged(),
   left: (match) => view.select(match),
 });
-// The keyboard was in the viewer's strip: the window sends the key on. The message says nothing else.
 window.addEventListener('message', (event) => {
-  if (event.source === window.parent) findBar.open();
+  if (event.source !== window.parent) return;
+  const message = event.data as ViewerPageMessage;
+  // The keyboard was in the viewer's strip: the window sends the key on.
+  if (message === 'find') findBar.open();
+  else view.setHidden(message === 'hidden');
 });
 
 const footer = document.createElement('footer');

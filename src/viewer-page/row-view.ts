@@ -127,6 +127,8 @@ export class RowView {
    * then: another position at the same height is the user's scrolling.
    */
   private known = { scroll: 0, height: 0 };
+  /** Whether the window said that the page's pane is hidden. */
+  private isHidden = false;
   /** Whether a frame is asked for, to go to the view's place once its pane is shown. */
   private awaitsFrame = false;
   /** Whether the text is being changed: what is drawn meanwhile would be of two texts. */
@@ -186,15 +188,24 @@ export class RowView {
    * size (`clientHeight`) and has its scroll position at 0, without an event: only its boxes are gone.
    */
   private get hasSize(): boolean {
-    return this.page.clientHeight > 0 && this.page.clientWidth > 0 && this.page.getClientRects().length > 0;
+    return !this.isHidden && this.page.clientHeight > 0 && this.page.clientWidth > 0 && this.page.getClientRects().length > 0;
   }
 
   /**
-   * The page changes while it is hidden: the scroll position is not the user's until the view is at
-   * its place again. It goes there in the next frame, which comes once the pane is shown: no event
-   * need come then.
+   * The page's pane is about to be hidden, or is shown again. The browser may leave a page shown
+   * again at its top, which is no scroll of the user's: the view goes back to its place itself.
    */
-  private changesHidden(): void {
+  setHidden(hidden: boolean): void {
+    if (hidden) this.noticeScroll();
+    this.isHidden = hidden;
+    if (!hidden) this.awaitFrame();
+  }
+
+  /**
+   * The scroll position is not the user's until the view is at its place again. It goes there in the
+   * next frame, which comes once the pane is shown: no event need come then.
+   */
+  private awaitFrame(): void {
     this.known.height = 0;
     if (this.awaitsFrame) return;
     this.awaitsFrame = true;
@@ -279,7 +290,7 @@ export class RowView {
     this.mark = marked ? place : null;
     this.goal = place;
     if (this.hasSize) this.reachGoal();
-    else this.changesHidden();
+    else this.awaitFrame();
   }
 
   /** Has a match in view, scrolling only when it is not. */
@@ -349,7 +360,7 @@ export class RowView {
    * and one that came with another height is the browser's: a `resize` event follows.
    */
   private noticeScroll(): void {
-    if (!this.hasSize) return this.changesHidden();
+    if (!this.hasSize) return this.awaitFrame();
     if (this.goal || this.page.clientHeight !== this.known.height) return;
     const scroll = this.page.scrollTop;
     if (Math.abs(scroll - this.known.scroll) < 1) return;

@@ -12,7 +12,7 @@
 // search field of its own: its key, pressed in the strip, is sent on to the page.
 import type { SessionId, Viewer } from '../core/types';
 import { acceleratorFor, FIND_ACCELERATORS, matchesAccelerator } from '../preload/commands';
-import { viewerFrameName } from '../preload/messages';
+import { viewerFrameName, type ViewerPageMessage } from '../preload/messages';
 import { KeyboardHold } from './keyboard-hold';
 import { failureBelongs, failureText, frameSandbox, loadsAgain, opensInBrowser, revisionUrl, viewerChange, viewerLabel, viewerTooltip } from './viewer';
 
@@ -100,8 +100,7 @@ export class ViewerView {
       if (!matchesAccelerator(event, acceleratorFor(FIND_ACCELERATORS.find, window.mindal.platform))) return;
       event.preventDefault();
       this.focus();
-      // The frame's origin has no name. The message says nothing, so any page may get it.
-      this.frame.contentWindow?.postMessage(null, '*');
+      this.tellPage('find');
     });
 
     this.body = document.createElement('div');
@@ -129,6 +128,15 @@ export class ViewerView {
       return;
     }
     focusFrame(this.frame);
+  }
+
+  /** The viewer's pane is shown again, or is about to be hidden: a text page keeps its place by it. */
+  paneShown(shown: boolean): void {
+    if (this.viewer.kind === 'text') this.tellPage(shown ? 'shown' : 'hidden');
+  }
+
+  private tellPage(message: ViewerPageMessage): void {
+    this.frame.contentWindow?.postMessage(message, '*');
   }
 
   /** Makes sure the frame has the keyboard while it is the page's active element (`KeyboardHold`). */
