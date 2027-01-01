@@ -2,7 +2,7 @@
 
 You are running inside Mindal, a terminal whose sidebar lists workspaces and their sessions
 (terminal tabs). The `mindal` CLI lets you create workspaces and sessions, type into them, press
-keys, read their output, start other Claude Code (or Codex) agents in them and wait for their
+keys, read their output, start other Claude Code, Codex or Kiro agents in them and wait for their
 status, and show the user a page (a markdown or HTML file, the changes you made, code, a log, a dev
 server's page) over a session's terminal. The user sees every session and its status in the sidebar.
 
@@ -219,6 +219,32 @@ mindal session wait "$S" --status done,blocked,error,idle --timeout 540
   with `--status working,done,error,idle --timeout 540`, then wait for `done,blocked,error,idle`
   again.
 
+### A Kiro agent
+
+Kiro CLI (3.14 and later, with its default agent harness) reports the same statuses with nothing
+to set up: start it as `kiro-cli chat "<task>"` and wait the same way:
+
+```sh
+mindal session write "$S" 'kiro-cli chat "Review the changes in src/ and list the bugs you find"'
+mindal session press "$S" enter
+mindal session wait "$S" --status done,blocked,error,idle --timeout 540
+```
+
+- In a folder that is new to it (also a new git worktree) Kiro first asks whether to trust the
+  folder, and reports nothing until that is answered: the wait would only time out. So for a child
+  in such a folder, `session read` it soon after the start, before the wait. If it shows the
+  question, show the user that session (`mindal session select "$S"`), tell them that it needs
+  them, then wait as above. The answer is theirs, and so is starting Kiro with
+  `--trust-workspace`, which trusts the folder for that launch (its hooks, MCP servers and agents
+  load): use it only when the user asked for it.
+- After a timed-out wait, read the session. If it shows the trust question, tell the user. If the
+  answer is printed and only background jobs are left (a dev server), do not wait again: Kiro
+  stays `working` until they end. Read the result.
+- A permission prompt the user denied does not stop Kiro's turn: it goes on (`working`) and ends
+  in `done`. Read the result to see what was left out. Esc at the prompt gives `idle`.
+- Inside tmux, or with `KIRO_NO_PROGRAM_STATUS` set, Kiro reports nothing: `session read` it
+  instead of waiting.
+
 ## Splits: helpers side by side
 
 The window can show several sessions side by side in a split (panes left to right). Each pane is
@@ -421,10 +447,10 @@ sessions do not keep working:
 ## Statuses
 
 Statuses are `working`, `blocked`, `done`, `error` and `idle`; the sidebar shows them. Claude Code
-(2.1.295 and later) and Codex (0.164 and later) tell Mindal theirs themselves; older versions, and
-Claude Code inside tmux, report through hooks (`mindal setup claude` and `mindal setup codex`
-install them), which miss a Claude Code turn the user stopped. Any program can set one, with a
-message (an `error`'s says what went wrong).
+(2.1.295 and later), Codex (0.164 and later) and Kiro CLI (3.14 and later) tell Mindal theirs
+themselves; older versions of Claude Code and Codex, and Claude Code inside tmux, report through
+hooks (`mindal setup claude` and `mindal setup codex` install them), which miss a Claude Code turn
+the user stopped. Any program can set one, with a message (an `error`'s says what went wrong).
 While you work, tell the user what you are doing: set a short message (a few words) with
 `working`, and change it at each step of your task:
 

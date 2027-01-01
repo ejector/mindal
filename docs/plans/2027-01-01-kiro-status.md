@@ -85,11 +85,11 @@ Kiro writes `OSC 7501 ; state=…:app=kiro-cli` → main's headless terminal →
 - [x] `npm run typecheck`, `npm test`
 
 ### Task 3: Documentation and skill (user-facing)
-- [ ] README.md, `Agent statuses`: Kiro CLI 3.14 and later in the text; in the table Kiro's value wherever the column "Stated by the agent" is not true for it (a denied prompt: `working`, then `done`, Esc there: `idle`; the trust question: no status; background agents and shells: `working` until they end; a failed turn: `error`, from its source, not run); the limits (tmux, `KIRO_NO_PROGRAM_STATUS`); what is verified
-- [ ] README.md: a `Kiro` section (no setup, 3.14 and later with the default agent harness, statuses only, the trust question) and the other lists that name the agents
-- [ ] `src/cli/skill.md`: a Kiro child (`kiro-cli chat "<task>"`, the wait; after a timed-out wait read the session: the trust question needs the user, a printed answer with only background jobs left needs no other wait; a denied prompt ends in `done`), the introduction and the Statuses section; `tests/unit/skill-status.test.ts` covers the Kiro lines
-- [ ] `status set` help and the docs tables in ARCHITECTURE.md that describe the skill
-- [ ] `npm run typecheck`, `npm test`, `npm run test:e2e`
+- [x] README.md, `Agent statuses`: Kiro CLI 3.14 and later in the text; in the table Kiro's value wherever the column "Stated by the agent" is not true for it (a denied prompt: `working`, then `done`, Esc there: `idle`; the trust question: no status; background agents and shells: `working` until they end; a failed turn: `error`, from its source, not run); the limits (tmux, `KIRO_NO_PROGRAM_STATUS`); what is verified
+- [x] README.md: a `Kiro` section (no setup, 3.14 and later with the default agent harness, statuses only, the trust question) and the other lists that name the agents
+- [x] `src/cli/skill.md`: a Kiro child (`kiro-cli chat "<task>"`, the wait; after a timed-out wait read the session: the trust question needs the user, a printed answer with only background jobs left needs no other wait; a denied prompt ends in `done`), the introduction and the Statuses section; `tests/unit/skill-status.test.ts` covers the Kiro lines
+- [x] `status set` help and the docs tables in ARCHITECTURE.md that describe the skill
+- [x] `npm run typecheck`, `npm test`, `npm run test:e2e`
 
 ### Task 4: Check with the real Kiro CLI
 - [x] By hand, never by an implementing agent: run a core built from this branch with a temp `MINDAL_DATA_DIR` and no inherited `MINDAL_*`, `CLAUDE*` variables, start Kiro CLI 3.14.0 in a session, and record under AC9 what `session wait` and `session list` show at a prompt, after it is allowed, and after Esc in mid-turn
