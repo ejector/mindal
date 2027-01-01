@@ -349,6 +349,11 @@ export function isWslBash(file: string, platform: NodeJS.Platform = process.plat
   return (name === 'bash.exe' || name === 'bash') && (folder === 'system32' || folder === 'sysnative');
 }
 
+/** True for a shell that runs in WSL: `wsl.exe` or WSL's `bash.exe` (`isWslBash`), on Windows only. */
+export function isWslShell(file: string, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32' && (/(?:^|[\\/])wsl(?:\.exe)?$/i.test(file) || isWslBash(file, platform));
+}
+
 export interface IntegratedSpawn {
   file: string;
   args: string[];

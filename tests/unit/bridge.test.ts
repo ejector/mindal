@@ -539,6 +539,84 @@ describe('WindowBridge', () => {
     expect(opened).toEqual([report, report, report, report, report, report]);
   });
 
+  describe('paths clicked in a terminal', () => {
+    /** A bridge whose session is in a folder with `main.ts`, `tool.command`, `tool.bin` and `sub/`; what it gave to the OS. */
+    async function setupPaths() {
+      const shown: string[] = [];
+      const opened: string[] = [];
+      const s = await setup({
+        showItemInFolder: (path) => void shown.push(path),
+        openPath: (path) => (opened.push(path), ''),
+        openExternal: (url) => void opened.push(url),
+      });
+      const work = join(realpathSync.native(s.root), 'work');
+      mkdirSync(join(work, 'sub'), { recursive: true });
+      writeFileSync(join(work, 'main.ts'), 'export {};\n');
+      writeFileSync(join(work, 'tool.command'), '#!/bin/sh\n');
+      writeFileSync(join(work, 'tool.bin'), Buffer.from([0, 1, 2]));
+      s.core.model.setCwd(s.session.id, work);
+      const viewer = () => s.core.model.getSession(s.session.id)!.viewer;
+      return { ...s, work, shown, opened, viewer };
+    }
+
+    it('says which exist, for at most 256 texts of at most 4096 characters', async () => {
+      const { bridge, session } = await setupPaths();
+      const find = (paths: unknown) => bridge.invoke('app.findPaths', { session: session.id, paths });
+      expect(await find(['main.ts', 'sub/', 'missing.ts'])).toEqual({ found: ['file', 'folder', null] });
+      expect(await find([])).toEqual({ found: [] });
+      expect(await find(Array(256).fill('a'.repeat(4096)))).toEqual({ found: Array(256).fill(null) });
+      for (const paths of [undefined, 'main.ts', [1], [''], [null], Array(257).fill('a'), ['a'.repeat(4097)]]) {
+        await expect(find(paths)).rejects.toMatchObject({ code: 'invalid_params' });
+      }
+      await expect(bridge.invoke('app.findPaths', { session: 's_nope', paths: [] })).rejects.toMatchObject({ code: 'not_found' });
+    });
+
+    it('opens a file in the viewer over the session; Open in Browser is refused for it', async () => {
+      const { bridge, session, work, shown, opened, viewer } = await setupPaths();
+      expect(await bridge.invoke('app.openPath', { session: session.id, path: 'main.ts', line: 42, column: 7 })).toEqual({ ok: true });
+      expect(viewer()).toEqual({ kind: 'file', target: join(work, 'main.ts'), js: false, revision: 1, line: 42, column: 7 });
+      // A script is shown as text, never opened by its address: that would run it.
+      await bridge.invoke('app.openPath', { session: session.id, path: 'tool.command', line: null, column: null });
+      expect(viewer()).toMatchObject({ kind: 'file', target: join(work, 'tool.command'), line: null });
+      await expect(bridge.invoke('app.openViewer', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params', message: expect.stringContaining('cannot be opened in the browser') });
+      expect([shown, opened]).toEqual([[], []]);
+    });
+
+    it('shows a folder and a file the viewer cannot show in the file manager, never opens them', async () => {
+      const { bridge, session, work, shown, opened, viewer } = await setupPaths();
+      await bridge.invoke('app.openPath', { session: session.id, path: 'tool.bin' });
+      await bridge.invoke('app.openPath', { session: session.id, path: './sub/' });
+      expect(shown).toEqual([join(work, 'tool.bin'), join(work, 'sub')]);
+      expect(opened).toEqual([]);
+      expect(viewer()).toBeNull();
+    });
+
+    it('refuses wrong parameters and a missing file', async () => {
+      const { bridge, session, shown, opened, viewer } = await setupPaths();
+      const open = (params: Record<string, unknown>) => bridge.invoke('app.openPath', { session: session.id, path: 'main.ts', ...params });
+      for (const params of [{ path: undefined }, { path: '' }, { path: 4 }, { path: 'a'.repeat(4097) }, { line: 0 }, { line: '4' }, { line: 1, column: 1.5 }, { column: 2 }, { path: 'sub/', line: -1 }]) {
+        await expect(open(params), JSON.stringify(params).slice(0, 60)).rejects.toMatchObject({ code: 'invalid_params' });
+      }
+      await expect(open({ path: 'missing.ts' })).rejects.toMatchObject({ code: 'not_found', message: 'File not found: missing.ts' });
+      await expect(open({ session: 's_nope' })).rejects.toMatchObject({ code: 'not_found' });
+      expect([shown, opened, viewer()]).toEqual([[], [], null]);
+    });
+
+    it('works in a locked session, which stays locked, and in an exited one', async () => {
+      const { core, bridge, session, work, pty } = await setupPaths();
+      const worker = (await bridge.invoke('session.create', { workspace: 'default', owner: session.id, cwd: work })) as Session;
+      expect(worker.userInput).toBe('locked');
+      expect(await bridge.invoke('app.findPaths', { session: worker.id, paths: ['main.ts'] })).toEqual({ found: ['file'] });
+      await bridge.invoke('app.openPath', { session: worker.id, path: 'main.ts' });
+      expect(core.model.getSession(worker.id)).toMatchObject({ userInput: 'locked', viewer: { kind: 'file' } });
+      pty.kill();
+      await vi.waitFor(() => expect(core.model.getSession(session.id)!.state).toBe('exited'));
+      expect(await bridge.invoke('app.findPaths', { session: session.id, paths: ['main.ts'] })).toEqual({ found: ['file'] });
+      await bridge.invoke('app.openPath', { session: session.id, path: 'main.ts' });
+      expect(core.model.getSession(session.id)!.viewer).toMatchObject({ kind: 'file', target: join(work, 'main.ts') });
+    });
+  });
+
   it("finds a URL viewer's frame by the session it belongs to, never another frame of its origin", async () => {
     const opened: string[] = [];
     const frames: Array<{ url: string; session: string | null }> = [];

@@ -48,6 +48,9 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
 - Split-of placement (a session an agent opens with `--split-of` lands and is owned as the window's Split Session places it) plan and decisions: [`docs/plans/2026-12-17-split-of-placement.md`](docs/plans/2026-12-17-split-of-placement.md)
 - Split Session button (the title bar's icon button) plan and decisions: [`docs/plans/2026-12-18-split-button.md`](docs/plans/2026-12-18-split-button.md)
 - Settings window (Settings…, Cmd/Ctrl+,) plan and decisions: [`docs/plans/2026-12-18-settings-window.md`](docs/plans/2026-12-18-settings-window.md)
+- Clickable paths and links (Cmd/Ctrl+click on a URL or a file path in a terminal: finding them in
+  the text, which paths exist, network paths on Windows) plan and decisions:
+  [`docs/plans/2026-12-29-clickable-paths.md`](docs/plans/2026-12-29-clickable-paths.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -159,7 +162,7 @@ src/
                         terminal, colours from the active theme; the window's xterm.js
                         swallows them (no Node APIs: the renderer imports it)
     terminal-theme.ts   the terminal themes: `dark`, `light`, theme files' JSON
-                        (`parseThemeFile`); `settings.ts` reads `<dataDir>/themes/<name>.json`
+                        (`parseThemeFile`), light or dark (`isLightTheme`); `settings.ts` reads `<dataDir>/themes/<name>.json`
                         (no Node APIs: the renderer imports it)
     claude-sessions.ts  the recent Claude Code sessions of a folder for the sidebar's resume
                         submenu: reads `<claude config dir>/projects/<folder>/*.jsonl`, never
@@ -171,9 +174,17 @@ src/
                         http(s) URL) and its error (no Node APIs; the CLI imports it)
     viewer.ts           the viewer's content (`mindal view open`): a file page's scope
                         (`viewerScope`, `scopedPath`), the `mindal-view:` scheme's responses
-                        (`viewerResponse`: types, streamed files and ranges, helper pages, CSP)
+                        (`viewerResponse`: types, streamed files and ranges, helper pages, CSP),
+                        what a path clicked in a terminal opens as (`clickedFileKind`)
     markdown.ts         renderMarkdown: a markdown file as an HTML page in the terminal theme's
                         colours (markdown-it, raw HTML as text, `diff` fences coloured)
+    terminal-links.ts   URLs and possible file paths in a terminal's text (`findLinkCandidates`),
+                        the links among them once main has looked the paths up (`pickLinks`; no
+                        Node APIs: the renderer imports it)
+    terminal-paths.ts   the files a printed path may name (`terminalPathCandidates`, pure), the
+                        first that exists (`findTerminalPath`), `gitRoot`, the drives of Git
+                        Bash, WSL and Cygwin (`windowsDrivePath`, also for OSC 7), the network
+                        rule on Windows
     claude-attach.ts    `claude attach <ref>` clients in the process table: which sessions show
                         a background Claude session (`session.route`; no I/O)
     process-table.ts    pid, ppid and command line of every process (`ps`, Windows PowerShell),
@@ -235,6 +246,11 @@ src/
                         navigation.ts (shortcut targets, seen rule, no DOM),
                         shortcuts.ts (key matching, Shift+Enter's bytes, no DOM),
                         drop.ts (dropped files' paths quoted for the shell, no DOM),
+                        link-text.ts (a terminal row joined with its soft-wrapped rows for
+                        finding links, text offsets as cells, no DOM),
+                        path-answers.ts (main's answers about printed paths, kept and
+                        refreshed, no DOM), terminal-links.ts (a terminal's links: the link
+                        provider, the modifier, the click, OSC 8 links),
                         badge-image.ts (the Windows taskbar badge drawn on a canvas),
                         wheel.ts (wheel movement into rows for programs that track the
                         mouse, no DOM), title.ts (bar and OS window titles, the Split
@@ -372,7 +388,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
   `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`,
   `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`, `tree.ts`, `activity.ts`,
-  `split-layout.ts`, `viewer.ts`, `keyboard-hold.ts`, `settings-form.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
+  `split-layout.ts`, `viewer.ts`, `keyboard-hold.ts`, `link-text.ts`, `path-answers.ts`, `settings-form.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
@@ -552,6 +568,18 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   (`knownViewer`) after a later change of the opened file has shown. The scroll position is read
   with `Frame.evaluate` (`window.scrollY`) after a mouse wheel over the frame; file names with
   spaces and non-ASCII characters check the viewer URL's encoding.
+- Terminal links E2E (`tests/e2e/terminal-links.spec.ts`): `start()` replaces
+  `shell.openExternal`, `openPath` and `showItemInFolder` in main before anything is clicked (a
+  real call opens a browser tab or a file manager window on the desktop) and puts the session into
+  a folder of the test's own. The pointer goes to a cell computed from `.xterm-screen`'s box and
+  `terminalSize`: `cellAt` takes a viewport row, `rowOf` and `point` find a row by its text only
+  while the scrollback is empty; the modifier is held with `keyboard.down('Meta')`
+  (`'Control'` off macOS), so keys and mouse events both carry it. `link(window, session)` reads
+  `mindalDebug.link`: the link under the pointer and whether it is underlined;
+  `selection(window, session)` the terminal's selected text. Links come after
+  main's answer: poll for one; for "no link", first wait for a link that main answers later.
+  Playwright gives every page the light colour scheme: a check of a text file's colours in a viewer
+  frame turns that off first (`window.emulateMedia({ colorScheme: null })`).
 - Packaging: `electron-builder.yml` keeps node-pty out of `app.asar` (`asarUnpack`) and does not
   rebuild it (`npmRebuild: false`, N-API). The `mindal` shim of a packaged app runs
   `<app.asar>/out/cli/mindal.js` with the app's executable as Node, so the RunAsNode fuse must

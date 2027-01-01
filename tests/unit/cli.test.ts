@@ -233,7 +233,7 @@ describe('view open and view close', () => {
       await expect(viewRun(argv, undefined, calls), argv.join(' ')).rejects.toBeInstanceOf(UsageError);
       expect(calls, argv.join(' ')).toEqual([]);
     }
-    const viewer = { kind: 'markdown', target: join(pages, 'plan.md'), js: false, revision: 1 };
+    const viewer = { kind: 'markdown', target: join(pages, 'plan.md'), js: false, revision: 1, line: null, column: null };
     const opened = await viewRun(['view', 'open', 'worker', 'plan.md', '--workspace', 'demo'], { id: 's_ab12', viewer });
     expect(opened.calls).toEqual([{ method: 'view.open', params: { session: 'worker', workspace: 'demo', target: join(pages, 'plan.md'), js: false } }]);
     expect(opened.output).toEqual({ json: viewer, text: `markdown ${join(pages, 'plan.md')}` });

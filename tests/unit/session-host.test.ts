@@ -1078,11 +1078,24 @@ describe('SessionHost: the shell of each session (shellFor)', () => {
     const { backend, host } = makeHost({ platform: 'win32', extra: { shellIntegrationDir: 'C:\\data\\si', shellFor } });
     const w = host.start(ownSpec('s_shc1', 'wsl'));
     expect(backend.last().options.args).toEqual([]);
-    expect([w.shellKind, w.integrated]).toEqual([null, false]);
+    expect([w.shellKind, w.integrated, w.inWsl]).toEqual([null, false, true]);
     const g = host.start(ownSpec('s_shc2', 'git-bash'));
     expect(backend.last().options.args).toEqual(['--rcfile', 'C:/data/si/bash/mindal.bash']);
-    expect([g.shellKind, g.integrated]).toEqual(['bash', true]);
+    expect([g.shellKind, g.integrated, g.inWsl]).toEqual(['bash', true, false]);
     await host.dispose();
+  });
+
+  it('knows a shell in WSL by wsl.exe, on Windows only', async () => {
+    for (const [platform, file, inWsl] of [
+      ['win32', 'C:\\Windows\\System32\\wsl.exe', true],
+      ['win32', 'wsl', true],
+      ['win32', 'C:\\tools\\notwsl.exe', false],
+      ['linux', '/usr/bin/wsl', false],
+    ] as const) {
+      const { host } = makeHost({ platform, extra: { shellFor: fixedShell({ file, args: [] }) } });
+      expect(host.start(shellSpec('s_shw1')).inWsl, file).toBe(inWsl);
+      await host.dispose();
+    }
   });
 
   it("writes shellFor's notice into the terminal before the shell's output", async () => {

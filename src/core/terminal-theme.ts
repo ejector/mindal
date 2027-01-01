@@ -117,6 +117,11 @@ export function relativeLuminance(hex: string): number {
   return 0.2126 * channel((n >> 16) & 0xff) + 0.7152 * channel((n >> 8) & 0xff) + 0.0722 * channel(n & 0xff);
 }
 
+/** Whether the theme's background is light (WCAG relative luminance above 0.5). */
+export function isLightTheme(theme: TerminalTheme): boolean {
+  return relativeLuminance(theme.background) > 0.5;
+}
+
 /**
  * A theme file's colours (`text`: its JSON). `theme` is null when the file is no JSON object (the
  * caller uses `dark`). Otherwise each known key with a colour is used; an unknown key or a wrong

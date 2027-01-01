@@ -254,8 +254,15 @@ mindal view close "$MINDAL_SESSION_ID"
 - It covers only that session's terminal (only its pane in a split); the session bar under it
   stays. The terminal underneath keeps running and keeps its size. A session has one viewer:
   another `view open` replaces it, and the same target again reloads it. `--json` prints the
-  viewer `{kind, target, js, revision}`; `session list --json` gives each session's `viewer`
-  (null without one).
+  viewer `{kind, target, js, revision, line, column}`; `session list --json` gives each
+  session's `viewer` (null without one).
+- The user can open a file themselves: a path you print is a link in their terminal (⌘-click on
+  macOS, Ctrl+click on Windows and Linux), as is an `http(s)://` URL. Print paths of existing
+  files, absolute ones to be safe (a relative one is looked up in the session's current folder,
+  its git root and the workspace's folder), with the line if it matters: `/repo/src/main.ts:42`.
+  Such a click opens a viewer too, also for text and pictures: its `kind` is then `file` (any
+  file but markdown and HTML), and `line` and `column` are the clicked position (null without
+  one, and always with `view open`).
 - A file page loads and links the files in its own folder and below (pictures, CSS, other
   pages; a linked text file shows as plain text), never a local file outside that folder. When
   the folder is the file system's root, a drive's root or the home folder, only the file itself

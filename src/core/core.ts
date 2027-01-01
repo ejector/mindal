@@ -9,15 +9,15 @@
 // starts it again with that history, the `── reopened ·` separator and its Claude resume line.
 import { randomBytes } from 'node:crypto';
 import { promises as fsp, realpathSync, statSync, unwatchFile, watch, watchFile, type FSWatcher, type Stats } from 'node:fs';
-import { constants as osConstants, homedir } from 'node:os';
+import { constants as osConstants, homedir, hostname } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { ApiServer, MAX_TIMEOUT_MS, socketPathFor } from './api-server';
-import { Model, programName, type ClosedEntry, type ClosedSession, type ModelState, type Params, type ReopenLine, type RestoreLine } from './model';
+import { Model, programName, type ClosedEntry, type ClosedSession, type FilePosition, type ModelState, type Params, type ReopenLine, type RestoreLine } from './model';
 import { Persistence } from './persistence';
 import { MindalError, type EventMessage, type Session, type SessionId, type SettingsState, type ViewerKind } from './protocol';
 import { NodePtyBackend, type Env, type PtyBackend } from './pty-backend';
 import { SessionHost, WRITE_TIMEOUT_MS, type HostedSession, type SessionHostOptions, type ShellStart } from './session-host';
-import { choiceSearchesPath, defaultShellChoice, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
+import { choiceSearchesPath, defaultShellChoice, isWslShell, parseShellOverride, resolveShellChoice, runningShellKind, type ShellChoiceLookup, type ShellSpec } from './shell';
 import { captureLoginEnv } from './shell-env';
 import { installShellIntegration } from './shell-integration';
 import { keySequence } from './keys';
@@ -29,7 +29,9 @@ import { createProcessTableReader, type ProcessEntry, type ProcessTableReader } 
 import type { ClaudeSessionRow } from './types';
 import { ensureSettingsFile, linkTarget, readSettingsChoice, SETTINGS_FILE, settingsPath, themeFileName, THEMES_FOLDER } from './settings';
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
-import { scopedPath, viewerFileUrl, viewerResponse, viewerScope, viewerUrlToken, type ViewerEntry, type ViewerResponse } from './viewer';
+import type { PathKind } from './terminal-links';
+import { findTerminalPath, terminalPathContext, type TerminalPathContext } from './terminal-paths';
+import { clickedFileKind, followedFileLimit, scopedPath, viewerFileUrl, viewerResponse, viewerScope, viewerUrlToken, type ViewerEntry, type ViewerResponse } from './viewer';
 import { viewerKind, viewerKindError } from './viewer-target';
 
 /** History snapshots of sessions with new output are saved this often. */
@@ -215,6 +217,17 @@ export interface Core {
   viewerSession(url: string): SessionId | null;
   /** The sessions that show a viewer now, with its kind and target (main's frame navigation rules). */
   openViewers(): Array<{ session: SessionId; kind: ViewerKind; target: string }>;
+  /**
+   * What each path printed in a session's terminal names (`terminal-paths.ts`): a regular file, a
+   * folder, or null for nothing (not part of the agent API). `stat` only.
+   */
+  findPaths(session: SessionId, texts: readonly string[]): Promise<Array<PathKind | null>>;
+  /**
+   * A path clicked in a session's terminal, looked up again: a file the viewer can show
+   * (`clickedFileKind`) opens over the session (`shown: 'viewer'`); for any other file and a folder
+   * the caller shows `path` in the file manager (`shown: 'folder'`). `not_found` when nothing is there.
+   */
+  openPath(session: SessionId, text: string, position: FilePosition): Promise<{ shown: 'viewer' | 'folder'; path: string }>;
   /** Closes the API server, saves the snapshots and the state, then kills every session. */
   shutdown(): Promise<void>;
 }
@@ -760,11 +773,16 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
   };
   /**
    * Watches a viewer's file (polling, so a rename over it, a delete and a re-create are seen as
-   * well as a write): a change loads the page again (`bumpViewer`). Returns the stop.
+   * well as a write): a change loads the page again (`bumpViewer`). While a `file` viewer's text is
+   * over the size a click opens (`followedFileLimit`: a log that grew), its changes are left out and
+   * the page keeps what it shows; the change that brings it back under the limit (a rotated log)
+   * loads it. Returns the stop.
    */
-  const watchViewerFile = (id: SessionId, file: string): (() => void) => {
+  const watchViewerFile = (id: SessionId, kind: ViewerKind, file: string): (() => void) => {
+    const limit = kind === 'file' ? followedFileLimit(file) : Infinity;
     const listener = (curr: Stats, prev: Stats): void => {
       if (curr.mtimeMs === prev.mtimeMs && curr.ctimeMs === prev.ctimeMs && curr.size === prev.size && curr.ino === prev.ino) return;
+      if (curr.size > limit) return;
       model.bumpViewer(id, file);
     };
     watchFile(file, { interval: viewerWatchIntervalMs, persistent: false }, listener);
@@ -783,7 +801,7 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     if (!viewer || viewer.kind === 'url') return;
     const token = randomBytes(16).toString('hex');
     const entry: ViewerEntry = { token, file: viewer.target, scope: viewerScope(viewer.target, home), js: viewer.js };
-    viewerRecords.set(session.id, { entry, stop: watchViewerFile(session.id, viewer.target) });
+    viewerRecords.set(session.id, { entry, stop: watchViewerFile(session.id, viewer.kind, viewer.target) });
     viewerTokens.set(token, session.id);
   };
   /** The open file viewer whose token is a viewer URL's host. */
@@ -825,6 +843,41 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
     }
     if (stopping) throw new MindalError('internal', 'Mindal is shutting down');
     return model.openViewer({ session: params?.session, workspace: params?.workspace, kind, target, js });
+  };
+
+  /**
+   * Whether a session's shell runs in WSL. One that never spawned here (an exited session of the
+   * last run) is judged by the shell it would start now: its own, else `terminal.shell`.
+   */
+  const inWsl = (session: Session): boolean => {
+    const hosted = host.get(session.id);
+    if (host.platform !== 'win32' || session.mode === 'exec' || hosted?.shell) return hosted?.inWsl ?? false;
+    return isWslShell(shellStart(session.shell ?? model.getSettings().values.terminal.shell).shell.file, host.platform);
+  };
+  /** Where the paths printed in a session's terminal are looked up. */
+  const pathContext = (id: SessionId): Promise<TerminalPathContext> => {
+    const session = model.resolveSession({ session: id });
+    return terminalPathContext({
+      platform: host.platform,
+      home,
+      hostname: hostname(),
+      cwd: session.cwd || null,
+      workspaceFolder: model.resolveWorkspace(session.workspace).cwd,
+      wsl: inWsl(session),
+    });
+  };
+  const findPaths: Core['findPaths'] = async (id, texts) => {
+    const context = await pathContext(id);
+    return Promise.all(texts.map(async (text) => (await findTerminalPath(text, context))?.kind ?? null));
+  };
+  const openPath: Core['openPath'] = async (id, text, position) => {
+    const found = await findTerminalPath(text, await pathContext(id));
+    if (!found) throw new MindalError('not_found', `File not found: ${text}`);
+    const kind = found.kind === 'file' ? await clickedFileKind(found.path) : null;
+    if (stopping) throw new MindalError('internal', 'Mindal is shutting down');
+    if (kind === null) return { shown: 'folder', path: found.path };
+    model.openViewer({ session: id, kind, target: found.path, ...position });
+    return { shown: 'viewer', path: found.path };
   };
 
   const onEvent = (message: EventMessage): void => {
@@ -1207,6 +1260,8 @@ async function startCoreWith(options: CoreOptions, socketPath: string, api: ApiS
       return id !== undefined && viewerRecords.has(id) ? id : null;
     },
     openViewers: () => model.openViewers(),
+    findPaths,
+    openPath,
     shutdown,
   };
 }

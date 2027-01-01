@@ -25,6 +25,7 @@ import { SidebarSash } from './sidebar-sash';
 import { AppState } from './state';
 import { DEFAULT_LOOK, TerminalArea } from './terminal-view';
 import { barTitle, windowTitle } from './title';
+import type { LinkDebug } from './terminal-links';
 import type { ViewerDebug } from './viewer-view';
 import { TitleBar } from './title-bar';
 import { foldedAncestors, shownAs, visibleSessions } from './tree';
@@ -55,6 +56,7 @@ const terminals = new TerminalArea(terminalElement, {
   splitOf: (session) => state.splitOf(session),
   resizeSplit: (split, sizes) => run('split.resize', { split, sizes }),
   splitShown,
+  linkFailed: (error) => showError(error),
   viewerOf: (session) => state.session(session)?.viewer ?? null,
   closeViewer: (session) => void closeViewer(session),
   openViewerInBrowser: (session) => void run('app.openViewer', { session }),
@@ -615,6 +617,10 @@ Object.defineProperty(window, 'mindalDebug', {
     viewer: (session: SessionId): ViewerDebug | null => terminals.viewerDebug(session),
     /** A session's viewer as the window's state knows it (also for a session it has not opened), null without one. */
     knownViewer: (session: SessionId): Viewer | null => state.session(session)?.viewer ?? null,
+    /** The link under the pointer in a session's terminal and whether it is underlined, null without one. */
+    link: (session: SessionId): LinkDebug | null => terminals.view(session)?.links.debug ?? null,
+    /** The text selected in a session's terminal, '' without a selection. */
+    selection: (session: SessionId): string => terminals.view(session)?.terminal.getSelection() ?? '',
   },
 });
 

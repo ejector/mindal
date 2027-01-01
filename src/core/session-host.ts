@@ -15,9 +15,10 @@ import type { Terminal as HeadlessTerminal } from '@xterm/headless';
 import { keySequence } from './keys';
 import { MindalError, type Session, type SessionId } from './protocol';
 import type { Env, PtyBackend, PtyProcess } from './pty-backend';
-import { execPlan, runningShellKind, shellIntegration, type IntegratedShell, type ShellSpec } from './shell';
+import { execPlan, isWslShell, runningShellKind, shellIntegration, type IntegratedShell, type ShellSpec } from './shell';
 import { sessionEnv } from './shell-env';
 import { answerColorQueries, type TerminalColors } from './terminal-queries';
+import { windowsDrivePath } from './terminal-paths';
 import { DARK_THEME, type TerminalTheme } from './terminal-theme';
 
 // Both packages are CommonJS bundles: under plain Node ESM (vitest) only `default` is present.
@@ -167,9 +168,8 @@ export function parseOsc7(data: string, platform: NodeJS.Platform = process.plat
   // Windows: `file:///C:/Users/x` → `C:/Users/x`; Git Bash (MSYS) `/c/Users/x`, WSL
   // `/mnt/c/Users/x` and Cygwin `/cygdrive/c/Users/x` → `C:/Users/x`; a UNC path (`//server/share`) stays. Any other path (WSL's
   // `/home/u`, MSYS's own `/usr/bin`) is no Windows folder: ignored.
-  if (/^\/[A-Za-z]:/.test(path)) return path.slice(1);
-  const drive = /^(?:\/mnt|\/cygdrive)?\/([A-Za-z])(?:\/(.*))?$/.exec(path);
-  if (drive) return `${drive[1]!.toUpperCase()}:/${drive[2] ?? ''}`;
+  const drivePath = windowsDrivePath(path);
+  if (drivePath !== null) return drivePath;
   if (/^\/\/[^/]/.test(path)) return path;
   return null;
 }
@@ -458,6 +458,11 @@ export class HostedSession {
    */
   get shellKind(): IntegratedShell | null {
     return this.isExec || this._shell === null ? null : runningShellKind(this._shell.file, this.host.platform);
+  }
+
+  /** Whether its shell runs in WSL (`isWslShell`); false for an exec session and before the spawn. */
+  get inWsl(): boolean {
+    return !this.isExec && this._shell !== null && isWslShell(this._shell.file, this.host.platform);
   }
 
   /**

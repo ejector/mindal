@@ -74,7 +74,7 @@ describe("the skill's viewer section", () => {
 
   it("names the viewer's fields as --json prints them", () => {
     // Every field of `Viewer`, in the type's order: a new field fails to compile here.
-    const fields = { kind: true, target: true, js: true, revision: true } satisfies Record<keyof Viewer, true>;
+    const fields = { kind: true, target: true, js: true, revision: true, line: true, column: true } satisfies Record<keyof Viewer, true>;
     expect(flat).toContain(`\`{${Object.keys(fields).join(', ')}}\``);
     expect(flat).toContain("`session list --json` gives each session's `viewer`");
   });

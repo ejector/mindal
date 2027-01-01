@@ -98,7 +98,7 @@ describe('AppState', () => {
     const state = loaded();
     const changed = vi.fn();
     state.onChange(changed);
-    const viewer = { kind: 'markdown' as const, target: '/tmp/plan.md', js: false, revision: 1 };
+    const viewer = { kind: 'markdown' as const, target: '/tmp/plan.md', js: false, revision: 1, line: null, column: null };
     state.apply({ event: 'session.viewer', data: session('s_2', 'ws_a', { viewer }) });
     expect(state.session('s_2')?.viewer).toEqual(viewer);
     expect(state.selected).toBe('s_1');

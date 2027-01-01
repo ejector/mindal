@@ -2,7 +2,7 @@
 // `:root`, the terminal's look (font, size with the zoom, theme) and the message their problems
 // show. No DOM.
 import { TERMINAL_FONT_SIZE } from '../core/settings-table';
-import type { TerminalTheme } from '../core/terminal-theme';
+import { isLightTheme, type TerminalTheme } from '../core/terminal-theme';
 import type { SettingsState } from '../core/types';
 
 /** The terminal's text size limits (`terminal.font-size` and the zoom), in CSS pixels. */
@@ -20,6 +20,8 @@ export function settingsProperties(state: SettingsState): [string, string][] {
     // the theme's background around the terminal.
     ['--terminal-font', values.terminal['font-family']],
     ['--terminal-bg', state.terminalTheme.background],
+    // The colour scheme Chromium draws a clicked text file in (`styles.css`).
+    ['--terminal-color-scheme', isLightTheme(state.terminalTheme) ? 'light' : 'dark'],
   ];
 }
 
