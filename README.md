@@ -79,11 +79,13 @@ line and a new shell in its folder (chosen as after a restart). When Claude Code
 as its `--exec` program), `claude … --resume <id>` is typed at the new shell's first prompt, whatever `restore.enabled`
 says; no other program is run again.
 Helpers closed with it (`Close All`, `--with-helpers`) come back with it in their tree, and helpers
-that moved up a level when it closed alone move back under it. Mindal remembers the newest 20
+that moved up a level when it closed alone move back under it (except one that has moved to
+another workspace since: it stays there). Mindal remembers the newest 20
 closes made in the window and, apart from them, the newest 20 made through the CLI, also across a
 restart; closing a workspace forgets the closes in it (a workspace cannot be reopened).
 
-Right-click a session in the sidebar to rename, split or close it (or move it out of its split),
+Right-click a session in the sidebar to rename, split or close it (or move it out of its split, or
+to another workspace with Move to Workspace),
 or a workspace to add a session to it, rename or close it.
 
 Sessions form a tree: a session an agent creates with `mindal session new` from inside its own
@@ -96,7 +98,9 @@ close` keeps its children: they move up one level, in place; `Close All` and `mi
 --with-helpers` close them with it (all its helpers, at any depth). A split helper opened off a
 session (Split Session, or `--split-of` alone) sits beside it, so it is not one of its helpers and
 does not close with it. A dragged session moves with its children among
-its siblings.
+its siblings, or to another workspace: dropped on the workspace's name it goes last there, dropped
+on the upper or lower half of a top-level session there it goes before or after it. Its program
+keeps running, and a name already used there gets `-2`, `-3` ….
 
 Several sessions can be shown side by side in a split. Split Session (⌘\ / Ctrl+Shift+5, the
 View menu, the Split Session button at the right of the title bar, or a session's right-click
@@ -174,7 +178,9 @@ Every session gets the `mindal` command on its `PATH`: Mindal writes a small shi
 `<data folder>/bin/mindal` (`mindal.cmd` on Windows), puts that folder first on `PATH`, and the
 shell integration puts it first again after your shell's startup files. Sessions also get
 `MINDAL_SOCKET`, `MINDAL_SESSION_ID` and `MINDAL_WORKSPACE_ID`, so `mindal` inside a session
-always talks to the Mindal that runs it.
+always talks to the Mindal that runs it. `MINDAL_WORKSPACE_ID` is the workspace the session started
+in: a running program keeps it when its session moves to another workspace, so inside a session run
+`mindal session new` without `--workspace` (it uses the session's current workspace).
 
 From a terminal outside Mindal, call the shim by its full path, e.g. on macOS:
 
@@ -194,7 +200,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal workspace move <W> --to N\|last` (or `--before X`, `--after X`) | move a workspace in the list; `--to` is its final 1-based position |
 | `mindal workspace close <W>` | close a workspace and its sessions |
 | `mindal session list [--workspace W]` | list sessions with their state and status (`--json` also gives each one's `split`, an ID or null, `splitPlace`, its 1-based place from the left, `shell`, its own shell or null when it follows `terminal.shell`, and `viewer`, the page shown over it or null) |
-| `mindal session new --workspace W [--name n] [--cwd dir] [--exec "cmd" \| --shell sh] [--parent s \| --top] [--split-of s]` | start a shell (or a program with `--exec`); prints its ID. The shell is `terminal.shell`'s, or with `--shell` one of the same values (`default`, `pwsh`, `cmd`, `git-bash`, a path or command line, …) kept as the session's own; a `--shell` that cannot be found is an error and no session is made, and `--shell` with `--exec` is a usage error. A `--split-of` session without `--shell` gets the own shell of the session it splits, if it has one. A session created from inside another session belongs to it, starts locked for the user and is shown under it (when in the same workspace); `--parent` shows it under another session, `--top` at the top level; `--split-of` shows it side by side with that session, right after it in its split (or in a new split of the two); without `--parent`/`--top` it is placed as the window's Split Session places it (after that session's block, at its level) and belongs to the session it is shown under, or to the user at the top level |
+| `mindal session new [--workspace W] [--name n] [--cwd dir] [--exec "cmd" \| --shell sh] [--parent s \| --top] [--split-of s]` | start a shell (or a program with `--exec`); prints its ID. Inside a session `--workspace` may be left out: the workspace of the `--split-of` (else `--parent`) session given by ID, else the one the calling session is in now; outside a session it is required. The shell is `terminal.shell`'s, or with `--shell` one of the same values (`default`, `pwsh`, `cmd`, `git-bash`, a path or command line, …) kept as the session's own; a `--shell` that cannot be found is an error and no session is made, and `--shell` with `--exec` is a usage error. A `--split-of` session without `--shell` gets the own shell of the session it splits, if it has one. A session created from inside another session belongs to it, starts locked for the user and is shown under it (when in the same workspace); `--parent` shows it under another session, `--top` at the top level; `--split-of` shows it side by side with that session, right after it in its split (or in a new split of the two); without `--parent`/`--top` it is placed as the window's Split Session places it (after that session's block, at its level) and belongs to the session it is shown under, or to the user at the top level |
 | `mindal session read <s> [--lines N]` | print what the session's terminal shows (the last N lines) |
 | `mindal session write <s> "text" [--timeout sec]` | type text into the session. It never presses Enter: run `mindal session press <s> enter` next |
 | `mindal session press <s> <key>` | press `enter`, `tab`, `esc`, `backspace`, `delete`, `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `space` or `ctrl+<letter>` |
@@ -202,6 +208,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session wait <s> --exit [--timeout sec]` | wait until the session's program exits; prints its exit code (and exits 0) |
 | `mindal session rename <s> <name>` | rename a session |
 | `mindal session move <s> --to N\|last` (or `--before X`, `--after X`) | move a session (with its children) among its siblings, the sessions with the same parent; `--to` is its place among them, not its `position` in `session list --json` |
+| `mindal session move <s> --to-workspace W [--to N\|last]` (or `--before X`, `--after X`) | move a session (with its children) to another workspace while its program keeps running: it becomes a top-level session there, last or at the given place among the top-level sessions of `W`. A name already used in `W` gets `-2`, `-3` … (children too), so use IDs after a move. A split goes along when all its sessions move; otherwise the moved ones leave it. When `W` is the session's own workspace, nothing changes without a place, and with one it is the move among siblings above |
 | `mindal session close <s> [--with-helpers]` | close a session (its processes are stopped); its children move up a level, or, with `--with-helpers`, close with it at any depth. Never asks |
 | `mindal session reopen [<s>]` | bring back a closed session under its ID (`<s>`: the closed session's ID; without it the newest close): at its place, with its output, a `── reopened ·` line, a new shell and Claude Code resumed when it ran there; helpers closed with it come back too. Prints the ID of `<s>` (or of the close's top session); the window's selection stays |
 | `mindal session unsplit <s>` | take a session out of its split; it keeps running, and a split left with one session ends |

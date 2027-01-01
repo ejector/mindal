@@ -27,13 +27,14 @@
 // does Enter on Windows and Linux). Clicking a session puts the focus into its terminal.
 //
 // Dragging: rows are draggable (not while renamed). A workspace row drags its whole group within
-// the workspace list, a session row among its siblings only, with its descendants. HTML5 drag and drop with the
+// the workspace list, a session row among its siblings, or to another workspace (beside a top-level
+// session there, or onto the workspace's row: last in it), with its descendants. HTML5 drag and drop with the
 // custom mime type `ROW_MIME` (no `text/plain`, so a drop on the terminal inserts nothing, and a
 // document-level guard refuses every drag that is neither a file drag nor a sidebar drag over
 // the list; it stays here, next to the drag state it needs). The dragged item
 // is dimmed, a line shows where it lands (`drop-before` / `drop-after`; after a sibling's last
 // visible descendant when it lands after the sibling's block, where the lower half of that row
-// lands it too), and the "not allowed"
+// lands it too), a workspace row that takes a session is outlined (`drop-into`), and the "not allowed"
 // cursor shows where it cannot. `drag-order.ts` computes the final position; the Model orders.
 import type { ClaudeSessionOffer, SessionId, SessionStatus, StatusState, Workspace, WorkspaceId } from '../core/types';
 import type { PageMenuItem } from '../preload/messages';
@@ -45,6 +46,7 @@ import {
   claudePick,
   claudeSubmenu,
   fillClaudeSubmenu,
+  moveToPick,
   sessionMenu,
   splitWithPick,
   type ReplaceableMenu,
@@ -78,8 +80,13 @@ export interface SidebarActions {
   renameWorkspace(id: WorkspaceId, name: string): Promise<void>;
   /** Moves a workspace to the final 1-based position `to`. */
   moveWorkspace(id: WorkspaceId, to: number): void;
-  /** Moves a session just before / after `anchor`, a session of its workspace (a sibling, or refused). */
-  moveSession(id: SessionId, anchor: SessionId, after: boolean): void;
+  /**
+   * Moves a session just before / after `anchor`: a sibling, or a top-level session of another
+   * workspace, named by `workspace` (any other anchor is refused).
+   */
+  moveSession(id: SessionId, anchor: SessionId, after: boolean, workspace?: WorkspaceId): void;
+  /** Moves a session to another workspace, last there. */
+  moveSessionToWorkspace(id: SessionId, workspace: WorkspaceId): void;
   /** Folds (hides its descendants) or unfolds a session. */
   foldSession(id: SessionId, folded: boolean): void;
   /** Shows a context menu at (`x`, `y`) at once (a newer one closes it). */
@@ -229,7 +236,7 @@ export class Sidebar {
   }
 
   private clearIndicator(): void {
-    this.indicator?.classList.remove('drop-before', 'drop-after');
+    this.indicator?.classList.remove('drop-before', 'drop-after', 'drop-into');
     this.indicator = null;
   }
 
@@ -237,17 +244,18 @@ export class Sidebar {
   private planFor(event: DragEvent): DropPlan | null {
     const drag = this.drag;
     if (!drag || !(event.target instanceof Element)) return null;
-    // A workspace's group (any row inside it counts for a workspace drag) or a session row.
-    const element = event.target.closest<HTMLElement>(drag.item.kind === 'workspace' ? '.workspace' : '.session');
-    const id = element?.dataset.id;
+    // A workspace drag: the group (any row inside it counts). A session drag: a session's row or a
+    // workspace's own row (whose ID is on its group).
+    const element = event.target.closest<HTMLElement>(drag.item.kind === 'workspace' ? '.workspace' : '.session, .workspace-row');
+    const session = element?.classList.contains('session') ?? false;
+    const id = (element?.classList.contains('workspace-row') ? element.parentElement : element)?.dataset.id;
     if (!element || !id) return null;
     const rect = element.getBoundingClientRect();
     const workspaces = this.state.workspaceList().map((w) => ({
       id: w.id,
       sessions: treeRows(this.state.sessionsOf(w.id)).map((row) => ({ id: row.session.id, parent: row.parent, hidden: row.hidden })),
     }));
-    // A session drag hovering a workspace row's group finds no session row: no plan.
-    const over = { kind: drag.item.kind, id } as DragItem;
+    const over: DragItem = { kind: session ? 'session' : 'workspace', id };
     return planDrop(workspaces, drag.item, over, event.clientY >= rect.top + rect.height / 2);
   }
 
@@ -288,8 +296,10 @@ export class Sidebar {
       }
       event.preventDefault(); // a drop is allowed here
       event.dataTransfer.dropEffect = 'move';
-      anchor.classList.toggle('drop-before', !plan.after);
-      anchor.classList.toggle('drop-after', plan.after);
+      const into = plan.into === true;
+      anchor.classList.toggle('drop-into', into);
+      anchor.classList.toggle('drop-before', !into && !plan.after);
+      anchor.classList.toggle('drop-after', !into && plan.after);
       this.indicator = anchor;
     });
     list.addEventListener('drop', (event) => {
@@ -302,7 +312,8 @@ export class Sidebar {
       if (!plan) return;
       if (drag.item.kind === 'workspace') {
         if (plan.to !== undefined) this.actions.moveWorkspace(drag.item.id, plan.to);
-      } else if (plan.anchor.kind === 'session') this.actions.moveSession(drag.item.id, plan.anchor.id, plan.after);
+      } else if (plan.anchor.kind === 'session') this.actions.moveSession(drag.item.id, plan.anchor.id, plan.after, plan.workspace);
+      else this.actions.moveSessionToWorkspace(drag.item.id, plan.anchor.id);
     });
     // Esc, a drop outside the list or a refused drop all end here: nothing is moved.
     // On the document, so a dragend that bubbles past the list is caught too (a source removed
@@ -610,12 +621,16 @@ export class Sidebar {
     });
   }
 
-  /** A session row's menu: Split With lists its workspace's sessions not in its split, in sidebar order. */
+  /**
+   * A session row's menu: Split With lists its workspace's sessions not in its split, Move to
+   * Workspace the other workspaces, both in sidebar order.
+   */
   private sessionMenuFor(id: SessionId): PageMenuItem[] {
     const session = this.state.session(id);
     const splits = session ? (this.state.workspace(session.workspace)?.splits ?? []) : [];
     const candidates = session ? joinCandidates(this.state.sessionsOf(session.workspace), splits, id) : [];
-    return sessionMenu(splitOf(splits, id) !== undefined, candidates);
+    const others = this.state.workspaceList().filter((ws) => ws.id !== session?.workspace);
+    return sessionMenu(splitOf(splits, id) !== undefined, candidates, others);
   }
 
   private async openContextMenu(row: HTMLElement, kind: Item['kind'], id: string, x: number, y: number): Promise<void> {
@@ -648,6 +663,11 @@ export class Sidebar {
     const splitWith = splitWithPick(picked);
     if (splitWith !== null) {
       this.actions.joinFromMenu(id, splitWith);
+      return;
+    }
+    const moveTo = moveToPick(picked);
+    if (moveTo !== null) {
+      this.actions.moveSessionToWorkspace(id, moveTo);
       return;
     }
     const claude = claudePick(picked);

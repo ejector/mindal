@@ -88,8 +88,16 @@ export class AppState {
       case 'settings.changed':
         // Not part of the sidebar's state: the window applies the settings itself (`main.ts`).
         break;
-      default:
-        this.sessions.set(message.data.id, message.data);
+      default: {
+        const session = message.data;
+        const before = this.sessions.get(session.id);
+        this.sessions.set(session.id, session);
+        // The selected session moved to another workspace: the selected workspace goes with it,
+        // unless another one was picked.
+        if (session.id === this._selected && before && before.workspace !== session.workspace && this._selectedWorkspace === before.workspace) {
+          this._selectedWorkspace = session.workspace;
+        }
+      }
     }
     this.fixSelection();
   }
@@ -109,7 +117,7 @@ export class AppState {
     const index = before.findIndex((s) => s.id === id);
     const split = findSplit(this.workspaces.get(removed.workspace)?.splits ?? [], id);
     this.sessions.delete(id);
-    const pane = this._selected === id && split ? paneAfterClose(split.sessions, id, this.knownIn(removed.workspace)) : null;
+    const pane = this._selected === id && split ? paneAfterClose(split.sessions, id, this.known) : null;
     if (pane !== null) {
       this._selected = pane;
       this._selectedWorkspace = removed.workspace;
@@ -182,10 +190,12 @@ export class AppState {
     return findSplit(this.workspaces.get(session.workspace)?.splits ?? [], id);
   }
 
-  /** Whether a split's pane counts as present: the window knows its session, in `workspace`. */
-  private knownIn(workspace: WorkspaceId): (id: SessionId) => boolean {
-    return (id) => this.sessions.get(id)?.workspace === workspace;
-  }
+  /**
+   * Whether a split's pane counts as present: the window knows its session, in any workspace. While
+   * the events of a split's move to another workspace arrive, its sessions are in two workspaces
+   * for a moment, and the split must stay shown whole.
+   */
+  private readonly known = (id: SessionId): boolean => this.sessions.has(id);
 
   /**
    * The panes the terminal area shows for a session (by default the selected one): its split's
@@ -195,14 +205,18 @@ export class AppState {
     const session = id === null ? undefined : this.sessions.get(id);
     if (!session) return { split: null, panes: [] };
     const splits = this.workspaces.get(session.workspace)?.splits ?? [];
-    return panesFor(splits, session.id, this.knownIn(session.workspace));
+    return panesFor(splits, session.id, this.known);
   }
 
-  /** A workspace's sessions in sidebar order. */
+  /**
+   * A workspace's sessions in sidebar order. A listed session whose own `workspace` is another one
+   * is left out: during a move both workspaces list it for a moment (the target's
+   * `workspace.updated` comes first, the old one's last), and it shows only under its own.
+   */
   sessionsOf(id: WorkspaceId): Session[] {
     const ws = this.workspaces.get(id);
     if (!ws) return [];
-    return ws.sessions.map((sid) => this.sessions.get(sid)).filter((s): s is Session => s !== undefined);
+    return ws.sessions.map((sid) => this.sessions.get(sid)).filter((s): s is Session => s?.workspace === id);
   }
 
   /** The IDs of every known session (also one a reply told about before its workspace lists it). */

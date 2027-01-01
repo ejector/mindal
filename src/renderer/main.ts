@@ -335,9 +335,17 @@ const actions = {
   moveWorkspace(id: WorkspaceId, to: number): void {
     void run('workspace.move', { workspace: id, to });
   },
-  /** Before or after the hovered session: the Model refuses one that is not a sibling. */
-  moveSession(id: SessionId, anchor: SessionId, after: boolean): void {
-    void run('session.move', { session: id, [after ? 'after' : 'before']: anchor });
+  /**
+   * Before or after the hovered session, in another workspace when `workspace` names it: the Model
+   * refuses one that is not a sibling (there: not a top-level session).
+   */
+  moveSession(id: SessionId, anchor: SessionId, after: boolean, workspace?: WorkspaceId): void {
+    const to = workspace === undefined ? {} : { toWorkspace: workspace };
+    void run('session.move', { session: id, ...to, [after ? 'after' : 'before']: anchor });
+  },
+  /** Move to Workspace in the sidebar's menu, or a drop on a workspace's row: last there. */
+  moveSessionToWorkspace(id: SessionId, workspace: WorkspaceId): void {
+    void run('session.move', { session: id, toWorkspace: workspace });
   },
   /** The fold arrow (and Left/Right in the sidebar): the Model saves it and tells every window. */
   foldSession(id: SessionId, folded: boolean): void {

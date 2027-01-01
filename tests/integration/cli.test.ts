@@ -621,6 +621,137 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     await ok(['workspace', 'close', 'mv-c']);
   });
 
+  it('moves a session with a running program to another workspace', async () => {
+    const from = await json<Workspace>(['workspace', 'new', 'tw-old', '--cwd', home]);
+    const to = await json<Workspace>(['workspace', 'new', 'tw-new', '--cwd', home]);
+    const loop = `sh -c 'echo "PID $$"; while read -r line; do echo "got $line in $$"; done'`;
+    const s = await ok(['session', 'new', '--workspace', 'tw-old', '--name', 'worker', '--exec', loop]);
+    const child = await ok(['session', 'new', '--workspace', 'tw-old', '--name', 'child', '--parent', s]);
+    const x = await ok(['session', 'new', '--workspace', 'tw-new', '--name', 'worker']);
+    const x1 = await ok(['session', 'new', '--workspace', 'tw-new', '--name', 'x1', '--parent', x]);
+    const pid = /PID (\d+)/.exec(await waitForRead([s], /PID \d+/))![1]!;
+
+    const env = { ...sanitizedEnv(), HOME: home, MINDAL_DATA_DIR: dataDir };
+    const watch = spawn(process.execPath, [CLI, 'events', '--workspace', 'tw-old'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const lines: string[] = [];
+    createInterface({ input: watch.stdout }).on('line', (line) => lines.push(line));
+    try {
+      // The subscription is made once the CLI has connected: rename until an event shows.
+      let n = 0;
+      await vi.waitFor(
+        async () => {
+          await ok(['session', 'rename', child, `child-${++n}`]);
+          if (lines.length === 0) throw new Error('no event yet');
+        },
+        { timeout: 10_000, interval: 200 },
+      );
+      const waiting = cli(['session', 'wait', s, '--status', 'done', '--timeout', '30']);
+
+      // Wrong uses change nothing.
+      const move = ['session', 'move', 'worker', '--workspace', 'tw-old', '--to-workspace'];
+      expect(await jsonError([...move, 'tw-none'])).toMatchObject({ exit: 3, code: 'not_found' });
+      expect(await jsonError([...move, 'tw-new', '--after', x1])).toMatchObject({ exit: 2, message: `Session x1 (${x1}) is not a top-level session of workspace tw-new` });
+      expect(await jsonError([...move, 'tw-new', '--before', child])).toMatchObject({ exit: 2, code: 'invalid_params' });
+      expect(await jsonError([...move, 'tw-new', '--before', 'nope'])).toMatchObject({ exit: 3, code: 'not_found' });
+      expect(await jsonError([...move, 'tw-new', '--to', '1', '--before', x])).toMatchObject({ exit: 2, message: expect.stringContaining('at most one of --to') });
+      expect(await jsonError(['session', 'move', s])).toMatchObject({ exit: 2, message: expect.stringContaining('--to-workspace') });
+      expect((await json<Session>(['session', 'list', '--workspace', 'tw-old']))).toHaveLength(2);
+
+      // It prints nothing; a taken name gets -2.
+      expect(await ok([...move, 'tw-new'])).toBe('');
+      const listed = await json<Array<Session & { position: number }>>(['session', 'list', '--workspace', to.id]);
+      expect(listed.map((l) => [l.id, l.name, l.parent, l.position, l.workspace])).toEqual([
+        [x, 'worker', null, 1, to.id],
+        [x1, 'x1', x, 2, to.id],
+        [s, 'worker-2', null, 3, to.id],
+        [child, `child-${n}`, s, 4, to.id],
+      ]);
+      expect(await json(['session', 'list', '--workspace', from.id])).toEqual([]);
+      await vi.waitFor(() => {
+        const events = lines.map((line) => JSON.parse(line) as EventMessage);
+        expect(events.some((e) => e.event === 'workspace.updated' && e.data.sessions.length === 0)).toBe(true);
+        expect(events.some((e) => e.event.startsWith('session.') && (e.data as Session).workspace !== from.id)).toBe(false);
+      });
+      expect(await json<Session & { position: number }>(['session', 'move', s, '--to-workspace', 'tw-new', '--before', 'worker'])).toMatchObject({ id: s, name: 'worker-2', position: 1 });
+
+      // The same program goes on in the same terminal.
+      await ok(['session', 'write', s, 'hello']);
+      await ok(['session', 'press', s, 'enter']);
+      expect(await waitForRead([s], new RegExp(`got hello in ${pid}`))).toContain(`PID ${pid}`);
+      await ok(['status', 'set', s, 'done']);
+      expect(await waiting).toMatchObject({ code: 0, stdout: 'done\n' });
+      expect(await jsonError(['session', 'read', s, '--workspace', 'tw-old'])).toMatchObject({
+        exit: 3,
+        message: `Session ${s} is not in workspace tw-old: it is in tw-new (${to.id})`,
+      });
+    } finally {
+      watch.kill('SIGTERM');
+    }
+    await ok(['workspace', 'close', 'tw-old']);
+    await ok(['workspace', 'close', 'tw-new']);
+  });
+
+  it('session new follows the calling session after a move; the old MINDAL_WORKSPACE_ID alone is obeyed with a note', async () => {
+    const from = await json<Workspace>(['workspace', 'new', 'nw-old', '--cwd', home]);
+    const to = await json<Workspace>(['workspace', 'new', 'nw-new', '--cwd', home]);
+    const lead = await ok(['session', 'new', '--workspace', from.id, '--name', 'lead']);
+    const env = { MINDAL_SESSION_ID: lead, MINDAL_WORKSPACE_ID: from.id };
+    const made = (args: string[]): Promise<Session> => json<Session>(['session', 'new', ...args], { env });
+
+    // Before the move: with and without --workspace the same, and nothing on stderr.
+    expect(await made(['--name', 'h1'])).toMatchObject({ workspace: from.id, parent: lead, owner: lead });
+    const before = await cli(['session', 'new', '--workspace', from.id, '--name', 'left', '--top'], { env });
+    expect(before).toMatchObject({ code: 0, stderr: '' });
+    const left = before.stdout.trim();
+
+    await ok(['session', 'move', lead, '--to-workspace', 'nw-new']);
+    // The running shell still has the old value.
+    await ok(['session', 'write', lead, 'echo "WS=$MINDAL_WORKSPACE_ID."']);
+    await ok(['session', 'press', lead, 'enter']);
+    await waitForRead([lead], new RegExp(`WS=${from.id}\\.`));
+
+    // Without --workspace: the calling session's current workspace, or that of the session given by ID.
+    expect(await made(['--name', 'h2'])).toMatchObject({ workspace: to.id, parent: lead, owner: lead, userInput: 'locked' });
+    expect(await made(['--name', 'pane', '--split-of', lead])).toMatchObject({ workspace: to.id, parent: null, splitPlace: 2 });
+    expect(await made(['--split-of', left])).toMatchObject({ workspace: from.id, splitPlace: 2 });
+    expect(await made(['--parent', left])).toMatchObject({ workspace: from.id, parent: left, owner: lead });
+
+    // The older recipe with a session given by ID: that session's workspace, nothing on stderr.
+    const recipe = await cli(['session', 'new', '--workspace', from.id, '--split-of', lead, '--name', 'tester'], { env });
+    expect(recipe).toMatchObject({ code: 0, stderr: '', stdout: expect.stringMatching(/^s_[a-z0-9]+\n$/) });
+    expect((await json<Session[]>(['session', 'list', '--workspace', to.id])).find((s) => s.id === recipe.stdout.trim())).toMatchObject({ name: 'tester', splitPlace: 2 });
+    expect(await made(['--workspace', from.id, '--parent', lead, '--name', 'h3'])).toMatchObject({ workspace: to.id, parent: lead });
+
+    // The old ID alone is obeyed: a top-level session there, the note on stderr, stdout as always.
+    const note = 'Note: created in "nw-old"; this session is now in "nw-new" (leave out --workspace to create it there)\n';
+    const plain = await cli(['session', 'new', '--workspace', from.id], { env });
+    expect(plain).toMatchObject({ code: 0, stderr: note, stdout: expect.stringMatching(/^s_[a-z0-9]+\n$/) });
+    const asJson = await cli(['session', 'new', '--workspace', from.id, '--json'], { env });
+    expect(asJson).toMatchObject({ code: 0, stderr: note });
+    expect(JSON.parse(asJson.stdout)).toMatchObject({ workspace: from.id, parent: null, owner: lead });
+
+    // Another explicit workspace is obeyed without a note; a session elsewhere is an error there as before.
+    const byName = await cli(['session', 'new', '--workspace', 'nw-old'], { env });
+    expect(byName).toMatchObject({ code: 0, stderr: '' });
+    expect(await cli(['session', 'new', '--workspace', 'nw-old', '--split-of', lead], { env })).toMatchObject({ code: 2, stdout: '' });
+    expect(await cli(['session', 'new', '--workspace', 'nw-old', '--parent', lead], { env })).toMatchObject({ code: 3, stdout: '' });
+    // Outside a session nothing is guessed.
+    expect(await jsonError(['session', 'new'])).toEqual({ exit: 2, code: 'invalid_params', message: 'Missing option --workspace <W>' });
+    expect((await jsonError(['session', 'new', '--split-of', lead])).exit).toBe(2);
+    expect((await cli(['session', 'new', '--workspace', from.id, '--split-of', lead], { env: { MINDAL_WORKSPACE_ID: from.id } })).code).toBe(2);
+
+    // The old workspace closed: the recipe with an ID works on, the old ID alone says where the session is.
+    await ok(['workspace', 'close', from.id]);
+    expect(await made(['--workspace', from.id, '--split-of', lead])).toMatchObject({ workspace: to.id, splitPlace: 2 });
+    expect(await made([])).toMatchObject({ workspace: to.id, parent: lead });
+    const hint = `Workspace not found: ${from.id}; this session is now in "nw-new" (leave out --workspace to create it there)`;
+    expect(await cli(['session', 'new', '--workspace', from.id], { env })).toEqual({ code: 3, stdout: '', stderr: `mindal: ${hint}\n` });
+    const closed = await cli(['session', 'new', '--workspace', from.id, '--json'], { env });
+    expect(closed).toMatchObject({ code: 3, stderr: '' });
+    expect(JSON.parse(closed.stdout)).toEqual({ error: { code: 'not_found', message: hint } });
+    await ok(['workspace', 'close', to.id]);
+  });
+
   it('shows workspaces.reordered in events, also with --workspace, and keeps the order after a restart', async () => {
     const ws = await json<Workspace>(['workspace', 'new', 'ev-a', '--cwd', home]);
     await ok(['workspace', 'new', 'ev-b', '--cwd', home]);
@@ -1167,6 +1298,7 @@ describe('mindal CLI without a running Mindal', () => {
     expect((await cli(['session', 'read'], { env })).code).toBe(2);
     expect(await cli(['session', 'new', '--workspace', 'x', '--parent', 's_abcd', '--top'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--parent or --top') });
     expect((await cli(['session', 'new', '--workspace', 'x', '--parent='], { env })).code).toBe(2);
+    expect(await cli(['session', 'new'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('Missing option --workspace <W>') });
     expect(await cli(['session', 'new', '--workspace', 'x', '--split-of='], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--split-of needs a session') });
     expect(await cli(['session', 'new', '--workspace', 'x', '--shell', '/bin/sh', '--exec', 'true'], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('Give either --exec or --shell, not both') });
     expect(await cli(['session', 'new', '--workspace', 'x', '--shell', ' '], { env })).toMatchObject({ code: 2, stderr: expect.stringContaining('--shell needs a shell') });

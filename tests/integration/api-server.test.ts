@@ -276,6 +276,44 @@ describe.runIf(posix)('API server (real socket, real node-pty)', () => {
     expect((reordered?.data as { order: string[] }).order).toHaveLength(3);
   });
 
+  it('moves a session to another workspace: the events of each subscription, and a pending wait that goes on', async () => {
+    const core = await start();
+    const [everything, old, target, agent] = await Promise.all([0, 1, 2, 3].map(() => Client.connect(core.socketPath)));
+    const a = await agent!.call<Workspace>('workspace.create', { name: 'old', cwd: home });
+    const b = await agent!.call<Workspace>('workspace.create', { name: 'target', cwd: home });
+    const s = await agent!.call<Session>('session.create', { workspace: a.id, name: 'worker' });
+    const child = await agent!.call<Session>('session.create', { workspace: a.id, name: 'child', parent: s.id });
+    await everything!.call('events.subscribe', {});
+    await old!.call('events.subscribe', { workspace: 'old' });
+    await target!.call('events.subscribe', { workspace: 'target' });
+    const wait = agent!.request('session.wait', { session: 'worker', workspace: 'old', statuses: ['done'] });
+    expect(await pendingAfter(wait, 100)).toBe(true);
+
+    const moved = await agent!.call<Session & { position: number }>('session.move', { session: 'worker', workspace: 'old', toWorkspace: 'target' });
+    expect(moved).toMatchObject({ id: s.id, workspace: b.id, parent: null, position: 1 });
+    const left = (e: EventMessage): boolean => e.event === 'workspace.updated' && e.data.id === a.id && e.data.sessions.length === 0;
+    await vi.waitFor(() => {
+      expect(everything!.events.some(left)).toBe(true);
+      expect(old!.events.some(left)).toBe(true);
+      expect(target!.events.filter((e) => e.event === 'session.updated' && e.data.id === child.id)).not.toHaveLength(0);
+    });
+    // The shells may announce their titles between: only the events of the move matter here.
+    const order = everything!.events
+      .filter((e) => e.event === 'workspace.updated' || (e.event === 'session.updated' && e.data.workspace === b.id))
+      .map((e) => (e.data as { id: string }).id);
+    expect(order.slice(0, 3)).toEqual([b.id, s.id, child.id]);
+    expect(order).toContain(a.id);
+    expect(old!.events.every((e) => (e.event.startsWith('workspace.') ? (e.data as { id: string }).id : (e.data as Session).workspace) === a.id)).toBe(true);
+    expect(target!.events[0]).toMatchObject({ event: 'workspace.updated', data: { id: b.id, sessions: [s.id, child.id] } });
+
+    expect(await pendingAfter(wait, 100)).toBe(true);
+    await agent!.call('session.setStatus', { session: s.id, state: 'done' });
+    expect(await wait).toMatchObject({ result: { status: 'done' } });
+    expect(await agent!.request('session.get', { session: s.id, workspace: 'old' })).toMatchObject({
+      error: { code: 'not_found', message: `Session ${s.id} is not in workspace old: it is in target (${b.id})` },
+    });
+  });
+
   it('passes session.bar to a workspace subscription only for its own workspace, and never wakes a wait', async () => {
     const core = await start();
     const one = await Client.connect(core.socketPath);

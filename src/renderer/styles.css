@@ -352,6 +352,13 @@ body {
   bottom: -1px;
 }
 
+/* A workspace row that takes the dragged session (it goes last there): outlined and tinted. */
+.workspace.drop-into > .workspace-row {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .workspace + .workspace {
   margin-top: 6px;
 }
