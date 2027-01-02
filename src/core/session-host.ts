@@ -348,8 +348,9 @@ export class HostedSession {
     return this._exitCode;
   }
 
+  /** The PTY's process; null until there is one (on Windows node-pty starts it a moment after the spawn). */
   get pid(): number | null {
-    return this.pty?.pid ?? null;
+    return this.pty && this.pty.pid > 0 ? this.pty.pid : null;
   }
 
   get cols(): number {
