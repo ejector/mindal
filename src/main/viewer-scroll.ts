@@ -2,7 +2,7 @@
 // (`app.reloadViewer`). Chromium restores no scroll position on a reload of a page with an opaque
 // origin, and a file page has one (its sandbox has no `allow-same-origin`), so main reads the
 // position before the reload and sets it again once the new document is there, and once more when
-// the page has loaded, unless the reader has scrolled by then. A file page may run no
+// the page has loaded, unless the reader has given the page input by then. A file page may run no
 // scripts at all (no `--js`), and a page that runs them must neither see nor change this: both
 // steps run through the DevTools protocol (`webContents.debugger`) in an isolated world of the
 // viewer frame's target (an out-of-process frame, found by its URL). The debugger is attached only
@@ -28,6 +28,9 @@ export interface ScrollPosition {
 
 /** The isolated world main's steps run in (the page's own scripts never see it). */
 const WORLD_NAME = 'mindal-viewer-scroll';
+
+/** The variable of that world with the place a page still loading is to be put back to. */
+const PENDING_PLACE = 'mindalPlace';
 
 /** How long one step may take before it gives up (a frame that never answers). */
 const STEP_TIMEOUT_MS = 3000;
@@ -62,10 +65,13 @@ export class FrameScroll {
     private readonly timeoutMs = STEP_TIMEOUT_MS,
   ) {}
 
-  /** The scroll position of the viewer frame showing `url`, or null. */
+  /**
+   * The reader's place in the viewer frame showing `url`, or null: its scroll position, or the place a
+   * page still loading is to be put back to (`restoreExpression`).
+   */
   read(url: string): Promise<ScrollPosition | null> {
     return this.step(url, async (evaluate) => {
-      const value = await evaluate('[window.scrollX, window.scrollY]');
+      const value = await evaluate(`globalThis.${PENDING_PLACE} ?? [window.scrollX, window.scrollY]`);
       if (!Array.isArray(value) || value.length !== 2) return null;
       const [x, y] = value as unknown[];
       return typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
@@ -175,21 +181,26 @@ export class FrameScroll {
  * What `FrameScroll.write` runs in the page: scrolls to `position` at once (never gliding, whatever
  * the page's `scroll-behavior`) and, in a page that still loads, again at its `load`: what comes late
  * above the place, such as a picture without a height, moves it. Any input of the reader's before
- * that ends it: the page is theirs then. The listeners stay after the debugger is detached, also in
- * a page that runs no scripts of its own.
+ * that ends it: the page is theirs then (not a modifier key alone: it may begin a shortcut of the
+ * app's, such as Next Session). The listeners stay after the debugger is detached, also in
+ * a page that runs no scripts of its own. Until then the place stands in `PENDING_PLACE`: when the file
+ * changes again, the page may have been moved by what has come, or be too short for it.
  */
 function restoreExpression({ x, y }: ScrollPosition): string {
   return `(() => {
     const scroll = () => window.scrollTo({ left: ${x}, top: ${y}, behavior: 'instant' });
     scroll();
     if (document.readyState === 'complete') return;
+    globalThis.${PENDING_PLACE} = [${x}, ${y}];
     const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
-    const end = () => {
+    const end = (event) => {
+      if (['Meta', 'Control', 'Shift', 'Alt'].includes(event.key)) return;
       for (const type of inputs) window.removeEventListener(type, end, true);
       window.removeEventListener('load', loaded);
+      delete globalThis.${PENDING_PLACE};
     };
-    const loaded = () => {
-      end();
+    const loaded = (event) => {
+      end(event);
       scroll();
     };
     for (const type of inputs) window.addEventListener(type, end, { capture: true, passive: true });

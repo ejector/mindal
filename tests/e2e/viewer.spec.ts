@@ -1435,8 +1435,8 @@ test('a hidden page larger than the window by now does not scroll the window', a
   expect(await places()).toEqual(before);
 });
 
-/** Serves a picture that it holds back while `hold` is set; `release` sends the held ones and holds no more. */
-async function pictureServer(): Promise<{ url: string; hold(): void; release(): void; held(): number }> {
+/** Serves a picture that it holds back after `hold`; `releaseFirst` sends the one held longest, `release` all, and holds no more. */
+async function pictureServer(): Promise<{ url: string; hold(): void; releaseFirst(): void; release(): void; held(): number }> {
   const bytes = readFileSync(join(repoRoot, 'resources', 'icon.png'));
   let waiting: (() => void)[] | null = null;
   server = createServer((_request, response) => {
@@ -1448,6 +1448,7 @@ async function pictureServer(): Promise<{ url: string; hold(): void; release(): 
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     hold: () => (waiting = []),
+    releaseFirst: () => waiting?.shift()?.(),
     release: () => {
       const held = waiting ?? [];
       waiting = null;
@@ -1465,9 +1466,9 @@ async function topParagraph(window: Page, session: string): Promise<{ text: stri
   });
 }
 
-/** A long markdown page with a picture under its heading. */
-function pageWithPicture(title: string, url: string): string {
-  return longPage('md', title).replace('\n\n', `\n\n![picture](${url}/${title}.png)\n\n`);
+/** A long markdown page with two pictures under its heading. */
+function pageWithPictures(title: string, url: string): string {
+  return longPage('md', title).replace('\n\n', `\n\n![picture](${url}/${title}-1.png)\n\n![picture](${url}/${title}-2.png)\n\n`);
 }
 
 /** Whether a session's viewer page has loaded, with its pictures. */
@@ -1475,11 +1476,11 @@ async function pageLoaded(window: Page, session: string): Promise<boolean> {
   return (await frameOf(window, session)).evaluate(() => document.readyState === 'complete');
 }
 
-/** A page with a picture, scrolled to below it, then hidden; the reader's place in it. */
-async function hiddenBelowPicture(app: LaunchedApp, url: string): Promise<{ id: string; file: string; left: number; paragraph: { text: string; top: number } }> {
+/** A page with pictures, scrolled to below them, then hidden; the reader's place in it. */
+async function hiddenBelowPictures(app: LaunchedApp, url: string): Promise<{ id: string; file: string; left: number; paragraph: { text: string; top: number } }> {
   const { id } = await readerAndOther(app);
   const file = join(folder(), 'report.md');
-  writeFileSync(file, pageWithPicture('First', url));
+  writeFileSync(file, pageWithPictures('First', url));
   await viewOpen(app.dataDir, id, file);
   await expect(viewerFrame(app.window, id).locator('h1')).toHaveText('First');
   await expect.poll(() => pageLoaded(app.window, id)).toBe(true);
@@ -1490,15 +1491,15 @@ async function hiddenBelowPicture(app: LaunchedApp, url: string): Promise<{ id: 
   return { id, file, left, paragraph };
 }
 
-test('a reader who scrolls on in a reloaded page is not moved when its slow picture comes', async () => {
+test('a reader who scrolls on in a reloaded page is not moved when its slow pictures come', async () => {
   const pictures = await pictureServer();
   launched = await launchWithScrollbars();
   const { window } = launched;
-  const { id, file, left } = await hiddenBelowPicture(launched, pictures.url);
+  const { id, file, left } = await hiddenBelowPictures(launched, pictures.url);
   pictures.hold();
-  replaceFile(file, pageWithPicture('Second', pictures.url));
+  replaceFile(file, pageWithPictures('Second', pictures.url));
   await expect(viewerFrame(window, id).locator('h1')).toHaveText('Second');
-  await expect.poll(() => pictures.held()).toBe(1);
+  await expect.poll(() => pictures.held()).toBe(2);
   await switchTo(window, 'reader', id, true);
   await expect.poll(() => scrollAfterFrames(window, id)).toBe(left);
 
@@ -1511,22 +1512,29 @@ test('a reader who scrolls on in a reloaded page is not moved when its slow pict
   expect(await topParagraph(window, id)).toEqual(paragraph);
 });
 
-test('a reader who does nothing is at their place once the slow picture above it has come, also after two rewrites', async () => {
+test('a reader who does nothing is at their place once the slow pictures above it have come, also when the file changes meanwhile', async () => {
   const pictures = await pictureServer();
   launched = await launchWithScrollbars();
   const { window } = launched;
-  const { id, file, left, paragraph } = await hiddenBelowPicture(launched, pictures.url);
-  pictures.hold();
-  // The second rewrite comes while the page of the first one still waits for its picture.
-  for (const title of ['Second', 'Third']) {
-    replaceFile(file, pageWithPicture(title, pictures.url));
+  const { id, file, left, paragraph } = await hiddenBelowPictures(launched, pictures.url);
+  // Each rewrite but the first comes while the page still waits for a picture, and the one that has
+  // come has moved the page.
+  for (const title of ['Second', 'Third', 'Fourth']) {
+    pictures.hold();
+    replaceFile(file, pageWithPictures(title, pictures.url));
     await expect(viewerFrame(window, id).locator('h1')).toHaveText(title);
     await expect.poll(() => scrollOf(window, id)).toBe(left);
+    await expect.poll(() => pictures.held()).toBe(2);
+    if (title === 'Fourth') break;
+    pictures.releaseFirst();
+    await expect.poll(() => scrollOf(window, id)).toBeGreaterThan(left + 100);
   }
   await switchTo(window, 'reader', id, true);
   expect(await scrollAfterFrames(window, id)).toBe(left);
   expect(await pageLoaded(window, id)).toBe(false);
-  // Without the picture the place is at another paragraph.
+  // A modifier key alone is no input: it may begin a shortcut of the app's.
+  await viewerFrame(window, id).locator('html').press('Shift');
+  // Without the pictures the place is at another paragraph.
   expect((await topParagraph(window, id)).text).not.toBe(paragraph.text);
   pictures.release();
   await expect.poll(() => pageLoaded(window, id)).toBe(true);
