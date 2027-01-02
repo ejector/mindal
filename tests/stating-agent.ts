@@ -1,5 +1,5 @@
-// A program that states its status to the terminal (OSC 7501) as Claude Code and Codex do: a bash
-// script that states what a test writes into its FIFO.
+// A program that states its status to the terminal (OSC 7501) as Claude Code, Codex and Kiro CLI do:
+// a bash script that states what a test writes into its FIFO.
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { appendFile } from 'node:fs/promises';
@@ -39,7 +39,7 @@ export class StatingAgent {
   ) {}
 
   /** Starts it in a new session; its files go into `folder`. */
-  static async start(core: RunCore, folder: string, app: 'claude-code' | 'codex'): Promise<StatingAgent> {
+  static async start(core: RunCore, folder: string, app: 'claude-code' | 'codex' | 'kiro-cli'): Promise<StatingAgent> {
     const name = `stating-${++counter}`;
     const [script, fifo] = [join(folder, `${name}.sh`), join(folder, `${name}.fifo`)];
     writeStatingScript(script);

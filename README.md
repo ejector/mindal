@@ -382,24 +382,24 @@ to a temporary copy of git's index; the index itself stays as it is.
 The sidebar, the badge, the notifications and `mindal session wait` show what an agent is doing:
 `working`, `blocked` (it needs you), `done`, `error` or `idle`. Two things tell Mindal:
 
-- **The agent itself.** Claude Code 2.1.295 and later and Codex 0.164 and later state their status
-  to the terminal (the Program Status Protocol, OSC 7501), at each change. Mindal follows it, with
-  nothing to set up: after an upgrade of Mindal neither `mindal setup claude` nor
-  `mindal setup codex` has to run again for it.
+- **The agent itself.** Claude Code 2.1.295 and later, Codex 0.164 and later and Kiro CLI 3.14 and
+  later state their status to the terminal (the Program Status Protocol, OSC 7501), at each change.
+  Mindal follows it, with nothing to set up: after an upgrade of Mindal neither
+  `mindal setup claude` nor `mindal setup codex` has to run again for it.
 - **Hooks**, which `mindal setup claude` and `mindal setup codex` install. They are all there is
-  for older versions, and they miss some cases. While an agent states its status, a hook that says
-  otherwise (it came late, or the agent goes on) changes nothing. An agent's own
+  for older versions of these two, and they miss some cases. While an agent states its status, a
+  hook that says otherwise (it came late, or the agent goes on) changes nothing. An agent's own
   `mindal status set` always counts.
 
 | What happens | Claude Code, hooks alone | Codex, hooks alone | Stated by the agent |
 | --- | --- | --- | --- |
-| You stop a turn with Esc | stays `working` until the next prompt | `idle` | `idle` |
-| You deny a permission prompt | no report until the next prompt | `idle` | `idle` |
+| You stop a turn with Esc | stays `working` until the next prompt | `idle` | `idle`; Kiro with background jobs running: `working` until they end |
+| You deny a permission prompt | no report until the next prompt | `idle` | `idle`; Kiro: `working`, then `done` (Esc there: `idle`) |
 | You approve a long command | no report until the command ends | no report until the command ends | `working` at once |
-| The question whether to trust the folder | no status | no status | `blocked` |
-| A turn ends, a background agent works on | `done` | `done` | Claude Code: `working` until all is over; Codex: `done` |
-| A turn ends, only background shells run on (a dev server) | `done` | `done` | `done` (Claude Code: with the hooks of `mindal setup claude`) |
-| A turn fails | not checked | stays `working` | Codex: `error`; Claude Code: not checked |
+| The question whether to trust the folder | no status | no status | `blocked`; Kiro: no status |
+| A turn ends, a background agent works on | `done` | `done` | Claude Code, Kiro: `working` until all is over; Codex: `done` |
+| A turn ends, only background shells run on (a dev server) | `done` | `done` | `done` (Claude Code: with the hooks of `mindal setup claude`); Kiro: `working` until they end |
+| A turn fails | not checked | stays `working` | Codex, Kiro: `error`; Claude Code: not checked |
 | Codex's auto review (`--approve-for-me`) decides an approval | | a short `blocked` | stays `working` |
 
 An agent that states its status and ends or is killed in mid-turn leaves the session `idle`; with
@@ -413,14 +413,17 @@ Limits:
 
 - Claude Code inside tmux, or with `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1`, does not state its
   status: the hooks alone tell it.
+- Kiro CLI inside tmux, or with `KIRO_NO_PROGRAM_STATUS` set, shows no status.
 - Codex 0.163 states its status but no `done`: a finished turn shows `idle`.
 - An agent killed on the other side of an `ssh`, or a Codex quit there in mid-turn, keeps
   `working` until the `ssh` ends.
 - A Claude Code turn that leaves a background shell running stays `working` until the shell ends
   when Mindal's hooks are not installed.
 - `error` raises no notification.
-- Checked on macOS with Claude Code 2.1.358 (its documentation names 2.1.295). Codex's versions
-  come from its source (0.180.0); it was not run. Linux and Windows are not verified.
+- Checked on macOS with Claude Code 2.1.358 (its documentation names 2.1.295) and Kiro CLI 3.14.0.
+  Kiro's `error`, its turns that leave background jobs running and its queued permission prompts
+  come from its source, not from a run. Codex's versions come from its source (0.180.0); it was not
+  run. Linux and Windows are not verified.
 
 ## Claude Code
 
@@ -550,6 +553,25 @@ Limits:
 - Windows is not verified.
 - Codex sessions get statuses only: no session bar, no sessions submenu and no restore after a
   restart, which are Claude Code's.
+
+## Kiro
+
+There is nothing to set up: run `kiro-cli` in any Mindal session, and its status shows in the
+sidebar, the badge and, once you turn them on, the notifications (see
+[Agent statuses](#agent-statuses) and [Notifications](#notifications)). This works with Kiro CLI
+3.14 and later and its default agent harness.
+
+Limits:
+
+- While Kiro asks whether to trust a new folder, the session shows no status.
+- After "Deny once" at a permission prompt Kiro goes on with its turn, so the session shows
+  `working`, then `done`. Esc stops the turn (`idle`).
+- A turn that leaves background jobs running, such as a dev server, stays `working` until they end,
+  also after Esc.
+- When several permission prompts are queued, Kiro states `blocked` only for the first. Once you
+  have answered it, the session may show `idle` while the next prompt waits for you.
+- Kiro sessions get statuses only: no session bar, no sessions submenu and no restore after a
+  restart.
 
 ## Settings
 
@@ -833,7 +855,9 @@ have not been run:
 - code and logs in the viewer on Linux and Windows: Ctrl+F and F3, a log that is rotated or replaced
   while it is followed, and the UTF-16 logs PowerShell writes;
 - the Windows named pipe's access rules;
-- statuses that a running Codex states itself, and those of either agent on Linux and Windows.
+- statuses that a running Codex states itself, Kiro CLI's `error`, its turns that leave background
+  jobs running and its queued permission prompts, and the statuses of all three agents on Linux and
+  Windows.
 
 ## License
 

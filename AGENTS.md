@@ -66,6 +66,8 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
 - Diff view (a git diff that an agent passes in shown as a page over its session: the module
   `src/diff-view/` over `@pierre/diffs`; `mindal view diff`; the skill's "Showing changes") plan and decisions:
   [`docs/plans/2026-12-31-diff-view.md`](docs/plans/2026-12-31-diff-view.md)
+- Kiro statuses (Kiro CLI 3.14 and later states its status by the same protocol, with nothing to
+  set up) plan and decisions: [`docs/plans/2027-01-01-kiro-status.md`](docs/plans/2027-01-01-kiro-status.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -178,8 +180,9 @@ src/
                         (`{blocks}` from the status line JSON, `|colour`, empty parts
                         dropped, `{spacer}` segments, mistakes as red items; no Node APIs)
     program-status.ts   the Program Status Protocol (OSC 7501): parseProgramStatus, the answer to
-                        the support query, ProgramStatus (what the programs of a session stated
-                        and what that means for its status; no Node APIs, no I/O)
+                        the support query, ProgramStatus (what Claude Code, Codex and Kiro CLI
+                        stated in a session and what that means for its status; no Node
+                        APIs, no I/O)
     terminal-queries.ts replies to terminal queries (DA, DSR, colours) from main's headless
                         terminal, colours from the active theme; the window's xterm.js
                         swallows them (no Node APIs: the renderer imports it)
@@ -218,7 +221,8 @@ src/
                         Bash, WSL and Cygwin (`windowsDrivePath`, also for OSC 7), the network
                         rule on Windows
     claude-attach.ts    `claude attach <ref>` clients in the process table: which sessions show
-                        a background Claude session (`session.route`; no I/O)
+                        a background Claude session (`session.route`), which run an agent
+                        (Claude Code, Codex, Kiro CLI); no I/O
     process-table.ts    pid, ppid and command line of every process (`ps`, Windows PowerShell),
                         parsers and a 1 s cached reader with one shared read (`session.route`);
                         hook-guard reuses the `ps` arguments and parser
@@ -358,7 +362,7 @@ src/
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line),
                         setup-codex.ts (`mindal setup codex`: Codex's status hooks in
                         `<codex home>/hooks.json`), hook-guard.ts
-                        (`status set --hook`: the nested-agent check (claude or codex) over `ps`), report-target.ts (which
+                        (`status set --hook`: the nested-agent check (claude, codex or kiro-cli) over `ps`), report-target.ts (which
                         sessions a hook or status line report goes to: background routing,
                         stale run ids), claude-plan.ts
                         (the session bar's Claude plan from the env, `.claude.json`, `settings.json`
@@ -393,8 +397,8 @@ tests/
                         (temp Claude config and home, no API key)
   run-core-process.ts   `startRunCore(root)`: the bundled run-core as a child process, and the
                         bundled CLI against it
-  stating-agent.ts      a bash script that states its status (OSC 7501) as Claude Code and Codex do,
-                        and `StatingAgent`: that script in a run-core session
+  stating-agent.ts      a bash script that states its status (OSC 7501) as Claude Code, Codex and
+                        Kiro CLI do, and `StatingAgent`: that script in a run-core session
 ```
 
 The plan says which task implements each module; `ARCHITECTURE.md` marks what is implemented.
