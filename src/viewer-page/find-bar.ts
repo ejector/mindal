@@ -1,5 +1,6 @@
-// The text page's search field, at its top right: what is typed, the count of matches, the steps
-// and its keys. The keys that work wherever the page has the keyboard are matched here too.
+// The search field of the viewer's pages: what is typed, the count of matches, the steps and its keys
+// (`findControls`, which the diff page has too), and the text page's bar with it at the page's top
+// right. The keys that work wherever a page has the keyboard are matched here too.
 import { FIND_ACCELERATORS, acceleratorFor, matchesAccelerator } from '../preload/commands';
 import type { TextFinder } from './text-finder';
 import type { TextMatch } from './text-search';
@@ -7,6 +8,72 @@ import type { TextPlace } from './text-rows';
 
 /** The longest text the field takes, from a paste or a selection too. */
 const MAX_QUERY = 1000;
+
+export type FindKey = keyof typeof FIND_ACCELERATORS;
+
+/** Which key of the search an event is; null for any other. */
+export function findKey(event: KeyboardEvent, platform: string): FindKey | null {
+  const keys = Object.keys(FIND_ACCELERATORS) as FindKey[];
+  return keys.find((key) => matchesAccelerator(event, acceleratorFor(FIND_ACCELERATORS[key], platform))) ?? null;
+}
+
+export interface FindControls {
+  readonly element: HTMLElement;
+  readonly field: HTMLInputElement;
+  /** Says the count; the tooltip has all of it where a narrow pane cuts it. */
+  say(count: string): void;
+}
+
+/** The field with its count and buttons. */
+export function findControls(platform: string, actions: { type(text: string): void; step(to: 'next' | 'previous'): void; close(): void }): FindControls {
+  const element = document.createElement('div');
+  const field = document.createElement('input');
+  const count = document.createElement('span');
+  element.className = 'find';
+  element.setAttribute('role', 'search');
+  field.type = 'text';
+  field.placeholder = 'Find';
+  field.spellcheck = false;
+  field.autocomplete = 'off';
+  field.maxLength = MAX_QUERY;
+  field.setAttribute('aria-label', 'Find');
+  count.className = 'count';
+  count.setAttribute('role', 'status');
+  const button = (text: string, title: string, act: () => void): HTMLButtonElement => {
+    const made = document.createElement('button');
+    made.type = 'button';
+    made.textContent = text;
+    made.title = title;
+    made.setAttribute('aria-label', title);
+    made.addEventListener('click', (event) => {
+      act();
+      // After a click of the mouse the keys go on in the field.
+      if (event.detail > 0 && element.isConnected && !element.hidden) field.focus();
+    });
+    return made;
+  };
+  const mac = platform === 'darwin';
+  element.append(
+    field,
+    count,
+    button('↑', `Previous match (Shift+Enter, ${mac ? '⇧⌘G' : 'Shift+F3'})`, () => actions.step('previous')),
+    button('↓', `Next match (Enter, ${mac ? '⌘G' : 'F3'})`, () => actions.step('next')),
+    button('×', 'Close (Esc)', () => actions.close()),
+  );
+  field.addEventListener('input', () => actions.type(field.value));
+  field.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    actions.step(event.shiftKey ? 'previous' : 'next');
+  });
+  return {
+    element,
+    field,
+    say: (text) => {
+      if (count.textContent !== text) count.textContent = count.title = text;
+    },
+  };
+}
 
 export interface FindBarOptions {
   finder: TextFinder;
@@ -21,43 +88,24 @@ export interface FindBarOptions {
 }
 
 export class FindBar {
-  private readonly bar = document.createElement('div');
-  private readonly field = document.createElement('input');
-  private readonly count = document.createElement('span');
+  private readonly controls: FindControls;
+  private readonly bar: HTMLElement;
+  private readonly field: HTMLInputElement;
 
   constructor(
     parent: HTMLElement,
     private readonly platform: string,
     private readonly options: FindBarOptions,
   ) {
-    const { bar, field, count } = this;
-    bar.className = 'find';
-    bar.hidden = true;
-    bar.setAttribute('role', 'search');
-    field.type = 'text';
-    field.placeholder = 'Find';
-    field.spellcheck = false;
-    field.autocomplete = 'off';
-    field.maxLength = MAX_QUERY;
-    field.setAttribute('aria-label', 'Find');
-    count.className = 'count';
-    count.setAttribute('role', 'status');
-    const mac = platform === 'darwin';
-    bar.append(
-      field,
-      count,
-      this.button('↑', `Previous match (Shift+Enter, ${mac ? '⇧⌘G' : 'Shift+F3'})`, () => this.step('previous')),
-      this.button('↓', `Next match (Enter, ${mac ? '⌘G' : 'F3'})`, () => this.step('next')),
-      this.button('×', 'Close (Esc)', () => this.close()),
-    );
-    parent.append(bar);
-
-    field.addEventListener('input', () => options.finder.type(field.value));
-    field.addEventListener('keydown', (event) => {
-      if (event.key !== 'Enter' || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
-      event.preventDefault();
-      this.step(event.shiftKey ? 'previous' : 'next');
+    this.controls = findControls(platform, {
+      type: (text) => options.finder.type(text),
+      step: (to) => this.step(to),
+      close: () => this.close(),
     });
+    this.bar = this.controls.element;
+    this.field = this.controls.field;
+    this.bar.hidden = true;
+    parent.append(this.bar);
     document.addEventListener('keydown', (event) => this.key(event));
   }
 
@@ -85,10 +133,9 @@ export class FindBar {
     this.field.select();
   }
 
-  /** Says the count again; the tooltip has all of it where a narrow pane cuts it. */
+  /** Says the count again. */
   update(): void {
-    const status = this.options.finder.status(this.options.inPart());
-    if (this.count.textContent !== status) this.count.textContent = this.count.title = status;
+    this.controls.say(this.options.finder.status(this.options.inPart()));
   }
 
   private close(): void {
@@ -106,26 +153,11 @@ export class FindBar {
 
   private key(event: KeyboardEvent): void {
     if (event.isComposing) return;
-    const pressed = (entry: { mac: string; other: string }): boolean => matchesAccelerator(event, acceleratorFor(entry, this.platform));
-    if (pressed(FIND_ACCELERATORS.find)) this.open();
-    else if (pressed(FIND_ACCELERATORS.next)) this.step('next');
-    else if (pressed(FIND_ACCELERATORS.previous)) this.step('previous');
+    const pressed = findKey(event, this.platform);
+    if (pressed === 'find') this.open();
+    else if (pressed) this.step(pressed);
     else if (event.key === 'Escape' && this.isOpen) this.close();
     else return;
     event.preventDefault();
-  }
-
-  private button(text: string, title: string, act: () => void): HTMLButtonElement {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = text;
-    button.title = title;
-    button.setAttribute('aria-label', title);
-    button.addEventListener('click', (event) => {
-      act();
-      // After a click of the mouse the keys go on in the field.
-      if (event.detail > 0 && this.isOpen) this.field.focus();
-    });
-    return button;
   }
 }

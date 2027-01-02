@@ -621,6 +621,14 @@ describe('WindowBridge', () => {
     });
   });
 
+  it('refuses Open in Browser for a diff', async () => {
+    const opened: string[] = [];
+    const { bridge, session } = await setup({ openExternal: (url) => void opened.push(url) });
+    await bridge.invoke('view.diff', { session: session.id, title: 'http://127.0.0.1/', diff: 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-1\n+2\n' });
+    await expect(bridge.invoke('app.openViewer', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params', message: expect.stringContaining('cannot be opened in the browser') });
+    expect(opened).toEqual([]);
+  });
+
   it("finds a URL viewer's frame by the session it belongs to, never another frame of its origin", async () => {
     const opened: string[] = [];
     const frames: Array<{ url: string; session: string | null }> = [];
@@ -638,7 +646,7 @@ describe('WindowBridge', () => {
     expect(opened).toEqual(['http://127.0.0.1:3000/', 'http://127.0.0.1:3000/mine']);
   });
 
-  it("reloads every file viewer's frame in place, whatever page it shows, but a text page's, when the terminal theme changes", async () => {
+  it("reloads every file viewer's frame in place, whatever page it shows, but a text page's and a diff page's, when the terminal theme changes", async () => {
     const frames: Array<{ url: string; session: string | null; reloads: number }> = [];
     const handles = () => frames.map((frame) => ({ url: frame.url, session: frame.session, reload: async () => (frame.reloads++, true) }));
     const { bridge, core, session, root } = await setup({ viewerFrames: handles });
@@ -651,10 +659,12 @@ describe('WindowBridge', () => {
     await bridge.invoke('view.open', { session: session.id, target: join(docs, 'plan.md') });
     await bridge.invoke('view.open', { session: other, target: join(docs, 'report.html') });
     await bridge.invoke('view.open', { session: web, target: 'http://127.0.0.1:3000/' });
-    // A text page takes the new theme itself.
+    // A text page and a diff page take the new theme themselves.
     const text = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
     writeFileSync(join(docs, 'main.ts'), 'export {};');
     await bridge.invoke('view.open', { session: text, target: join(docs, 'main.ts') });
+    const diff = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
+    await bridge.invoke('view.diff', { session: diff, diff: 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-1\n+2\n' });
     const planUrl = ((await bridge.invoke('app.viewerFrame', { session: session.id })) as { url: string }).url;
     const reportUrl = ((await bridge.invoke('app.viewerFrame', { session: other })) as { url: string }).url;
     // The markdown viewer after a link to another page, the HTML viewer on a linked markdown file.
@@ -662,14 +672,15 @@ describe('WindowBridge', () => {
     frames.push({ url: reportUrl.replace(/report\.html$/, 'notes.md'), session: other, reloads: 0 });
     frames.push({ url: 'http://127.0.0.1:3000/', session: web, reloads: 0 });
     frames.push({ url: ((await bridge.invoke('app.viewerFrame', { session: text })) as { url: string }).url, session: text, reloads: 0 });
+    frames.push({ url: ((await bridge.invoke('app.viewerFrame', { session: diff })) as { url: string }).url, session: diff, reloads: 0 });
     const revisions = () => core.model.listSessions().map((s) => s.viewer?.revision);
     const before = revisions();
     // Settings without a new theme reload nothing.
     core.model.setSettings(core.model.getSettings());
-    expect(frames.map((frame) => frame.reloads)).toEqual([0, 0, 0, 0]);
+    expect(frames.map((frame) => frame.reloads)).toEqual([0, 0, 0, 0, 0]);
     core.model.setSettings({ ...core.model.getSettings(), terminalTheme: { ...LIGHT_THEME } });
     // The file viewers' frames are reloaded where they are; no revision bump sends them back.
-    expect(frames.map((frame) => frame.reloads)).toEqual([1, 1, 0, 0]);
+    expect(frames.map((frame) => frame.reloads)).toEqual([1, 1, 0, 0, 0]);
     expect(revisions()).toEqual(before);
   });
 

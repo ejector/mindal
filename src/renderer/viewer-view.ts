@@ -1,4 +1,4 @@
-// A session's viewer in its pane (`mindal view open`): laid over the pane's terminal, which keeps
+// A session's viewer in its pane (`mindal view open`, `mindal view diff`): laid over the pane's terminal, which keeps
 // its size underneath (the session bar under it stays), with a strip on top (the page's name, Open
 // in Browser for HTML files and URLs, Close) and the page in a sandboxed frame below it. The frame
 // loads the URL main gives (`app.viewerFrame`: a file's `mindal-view:` URL, or the URL itself).
@@ -6,15 +6,16 @@
 // from that origin, and a frame's sandbox applies from its next load. A new revision (the file
 // changed, or `view open` again) reloads the frame in main when it shows the opened file
 // (`app.reloadViewer`, which keeps the scroll position), else loads the opened file again; a text
-// page, which follows its file itself, is loaded again only to go to a line (`loadsAgain`). A page
-// that could not be loaded shows Mindal's error panel over the frame until the next load. The
-// viewer takes the keyboard focus wherever the pane's terminal would (`focus()`). A text page has a
-// search field of its own: its key, pressed in the strip, is sent on to the page.
+// page, which follows its file itself, is loaded again only to go to a line, and a diff page, which
+// takes its new diffs itself, not at all (`loadsAgain`). A page that could not be loaded shows
+// Mindal's error panel over the frame until the next load. The viewer takes the keyboard focus
+// wherever the pane's terminal would (`focus()`). A text page and a diff page have a search field of
+// their own: its key, pressed in the strip, is sent on to the page.
 import type { SessionId, Viewer } from '../core/types';
 import { acceleratorFor, FIND_ACCELERATORS, matchesAccelerator } from '../preload/commands';
 import { viewerFrameName, type ViewerPageMessage } from '../preload/messages';
 import { KeyboardHold } from './keyboard-hold';
-import { failureBelongs, failureText, frameSandbox, loadsAgain, opensInBrowser, revisionUrl, viewerChange, viewerLabel, viewerTooltip } from './viewer';
+import { failureBelongs, failureText, frameSandbox, isOwnPage, loadsAgain, opensInBrowser, revisionUrl, viewerChange, viewerLabel, viewerTooltip } from './viewer';
 
 /** What the strip's buttons ask of the window. */
 export interface ViewerActions {
@@ -96,7 +97,7 @@ export class ViewerView {
     close.addEventListener('click', () => actions.closeViewer(session));
     strip.append(this.name, spacer, this.browserButton, close);
     strip.addEventListener('keydown', (event) => {
-      if (this.viewer.kind !== 'text' || !this.failurePanel.hidden) return;
+      if (!isOwnPage(this.viewer) || !this.failurePanel.hidden) return;
       if (!matchesAccelerator(event, acceleratorFor(FIND_ACCELERATORS.find, window.mindal.platform))) return;
       event.preventDefault();
       this.focus();
@@ -216,14 +217,14 @@ export class ViewerView {
 
   /**
    * A new revision: a URL viewer loads its URL again, a text viewer goes to its line by loading its
-   * page again (or stays as it is, `loadsAgain`); any other file viewer's frame is reloaded by main
-   * when it shows the opened file (the scroll position kept), else (after a link, or before its
-   * first load) it loads the opened file again.
+   * page again (or stays as it is, `loadsAgain`), a diff viewer loads its page only when that had
+   * failed; any other file viewer's frame is reloaded by main when it shows the opened file (the
+   * scroll position kept), else (after a link, or before its first load) it loads the opened file again.
    */
   private async reload(): Promise<void> {
     if (!loadsAgain(this.viewer, !this.failurePanel.hidden)) return;
     this.clearFailure();
-    if (this.viewer.kind === 'url' || this.viewer.kind === 'text') return this.load();
+    if (this.viewer.kind === 'url' || isOwnPage(this.viewer)) return this.load();
     const run = ++this.loads;
     const frame = this.frame;
     const revision = this.viewer.revision;

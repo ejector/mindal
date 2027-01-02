@@ -375,8 +375,8 @@ function denyPermissions(): void {
 
 /**
  * Answers the viewer scheme from the core: an open viewer's file in its scope (streamed, with the
- * request's `Range`), its rendered markdown, the text page and what its script asks for
- * (`textAnswer`), or a helper page; anything else 404.
+ * request's `Range`), its rendered markdown, the text or the diff page and what their
+ * scripts ask for, or a helper page; anything else 404.
  */
 function handleViewerScheme(started: Core): void {
   protocol.handle(VIEWER_SCHEME, async (request) => {

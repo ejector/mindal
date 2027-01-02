@@ -19,7 +19,7 @@ export function isLogName(name: string): boolean {
 }
 
 /** highlight.js's languages by file extension. */
-const BY_EXTENSION: Readonly<Record<string, string>> = byName({
+export const BY_EXTENSION: Readonly<Record<string, string>> = byName({
   bash: 'sh bash zsh ksh fish bats',
   c: 'c',
   cmake: 'cmake',
@@ -66,7 +66,7 @@ const BY_EXTENSION: Readonly<Record<string, string>> = byName({
 });
 
 /** highlight.js's languages by whole file name, lower-case. */
-const BY_NAME: Readonly<Record<string, string>> = byName({
+export const BY_NAME: Readonly<Record<string, string>> = byName({
   bash: '.bashrc .bash_profile .bash_login .bash_logout .bash_aliases .profile .zshrc .zshenv .zprofile .zlogin .envrc pkgbuild',
   cmake: 'cmakelists.txt',
   dockerfile: 'dockerfile containerfile',

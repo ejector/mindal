@@ -109,12 +109,26 @@ export function tempDir(prefix: string): string {
   return realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
 }
 
+/** How long a busy temp folder is tried again, ms. */
+const REMOVE_RETRY_MS = 20_000;
+
 /**
  * Removes a temp folder. Retries for a while: on Windows a shell that is still exiting can keep
- * the folder busy (EBUSY) just after the app has closed.
+ * the folder busy (EBUSY) just after the app has closed. `rmSync`'s own `maxRetries` does not
+ * cover that: Node 22 throws at once when it cannot remove a busy folder.
  */
 export function removeTempDir(path: string): void {
-  rmSync(path, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  const until = Date.now() + REMOVE_RETRY_MS;
+  for (;;) {
+    try {
+      rmSync(path, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const busy = ['EBUSY', 'EPERM', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '');
+      if (!busy || Date.now() > until) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    }
+  }
 }
 
 export async function launchApp(options: { dataDir?: string; env?: Record<string, string> } = {}): Promise<LaunchedApp> {
@@ -253,6 +267,25 @@ export function terminalLook(window: Page, session: string): Promise<TerminalLoo
 /** The ID of the session selected in the window. */
 export function selectedSession(window: Page): Promise<string | null> {
   return window.evaluate(() => (window as unknown as { mindalDebug: MindalDebug }).mindalDebug.selected());
+}
+
+/** The text Copy gives (`webContents.copy()`, as the menu's role does it), the user's clipboard put back. */
+export async function copied(app: ElectronApplication): Promise<string> {
+  return app.evaluate(async ({ BrowserWindow, clipboard }) => {
+    const saved = await clipboard.readText();
+    try {
+      await clipboard.writeText('nothing copied');
+      BrowserWindow.getAllWindows()[0]!.webContents.copy();
+      let text = 'nothing copied';
+      for (let i = 0; i < 40 && text === 'nothing copied'; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        text = await clipboard.readText();
+      }
+      return text;
+    } finally {
+      await clipboard.writeText(saved);
+    }
+  });
 }
 
 /** What the session's terminal in the window shows (null when the window has not opened it). */

@@ -63,6 +63,9 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
 - Code and logs in the viewer (a text file as a page of Mindal's own: line numbers, highlighting,
   following a log, search, wrapping) plan and decisions:
   [`docs/plans/2026-12-30-viewer-code.md`](docs/plans/2026-12-30-viewer-code.md)
+- Diff view (a git diff that an agent passes in shown as a page over its session: the module
+  `src/diff-view/` over `@pierre/diffs`; `mindal view diff`; the skill's "Showing changes") plan and decisions:
+  [`docs/plans/2026-12-31-diff-view.md`](docs/plans/2026-12-31-diff-view.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -89,6 +92,10 @@ Tests must never touch the real user setup:
   inherited `CODEX_HOME` and every other `CODEX_*` variable; `claudeEnv()`, the E2E
   `launchApp()` and the E2E `mindal()` set `CODEX_HOME` to a temp folder (anything else that runs
   `mindal setup codex` must set it too: without it the CLI writes `~/.codex/hooks.json`).
+- Never the developer's repositories or git settings: `sanitizedEnv()` drops every inherited `GIT_*`
+  variable (with `GIT_DIR` set, as in a git hook, a test's `git commit` would go into that repository)
+  and `XDG_CONFIG_HOME` (git's global ignore file, fish's config). A test that runs git sets
+  `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM` itself.
 - Never the real app data folder: set `MINDAL_DATA_DIR` to a temp folder. A core started there
   writes its own `settings.yaml` (the defaults), so tests never read the user's settings.
 - Never the real home folder or the user's shell startup files: anything that starts Mindal
@@ -130,7 +137,7 @@ Tests must never touch the real user setup:
 | `npm start` | build everything and launch the app |
 | `npm run dev` | `electron-vite dev`: main and preload built, renderer from the Vite dev server (`ELECTRON_RENDERER_URL`, honoured only when not packaged) |
 | `npm run build` | `electron-vite build` (main, preload, renderer → `out/`) + esbuild bundles `out/cli/mindal.js` and `out/core/run-core.js` |
-| `npm run typecheck` | `tsc` for Node code (`tsconfig.json`), for the renderer (`src/renderer/tsconfig.json`) and for the viewer's text page (`src/viewer-page/tsconfig.json`) |
+| `npm run typecheck` | `tsc` for Node code (`tsconfig.json`), for the renderer (`src/renderer/tsconfig.json`), for the viewer's text page (`src/viewer-page/tsconfig.json`) and for its diff page (`src/diff-view/tsconfig.json`) |
 | `npm test` | vitest: unit + integration projects (named with `--project`, so `real-claude` never runs here) |
 | `npm run test:unit` / `npm run test:integration` | one vitest project |
 | `MINDAL_REAL_CLAUDE=1 npm run test:real-claude` | opt-in: the background routing and the stated statuses against the real `claude` (`tests/real-claude/`, real login, five Haiku turns; skipped without the variable, off macOS/Linux, or while a Claude supervisor runs) |
@@ -327,9 +334,26 @@ src/
                         as runs, `PacedWork`), bottom-line.ts (what the page's bottom line says),
                         row-geometry.ts (rows by scroll position),
                         row-view.ts (`RowView`: the rows in view, the marked place and matches,
-                        selection, copying, the width lines wrap at), find-bar.ts (`FindBar`: the
-                        search field and its keys); all but text-page.ts, row-view.ts and
-                        find-bar.ts without DOM
+                        selection, copying, the width lines wrap at), find-bar.ts (`findControls`,
+                        `findKey`: the search field and its keys, for the diff page too;
+                        `FindBar`); all but text-page.ts, row-view.ts and find-bar.ts without
+                        DOM; controls-css.ts (the buttons' and the field's CSS, for both pages;
+                        Node)
+  diff-view/            the viewer's diff page, a module of its own that knows nothing of git, agents
+                        or sessions (own tsconfig with DOM types; bundled with `@pierre/diffs` into
+                        one string by `?page-script`): diff-text.ts (a diff's lines, git's colouring
+                        taken out, why a text is refused; no library, for the CLI and the core),
+                        diff-files.ts (the files: names, kinds, counts, parsed hunks), languages.ts
+                        (the languages in the bundle, a file's language), changes.ts (the runs of
+                        changed lines, `ChangeSteps`: the reader's way through them), diff-copy.ts
+                        (the text between two places, a word, the whole diff); with DOM:
+                        diff-page.ts (the entry), library-rows.ts (the library's rows of a long file made
+                        as drawn and dropped again), diff-selection.ts (the selection as places in the
+                        diff, by the mouse and Select All, shown on the drawn rows, copied from the diff),
+                        diff-bar.ts (the bar at the top), file-list.ts (the list of files),
+                        file-line.ts (a file in one line, for its header and the list); and page.ts (Node,
+                        for the core: the page's HTML and CSP, its `?info` and `?diff`), page-data.ts
+                        (types of what main tells the page)
   cli/                  main.ts (parser, commands), client.ts, skill.md (`mindal skill show`),
                         setup-claude.ts (`mindal setup claude`: skill, hooks, status line),
                         setup-codex.ts (`mindal setup codex`: Codex's status hooks in
@@ -390,13 +414,28 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   syntax with `bash -n` / `zsh -n` after editing; the bash script must keep working with
   macOS's bash 3.2.
 - `import script from '….ts?page-script'` gives a page's entry bundled by esbuild into one string,
-  escaped to stand inside an inline `<script>`, with highlight.js's licence at its top
+  escaped to stand inside an inline `<script>`, with the licences of the bundled packages at its top
   (`scripts/page-script.mjs`: the plugins for `build-cli.mjs`, electron-vite's main and every
   vitest project). highlight.js is a dev dependency for that reason: nothing loads it at run time.
-  The CLI must not import the page (`cli.test.ts` checks the bundle). The page's modules without
+  The CLI must not import a page (`cli.test.ts` checks the bundle). The page's modules without
   DOM are type-checked for Node through their unit tests (`tests/unit/text-*.test.ts`), so a DOM type
   in them fails `npm run typecheck`; `text-file.test.ts` runs `TextFile` against a fake file that
   answers as main does, with small limits passed in.
+- `@pierre/diffs` and `@shikijs/langs` (its grammars) are dev dependencies at exact versions, as the
+  diff page's bundle replaces modules that the library imports (`REPLACED` in
+  `scripts/page-script.mjs`: WebAssembly, bundled themes, Shiki's list of languages); the build fails
+  when one of them is no longer imported. On an upgrade keep `@shikijs/langs` at the version `shiki`
+  has, and check the page and the script's size (`page-script.test.ts`: under 5 MB). A new language
+  is an entry of `bundledLanguages` in `src/diff-view/languages.ts`. The page also uses private parts
+  of the library: of `DiffHunksRenderer` the methods `renderDiffWithHighlighter` and `layoutResult` and
+  the fields `layout` and `rowSource` (`library-rows.ts`: few rows held in memory; E2E "lets go of the
+  rows of …" (two tests) and "shows a diff of over 100,000 lines in one file …"), of `CodeView`'s
+  `search` `closeInPlace`, `revealCurrentMatch` and `state.pendingNavigation` (`diff-page.ts`; E2E
+  "leaves the view at the match …" and "finds text over the whole diff …"). `tsc` sees none of them:
+  the page throws at its start when one is missing, so every diff E2E fails then; when one is there
+  but works in another way, only the E2E named here see it. The texts in
+  `diff-files.test.ts` are written as git writes them: take new ones from a real `git diff` in a
+  scratch repository.
 - Core-level tests call `startCore()` with a temp data folder, a temp `home`, the shell override
   `/bin/bash --noprofile --norc` and `loginEnv: sanitizedEnv()`; tests that need a separate
   process run `out/core/run-core.js` with `MINDAL_DATA_DIR` and `MINDAL_TEST_SHELL` (it refuses
@@ -673,6 +712,26 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   the frame. Playwright's keys reach a viewer's frame only while Mindal's window is the active one
   of the OS: a click into another app during a run sends them to the app's page, and the test fails.
   `still()` waits for the end of a key's smooth scroll before the next key or click.
+- Diff page E2E (`tests/e2e/view-diff.spec.ts`): the diffs are made in the test (`changedFile(path,
+  lines)`: a hunk around each changed line) and piped to `mindal view diff` through `mindal()`'s
+  `input`. The library draws each file in a shadow root and only what is near the view, in elements it
+  uses again: their order in the document is not the order on the page. `view(frame)` gives what is in
+  view from top to bottom (files, lines, the bar's `3 of 41`, columns, wrapping); find a file's header
+  by its path (`header(frame, path)`). A step moves the view a frame after the bar's number: poll for
+  the lines. A selection is checked by what Copy gives (`copied(app)` in the helpers, which puts the
+  user's clipboard back) against `codeOf(diff)`, and by `highlighted(frame)`, the drawn part alone.
+  Its `open()` waits until a focused pane's page has the keyboard: a key pressed before is lost.
+  Playwright's mouse reaches a frame only while it is over it, whatever the frame has captured: a drag
+  beyond the text's edge goes up to the page's bar, never out of the frame. The tests of a diff of over
+  100,000 lines measure on the running computer: 2 s from the command to the first line and, on macOS
+  only, 500 MB of the page's process, for one file also 420 MB while PageDown is held for 12 s. That the
+  page lets go of the rows scrolled away does not depend on time: the script's live heap, read through
+  a CDP session of the frame after a collection, grows by less than 10 MB over 20,000 rows, of one
+  long file and of 900 small ones.
+- The command for showing changes stands in `skill.md`, in `view diff --help` and in the README, word
+  for word: change all three. `tests/integration/skill-diff.test.ts` takes it from there and runs it in
+  bash and zsh over a scratch repository with git settings of its own (`GIT_CONFIG_GLOBAL`,
+  `GIT_CONFIG_NOSYSTEM`), never the user's.
 - Terminal links E2E (`tests/e2e/terminal-links.spec.ts`): `start()` replaces
   `shell.openExternal`, `openPath` and `showItemInFolder` in main before anything is clicked (a
   real call opens a browser tab or a file manager window on the desktop) and puts the session into

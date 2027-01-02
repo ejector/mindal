@@ -1670,10 +1670,11 @@ export class Model {
    * terminal (an exited session too: its terminal still shows its output). The core checks the
    * target first (the file exists, the URL's scheme, a refused origin); here only the shape: `kind`
    * one of `VIEWER_KINDS`, `target` not empty, `js` a boolean and true only for `html`, the position
-   * a file's (`filePosition`). The same target with the same `js` keeps the viewer with
-   * `revision + 1` (the page is loaded again; a `text` page only to go to a line or after a failed
-   * load) and takes the new position, none included; anything else replaces it with a new
-   * viewer at revision 1. Emits `session.viewer`.
+   * a file's (`filePosition`). The same target with the same `js`, and a `diff` over a `diff`
+   * whatever its target (its title), keeps the viewer with `revision + 1` (the page is loaded
+   * again; a `text` page only to go to a line or after a failed load) and takes the new position,
+   * none included; anything else replaces it with a new viewer at revision 1. Emits
+   * `session.viewer`.
    */
   openViewer(params: Params): Session {
     const s = this.findSession(params);
@@ -1686,9 +1687,9 @@ export class Model {
     if (typeof js !== 'boolean') throw new MindalError('invalid_params', 'js must be true or false');
     if (js && kind !== 'html') throw new MindalError('invalid_params', 'js applies to HTML files only');
     const position = filePosition(params);
-    if (kind === 'url' && position.line !== null) throw new MindalError('invalid_params', 'line applies to files only');
+    if ((kind === 'url' || kind === 'diff') && position.line !== null) throw new MindalError('invalid_params', 'line applies to files only');
     const current = s.viewer;
-    const same = current !== null && current.kind === kind && current.target === target && current.js === js;
+    const same = current !== null && current.kind === kind && (kind === 'diff' || (current.target === target && current.js === js));
     s.viewer = { kind: kind as ViewerKind, target, js, revision: same ? current.revision + 1 : 1, ...position };
     this.emitEvent('session.viewer', s);
     return clone(s);

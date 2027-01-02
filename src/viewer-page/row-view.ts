@@ -4,12 +4,9 @@
 // `TextRows`. A page without a size (its pane is not shown) draws and scrolls nothing until it has one.
 // Lines run off the right edge, or are wrapped at the page's width.
 import type { HighlightRun } from './text-highlight';
-import { RowGeometry, ShownTop } from './row-geometry';
+import { RowGeometry, rowHeightOf, ShownTop } from './row-geometry';
 import { TextRows, type TextPlace } from './text-rows';
 import type { TextMatch } from './text-search';
-
-/** A row's height in text sizes. */
-const LINE_HEIGHT = 1.4;
 
 /** The cells beside a row's number and its text: the paddings of `.number` and `.code`. */
 const PADDING_CELLS = 5.5;
@@ -124,7 +121,8 @@ export class RowView {
   private at: ViewPlace = { place: { line: 0, column: 0 }, offset: 0, left: 0 };
   /**
    * The scroll position the page itself left or the user was last seen at, and the page's height
-   * then: another position at the same height is the user's scrolling.
+   * then: another position at the same height is the user's scrolling. Height 0: the position is
+   * nobody's, until the page puts the view at a place (`drawAt`).
    */
   private known = { scroll: 0, height: 0 };
   /** Whether the window said that the page's pane is hidden. */
@@ -220,7 +218,7 @@ export class RowView {
     const from = this.whereNow(0);
     document.body.style.fontFamily = family;
     document.body.style.fontSize = `${size}px`;
-    this.rowHeight = Math.ceil(size * LINE_HEIGHT);
+    this.rowHeight = rowHeightOf(size);
     document.body.style.lineHeight = `${this.rowHeight}px`;
     this.forgetWidth();
     this.goBack({ ...from, offset: Math.min(from.offset, this.rowHeight - 1) });
@@ -344,8 +342,8 @@ export class RowView {
 
   /** The view's place now, in rows of which `dropped` have left the top since they were drawn. */
   private whereNow(dropped: number): ViewPlace {
-    // Shown again and not yet back at its place (`awaitFrame`), the page is where the browser left it.
-    if (!this.hasSize || this.awaitsFrame || this.geometry.rowCount === 0 || this.goal) return this.at;
+    // Shown again and not yet put at a place (`awaitFrame`), the page is where the browser left it.
+    if (!this.hasSize || this.known.height === 0 || this.geometry.rowCount === 0 || this.goal) return this.at;
     const top = this.shownTop;
     const row = this.geometry.rowAt(top);
     const now = Math.max(0, Math.min(this.rows.length - 1, row - dropped));

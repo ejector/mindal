@@ -114,6 +114,7 @@ window.addEventListener('message', (event) => {
 });
 
 const footer = document.createElement('footer');
+footer.className = 'controls';
 const says = document.createElement('span');
 says.className = 'says';
 const toEnd = footerButton('', () => goToEnd());

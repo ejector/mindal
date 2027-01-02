@@ -309,6 +309,74 @@ describe("session new's workspace", () => {
   });
 });
 
+describe('view diff', () => {
+  const DIFF = 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-a\n+b\n';
+  const viewer = { kind: 'diff', target: 'My change', js: false, revision: 1, line: null, column: null };
+
+  /** Runs the command with a diff on stdin; `calls` keeps the requests it sent. */
+  async function diffRun(input: string | null, argv: string[] = [], calls: Array<{ method: string; params: unknown }> = []) {
+    const parsed = command(['view', 'diff', 'worker', ...argv]);
+    return parsed.command.run({
+      args: parsed.args,
+      options: parsed.options,
+      json: false,
+      env: {},
+      cwd: '/',
+      print: () => undefined,
+      warn: () => undefined,
+      readStdin: async () => {
+        if (input === null) throw new Error('read the terminal');
+        return input;
+      },
+      stdinIsTerminal: input === null,
+      call: async (method: string, params?: unknown) => {
+        calls.push({ method, params });
+        return { id: 's_ab12', viewer };
+      },
+      connection: async () => {
+        throw new Error('connected');
+      },
+    });
+  }
+
+  it('sends the diff, without git’s colours, and prints the viewer', async () => {
+    const calls: Array<{ method: string; params: unknown }> = [];
+    const coloured = DIFF.replace(/^(diff|---|\+\+\+|@@|-a|\+b)(.*)$/gm, '\x1b[1m$1$2\x1b[m');
+    const output = await diffRun(coloured, ['--title', 'My change', '--workspace', 'demo'], calls);
+    expect(output).toEqual({ json: viewer, text: 'diff My change' });
+    await diffRun(DIFF, [], calls);
+    expect(calls).toEqual([
+      { method: 'view.diff', params: { session: 'worker', workspace: 'demo', diff: DIFF, title: 'My change' } },
+      { method: 'view.diff', params: { session: 'worker', diff: DIFF } },
+    ]);
+  });
+
+  it('refuses what is no diff to show before connecting, and says why', async () => {
+    const refusals: Array<[string | null, RegExp]> = [
+      [null, /no diff on stdin/],
+      ['', /the diff is empty/],
+      ['hello\n', /not a diff/],
+      ['diff --cc a.ts\nindex 1,2..3\n--- a/a.ts\n+++ b/a.ts\n@@@ -1,1 -1,1 +1,1 @@@\n- a\n -b\n++c\n', /combined diff/],
+      // Under the limit itself; the quotes are longer in the request.
+      [`${DIFF.replace('+b', `+${'"'.repeat(9 * 1024 * 1024)}`)}`, /too large: 18\.0 MB of at most 16\.0 MB.*-- src/s],
+    ];
+    for (const [input, message] of refusals) {
+      const calls: Array<{ method: string; params: unknown }> = [];
+      const error = await diffRun(input, [], calls).then(() => null, (thrown: unknown) => thrown);
+      expect(error).toBeInstanceOf(UsageError);
+      expect((error as UsageError).message).toMatch(message);
+      expect((error as UsageError).help).toBe('mindal view diff');
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it('has help with the command that keeps the user’s git settings out', () => {
+    const help = commandHelp(command(['view', 'diff', 's']).command);
+    expect(help).toContain('Usage: <diff> | mindal view diff <s> [--title <T>] [--workspace <W>] [--json]');
+    expect(help).toContain('--no-color --no-ext-diff --no-textconv --submodule=short --src-prefix=a/ --dst-prefix=b/');
+  });
+});
+
 describe('view open and view close', () => {
   const pages = join(root, 'pages');
   mkdirSync(join(pages, 'sub'), { recursive: true });
@@ -527,6 +595,7 @@ describe('parseArgs', () => {
       'bar report',
       'bar customize',
       'view open',
+      'view diff',
       'view close',
       'events',
       'settings',

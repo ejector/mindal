@@ -236,6 +236,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session join <s> --split-of <t>` | show an open session side by side with `<t>`: it goes right after `<t>` in its split (or into a new split of the two) and the widths become equal; a session in another split leaves it. Its sidebar place, parent and lock stay |
 | `mindal session select <s>` | select a session in the window (its parents unfold; a hidden window is shown without taking the focus) |
 | `mindal view open <s> <file\|url> [--line n[:column]] [--js]` | show a markdown file, an HTML file, any other text file (code, a log) or an `http(s)` URL over the session's terminal (see [Showing pages over a session](#showing-pages-over-a-session)); a relative path is taken from the current folder; `--line` scrolls to a line of a text file and marks it; `--js` runs an HTML file's own scripts. Another `view open` replaces the session's viewer; prints its kind and target |
+| `<diff> \| mindal view diff <s> [--title T]` | show a git diff from stdin over the session's terminal (see [Showing changes](#showing-changes)); run again, it shows the new diff in the open page. Refuses, with the reason, an empty diff, a text that is no diff, a combined diff (of a merge) and one over 16 MB; prints `diff` and the title |
 | `mindal view close <s>` | close the session's viewer; succeeds also when it shows none |
 | `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar); the message shows as a dim line under the session's name (none for `idle`), until a status set without `--msg` (or with `--msg ''`), the end of the agent's turn, a new prompt, Claude Code ending, or the user opening a `done` session or an agent writing into it clears it |
 | `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width; a meter with `"style": "graphic"` is drawn as a bar instead of `▰▱`; `mindal bar set --help` lists their fields) |
@@ -256,10 +257,9 @@ not found or ambiguous, `4` Mindal is not running.
 ## Showing pages over a session
 
 An agent can show you a page over a session's terminal with `mindal view open <s> <file|url>`: a
-report, a plan or a diff it wrote for you, code or a log at a line (`--line 42`), or the page of a
-dev server it started. A click on a
-file's path in the terminal opens it here too (see
-[Links in the terminal](#links-in-the-terminal)).
+report or a plan it wrote for you, code or a log at a line (`--line 42`), or the page of a dev server
+it started; and the changes it made (see [Showing changes](#showing-changes)). A click on a file's
+path in the terminal opens it here too (see [Links in the terminal](#links-in-the-terminal)).
 
 - What shows: a markdown file (`.md`, `.markdown`) rendered in the terminal theme's colours
   (tables, code blocks, pictures; raw HTML in the file shows as text, and a fenced `diff` block
@@ -327,9 +327,55 @@ file's path in the terminal opens it here too (see
   session.
 
 Agents learn the command from the skill (`mindal skill show`). After upgrading from a Mindal
-without the viewer, or with one that showed no code and logs, run `mindal setup claude` again: the
-installed skill's description then names them, so Claude Code loads the skill when you ask it to show
-you a report, a plan, a page, a line of code or a log.
+without the viewer, or with one that showed no code, logs or changes, run `mindal setup claude`
+again: the installed skill's description then names them, so Claude Code loads the skill when you ask
+it to show you a report, a plan, a page, a line of code, a log or what it changed.
+
+### Showing changes
+
+`mindal view diff <s>` shows a git diff over a session's terminal, so that an agent can show you the
+changes it made: ask it to "show me the changes". What it runs (you can too, in bash or zsh, from any
+folder of the repository) shows all changes of a branch, committed or not, with its new files:
+
+```bash
+(
+  cd "$(git rev-parse --show-toplevel)" && tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT &&
+    index=$(git rev-parse --git-path index) && { [ ! -f "$index" ] || cp -p "$index" "$tmp/index"; } &&
+    export GIT_INDEX_FILE="$tmp/index" && git add --intent-to-add . &&
+    git diff --no-color --no-ext-diff --no-textconv --submodule=short --src-prefix=a/ --dst-prefix=b/ --merge-base main
+) | mindal view diff "$MINDAL_SESSION_ID" --title "What changed"
+```
+
+The base is the commit the work started from. In place of `--merge-base main`: `--merge-base
+origin/main` when the branch came from there or the commits on `main` are not pushed, `--merge-base
+<first commit>^` for the work since that commit, `HEAD` for the uncommitted changes alone,
+`"$(git hash-object -t tree /dev/null)"` in a repository without commits. To show a part, name paths
+from the repository's root after the base, e.g. `-- src docs`. The options keep your git settings from
+changing what git writes. The files that git does not track yet, which `git diff` leaves out, are added
+to a temporary copy of git's index; the index itself stays as it is.
+
+- The files stand under each other, each under its name, which stays at the top while you read the
+  file: `New`, `Deleted`, `Renamed`, `Binary` and the like beside it, the added and removed lines
+  counted at the right. A click on the name folds the file and unfolds it.
+- The bar at the top: the files with the diff's counts, the previous and the next change (`3 of
+  41`), Two columns, Wrap and Find. A click on the files, or `f`, lists them; arrows and Enter or a
+  click go to one, Esc closes the list. `]` and `[` go to the next and the previous change, and pass
+  the changes of folded files by. `s` shows the old and the new file side by side and back, `w`
+  wraps long lines.
+- Code is highlighted by the file's name, except in a file with over 500 KB of changes. A line over
+  1,000 characters is cut, with a button at its end that shows the rest.
+- The search (⌘F / Ctrl+F) works as in a text file, over the whole diff; going to a match in a
+  folded file unfolds it, and what matches in a cut line's hidden end counts as one match, marked on
+  the button. After Esc the page stays at the match.
+- Select with the mouse over any distance: by dragging, which scrolls the page at its edges, or by a
+  click at one end and Shift+click at the other; a double click selects a word, a triple click a line,
+  and Select All (⌘A / Ctrl+A) the whole diff, folded files too. What is copied is the code alone,
+  without the line numbers and without `+` and `-`; between two files their lines are parted by the
+  next file's path. In two columns a selection stays in the column it began in.
+- When the agent runs the command again, the open page shows the new diff and stays where you are,
+  with the same files folded, the same columns and the same wrapping.
+- The diff is kept in memory only, until the page is closed. The page can read that diff alone, and
+  HTML in it shows as text.
 
 ## Agent statuses
 
@@ -700,9 +746,12 @@ The OS decides whether the notifications show. Allow them in:
 | Fold / unfold a session's children | Left / Right (sidebar focused) | Left / Right (sidebar focused) |
 | Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / Ctrl+Shift+V |
 | Open the link under the pointer | ⌘-click | Ctrl+click |
-| Find in a text page of the viewer | ⌘F | Ctrl+F |
+| Find in a text or a diff page of the viewer | ⌘F | Ctrl+F |
 | Next / previous match there | ⌘G / ⌘⇧G, or Enter / Shift+Enter in the field | F3 / Shift+F3, or Enter / Shift+Enter in the field |
 | Wrap long lines there | w | w |
+| Next / previous change in a diff page | ] / [ | ] / [ |
+| Files of a diff page | f | f |
+| One or two columns in a diff page | s | s |
 | Rename the selected sidebar item | Enter (sidebar focused) | F2 (sidebar focused) |
 | Settings… | ⌘, | Ctrl+, |
 | Quit | ⌘Q | Ctrl+Shift+Q |
@@ -711,7 +760,8 @@ Close Session closes the focused pane's viewer (see
 [Showing pages over a session](#showing-pages-over-a-session)) instead of the session when it shows
 one. While a viewer's page has the keyboard focus, the shortcuts above work as from the terminal,
 except that copy and paste act on the page. The keys for finding and wrapping belong to a text page
-alone (code, a log): in a terminal they go to its program.
+(code, a log) and a diff page alone, those for changes, files and columns to a diff page: in a
+terminal they go to its program.
 
 Shift+Enter sends `ESC CR` to the program in the session, on every OS: a new line in Claude
 Code's prompt (the bytes Claude Code's `/terminal-setup` binds to Shift+Enter in VS Code). In a

@@ -13,10 +13,11 @@ import { isId } from '../core/ids';
 import { barShown, barText, MAX_BAR_ITEMS, MAX_BAR_TEXT, MAX_BAR_TITLE, parseBarItems } from '../core/bar';
 import { barErrorItem, checkedLimits, renderBarTemplate, statusLineLimits, withBarErrors, type BarLimits } from '../core/bar-template';
 import { KEY_NAMES, parseKey, unknownKeyMessage } from '../core/keys';
-import { BAR_COLORS, foreignSessionMessage, isObject, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
+import { BAR_COLORS, encodeMessage, foreignSessionMessage, isObject, MAX_LINE_BYTES, MAX_TIMEOUT_MS, MindalError, STATUS_STATES, type BarItem, type ErrorPayload, type EventMessage, type Session, type SettingsState, type Workspace } from '../core/protocol';
 import { parseSettings, readSettingsFileOrThrow, SETTINGS, SETTINGS_FILE, settingsPath, withTerminalTheme, writeSetting } from '../core/settings';
 import { showValue } from '../core/settings-table';
 import { isUrlTarget, viewerKind, viewerKindError } from '../core/viewer-target';
+import { diffProblem, plainDiff } from '../diff-view/diff-text';
 import { customizeBar, readBarTemplate } from './bar-template-file';
 import { readClaudePlan } from './claude-plan';
 import { connectDiscovered, ConnectionLostError, dataDirFrom, MindalClient, NotRunningError, RemoteError } from './client';
@@ -100,6 +101,8 @@ interface Context {
    * JSON: `session_id`, and `reason` for SessionEnd).
    */
   readStdin: (timeoutMs?: number) => Promise<string>;
+  /** Whether stdin is a terminal: nothing is piped in. */
+  stdinIsTerminal?: boolean;
   /** Sends a request to Mindal; the connection is made at the first call, after the arguments are checked. */
   call: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
   /** The connection (made now if not yet), for streaming commands. */
@@ -252,6 +255,29 @@ export function viewTarget(given: string, js: boolean, cwd: string, line?: strin
     if (!isFile) throw new UsageError(`Not a file: ${target}`, help);
   }
   return { target, js, ...(position && { line: Number(position[1]) }), ...(position?.[2] && { column: Number(position[2]) }) };
+}
+
+const VIEW_DIFF_HELP = 'mindal view diff';
+
+/** The diff `view diff` shows, made plain; a text the page cannot show is a `UsageError` that says what to do. */
+export function diffToShow(input: string): string {
+  const diff = plainDiff(input);
+  const problem = diffProblem(diff);
+  if (problem !== null) throw new UsageError(problem, VIEW_DIFF_HELP);
+  return diff;
+}
+
+/** Refuses a request that is too long for one message to Mindal: JSON makes a diff longer than it is. */
+function checkDiffRequest(params: Record<string, unknown>): void {
+  const bytes = Buffer.byteLength(encodeMessage({ id: 1, method: 'view.diff', params }));
+  if (bytes <= MAX_LINE_BYTES) return;
+  const megabytes = (size: number): string => (size / 1024 / 1024).toFixed(1);
+  throw new UsageError(
+    `the diff is too large: ${megabytes(bytes)} MB of at most ${megabytes(MAX_LINE_BYTES)} MB. ` +
+      'Show a part of it by naming paths after the base of the command in mindal view diff --help (-- src), ' +
+      "or leave large generated files out (-- . ':!package-lock.json').",
+    VIEW_DIFF_HELP,
+  );
 }
 
 /** Whether a path is a regular file; null when nothing is there. */
@@ -1181,6 +1207,47 @@ export const COMMANDS: Command[] = [
   },
   {
     noun: 'view',
+    verb: 'diff',
+    summary: "Show a diff from stdin over a session's terminal",
+    usage: '<diff> | mindal view diff <s> [--title <T>] [--workspace <W>] [--json]',
+    details: [
+      'Reads a unified git diff from stdin and shows it in the session\'s viewer (see `mindal view',
+      'open --help`): the files with their added and removed lines, one or two columns, steps between',
+      'the changes, a search. All changes of a branch, committed or not, with its new files (in bash or',
+      'zsh, from any folder of the repository):',
+      '  (',
+      '    cd "$(git rev-parse --show-toplevel)" && tmp=$(mktemp -d) && trap \'rm -rf "$tmp"\' EXIT &&',
+      '      index=$(git rev-parse --git-path index) && { [ ! -f "$index" ] || cp -p "$index" "$tmp/index"; } &&',
+      '      export GIT_INDEX_FILE="$tmp/index" && git add --intent-to-add . &&',
+      '      git diff --no-color --no-ext-diff --no-textconv --submodule=short --src-prefix=a/ --dst-prefix=b/ --merge-base main',
+      '  ) | mindal view diff "$MINDAL_SESSION_ID" --title "My change"',
+      'The base is the commit the work started from. In place of --merge-base main: --merge-base',
+      'origin/main when the branch came from there or the commits on main are not pushed; --merge-base',
+      '<first commit>^ for the work since that commit; HEAD for the uncommitted changes alone or during an',
+      'unfinished merge; "$(git hash-object -t tree /dev/null)" in a repository without commits. To show a',
+      'part, name paths from the repository\'s root after the base: -- src docs. The options keep the user\'s',
+      'git settings from changing the input. The files that git does not track are added to a copy of git\'s',
+      'index, not to the index itself.',
+      'The diff is kept in memory only, until the page is closed or Mindal quits. The command run again',
+      'shows its diff in the open page, which keeps its place. Refused: an empty diff, a text that is',
+      'no diff, a combined diff (of a merge), and one over 16 MB. Prints the viewer\'s kind (diff) and',
+      'its title (with --json, the viewer as `view open` prints it).',
+      ...SESSION_REF_DETAILS,
+    ],
+    args: [SESSION_ARG],
+    options: [SESSION_WORKSPACE, { name: 'title', value: 'T', help: 'what the page is called (default: Changes)' }],
+    run: async (ctx) => {
+      if (ctx.stdinIsTerminal) throw new UsageError('no diff on stdin: pipe one in, e.g. git diff HEAD | mindal view diff <s>', VIEW_DIFF_HELP);
+      const title = stringOption(ctx, 'title');
+      const params = { ...sessionRef(ctx), diff: diffToShow(await ctx.readStdin()), ...(title !== undefined && { title }) };
+      checkDiffRequest(params);
+      const session = (await ctx.call('view.diff', params)) as Session;
+      const viewer = session.viewer;
+      return { json: viewer, text: viewer ? `${viewer.kind} ${viewer.target}` : null };
+    },
+  },
+  {
+    noun: 'view',
     verb: 'close',
     summary: "Close a session's viewer (the page shown over its terminal)",
     details: [
@@ -1535,6 +1602,7 @@ export interface CliIo {
   stderr: (text: string) => void;
   /** All of stdin as text; empty when not given (with `timeoutMs`, what came in by then when stdin has not ended). */
   stdin?: (timeoutMs?: number) => Promise<string>;
+  stdinIsTerminal?: boolean;
   env: EnvVars;
   cwd: string;
 }
@@ -1574,6 +1642,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       print: (line) => io.stdout(`${line}\n`),
       warn: (line) => io.stderr(`${line}\n`),
       readStdin: io.stdin ?? (async () => ''),
+      stdinIsTerminal: io.stdinIsTerminal ?? false,
       call: async (method, params) => (await connection()).call(method, params),
       connection,
     });
@@ -1632,6 +1701,7 @@ async function main(): Promise<void> {
     stdout: (text) => process.stdout.write(text),
     stderr: (text) => process.stderr.write(text),
     stdin: readStdin,
+    stdinIsTerminal: process.stdin.isTTY === true,
     env: process.env,
     cwd: process.cwd(),
   });

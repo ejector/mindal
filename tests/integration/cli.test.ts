@@ -25,8 +25,8 @@ for (const dir of [home, dataDir, emptyDataDir]) mkdirSync(dir);
 const hostShim = (path: string): string => (posix ? path : path.replace(/\\/g, '/'));
 
 /** Runs the bundled CLI; `env` is added to a clean environment pointing at the test data folder. */
-function cli(args: string[], options: { env?: Record<string, string>; cwd?: string } = {}): Promise<ProcessResult> {
-  return runProcess(process.execPath, [CLI, ...args], { ...sanitizedEnv(), HOME: home, MINDAL_DATA_DIR: dataDir, ...options.env }, options.cwd ?? root);
+function cli(args: string[], options: { env?: Record<string, string>; cwd?: string; input?: string } = {}): Promise<ProcessResult> {
+  return runProcess(process.execPath, [CLI, ...args], { ...sanitizedEnv(), HOME: home, MINDAL_DATA_DIR: dataDir, ...options.env }, options.cwd ?? root, options.input);
 }
 
 /** Runs the CLI with --json, expects exit 0 and returns the parsed output. */
@@ -50,8 +50,8 @@ async function jsonError(args: string[]): Promise<{ exit: number | null; code: s
   return { exit: result.code, ...parsed.error };
 }
 
-it('is bundled without the text page and highlight.js', () => {
-  expect(readFileSync(CLI, 'utf8')).not.toMatch(/hljs-|highlight\.js/);
+it('is bundled without the viewer’s pages and their libraries', () => {
+  expect(readFileSync(CLI, 'utf8')).not.toMatch(/hljs-|highlight\.js|@pierre\/|shiki/i);
 });
 
 let core: RunCore | undefined;
@@ -863,6 +863,34 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     // A session of an earlier run: its MINDAL_SOCKET is gone, MINDAL_DATA_DIR names the running core's folder.
     const listed = await json<Session[]>(['session', 'list'], { env: { MINDAL_SOCKET: join(emptyDataDir, 'gone.sock') } });
     expect(Array.isArray(listed)).toBe(true);
+  });
+
+  it('shows a diff from stdin over a session, and another one in its place', async () => {
+    const ws = await json<Workspace>(['workspace', 'new', 'diff-ws', '--cwd', home]);
+    const id = await ok(['session', 'new', '--workspace', ws.id, '--name', 'diffed']);
+    const diff = (line: string): string => `diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-a\n+${line}\n`;
+    const viewer = async (): Promise<unknown> => (await json<Session[]>(['session', 'list'])).find((session) => session.id === id)!.viewer;
+    const refused = async (input: string, message: RegExp): Promise<void> => {
+      const result = await cli(['view', 'diff', id], { input });
+      expect(result).toMatchObject({ code: 2, stdout: '' });
+      expect(result.stderr).toMatch(message);
+      expect(result.stderr).toContain("Run 'mindal view diff --help' for usage.");
+    };
+    await refused('', /the diff is empty/);
+    await refused('no changes here\n', /not a diff/);
+    expect(await viewer()).toBeNull();
+
+    expect(await ok(['view', 'diff', id], { input: diff('b') })).toBe('diff Changes');
+    const shown = { kind: 'diff', target: 'Changes', js: false, revision: 1, line: null, column: null };
+    expect(await viewer()).toEqual(shown);
+    const again = JSON.parse(await ok(['view', 'diff', id, '--title', 'Second try', '--json'], { input: diff('c') })) as unknown;
+    expect(again).toEqual({ ...shown, target: 'Second try', revision: 2 });
+    // A refused one leaves the open diff.
+    await refused('', /the diff is empty/);
+    expect(await viewer()).toEqual(again);
+    expect((await cli(['view', 'diff', 's_0000'], { input: diff('b') })).code).toBe(3);
+    await ok(['view', 'close', id]);
+    expect(await viewer()).toBeNull();
   });
 
   it('opens and closes a viewer over a session: markdown, HTML, URL, --json, session list', async () => {

@@ -26,6 +26,7 @@ import { expect, test, type ElectronApplication, type Frame, type Page } from '@
 import type { Session } from '../../src/core/protocol';
 import { ansiColor, DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
 import {
+  copied,
   expectTerminalText,
   isolatedEnv,
   launchApp,
@@ -110,25 +111,6 @@ async function wheel(window: Page, session: string, x: number, y: number): Promi
 async function clickText(window: Page, session: string): Promise<void> {
   const box = (await window.locator(`.pane[data-session="${session}"] .viewer-frame`).boundingBox())!;
   await window.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-}
-
-/** The text Copy gives (`webContents.copy()`, as the menu's role does it), the user's clipboard put back. */
-async function copied(app: ElectronApplication): Promise<string> {
-  return app.evaluate(async ({ BrowserWindow, clipboard }) => {
-    const saved = await clipboard.readText();
-    try {
-      await clipboard.writeText('nothing copied');
-      BrowserWindow.getAllWindows()[0]!.webContents.copy();
-      let text = 'nothing copied';
-      for (let i = 0; i < 40 && text === 'nothing copied'; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        text = await clipboard.readText();
-      }
-      return text;
-    } finally {
-      await clipboard.writeText(saved);
-    }
-  });
 }
 
 /** `#rrggbb` as CSS's computed `rgb(r, g, b)`. */
@@ -801,6 +783,36 @@ test('a log is at its end when its session is shown, first and again; a paused o
     for (const callback of late) callback();
   });
   await expect.poll(() => topLine(window, id)).toBe(top);
+});
+
+test('goes to its line also when its pane is shown a moment before, with the first frame still to come', async () => {
+  const { window, dataDir, id, dir } = await start({ 'main.ts': source(400) });
+  // As on a busy machine: the page reads its file after it is shown, and its frames come later still.
+  await window.context().addInitScript(() => {
+    if (location.protocol !== 'mindal-view:') return;
+    const scope = globalThis as unknown as { drawLate: () => void };
+    const ask = globalThis.fetch;
+    const frame = globalThis.requestAnimationFrame.bind(globalThis);
+    const shown = new Promise<void>((resolve) => addEventListener('message', () => resolve()));
+    const drawn = new Promise<void>((resolve) => (scope.drawLate = resolve));
+    globalThis.fetch = (...request) => shown.then(() => ask(...request));
+    globalThis.requestAnimationFrame = (callback) => {
+      void drawn.then(() => frame(callback));
+      return 0;
+    };
+  });
+  await viewOpen(dataDir, id, join(dir, 'main.ts'), '--line', '200');
+  const opened = () => window.frames().find((frame) => frame.url().startsWith('mindal-view:'));
+  await expect.poll(() => opened()?.evaluate(() => document.readyState)).toBe('complete');
+  const page = opened()!;
+  // What the window says when it shows the pane.
+  await window.evaluate(() => document.querySelector<HTMLIFrameElement>('.viewer-frame')!.contentWindow!.postMessage('shown', '*'));
+  await expect.poll(async () => (await view(window, id)).marked).toEqual([200]);
+  await page.evaluate(() => {
+    (globalThis as unknown as { drawLate: () => void }).drawLate();
+    return new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 100)));
+  });
+  expect((await view(window, id)).marked).toEqual([200]);
 });
 
 /** The memory of an app's page processes in MB, by their ids (macOS: elsewhere they are not its children). */

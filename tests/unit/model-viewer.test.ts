@@ -85,6 +85,17 @@ describe('openViewer', () => {
     expect(open({ kind: 'file' })).toMatchObject({ kind: 'file', revision: 1, line: null });
   });
 
+  it('keeps a diff viewer for another diff, whatever its title, and has another kind replace it', () => {
+    const { model, add } = setup();
+    const a = add('a');
+    const open = (kind: string, target: string) => model.openViewer({ session: a, kind, target }).viewer;
+    expect(open('diff', 'Changes')).toEqual({ kind: 'diff', target: 'Changes', js: false, revision: 1, line: null, column: null });
+    expect(open('diff', 'Changes')).toMatchObject({ target: 'Changes', revision: 2 });
+    expect(open('diff', 'Fixed')).toMatchObject({ target: 'Fixed', revision: 3 });
+    expect(open('text', 'Fixed')).toMatchObject({ kind: 'text', revision: 1 });
+    expect(open('diff', 'Fixed')).toMatchObject({ kind: 'diff', revision: 1 });
+  });
+
   it('refuses a position that is not positive whole numbers, a column alone and a position in a URL', () => {
     const { model, add, viewerEvents } = setup();
     const a = add('a');
@@ -93,6 +104,7 @@ describe('openViewer', () => {
     expectError(open({ line: 1, column: 0 }), 'invalid_params', 'column must be a positive whole number');
     expectError(open({ column: 3 }), 'invalid_params', 'column needs a line');
     expectError(open({ kind: 'url', target: 'http://127.0.0.1/', line: 1 }), 'invalid_params', 'line applies to files only');
+    expectError(open({ kind: 'diff', target: 'Changes', line: 1 }), 'invalid_params', 'line applies to files only');
     expect(viewerEvents()).toHaveLength(0);
   });
 
@@ -106,7 +118,7 @@ describe('openViewer', () => {
   it('refuses a wrong kind, an empty target, a non-boolean js and js outside HTML', () => {
     const { model, add, viewerEvents } = setup();
     const a = add('a');
-    expectError(() => model.openViewer({ session: a, kind: 'code', target: '/w/a.txt' }), 'invalid_params', 'kind must be one of: markdown, html, text, url, file');
+    expectError(() => model.openViewer({ session: a, kind: 'code', target: '/w/a.txt' }), 'invalid_params', 'kind must be one of: markdown, html, text, url, file, diff');
     expectError(() => model.openViewer({ session: a, kind: 'html', target: '' }), 'invalid_params', 'target is required');
     expectError(() => model.openViewer({ session: a, kind: 'html', target: '/w/r.html', js: 'yes' }), 'invalid_params', 'js must be true or false');
     expectError(() => model.openViewer({ session: a, kind: 'markdown', target: '/w/p.md', js: true }), 'invalid_params', 'js applies to HTML files only');

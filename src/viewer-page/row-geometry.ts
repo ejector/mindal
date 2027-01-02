@@ -5,6 +5,11 @@
 /** The highest element: Chromium places what lies further down (2^24 px) only to the nearest 2 px. */
 export const MAX_CANVAS_PX = 16_000_000;
 
+/** The height of a row of text in CSS pixels; the diff page's rows have it too. */
+export function rowHeightOf(fontSize: number): number {
+  return Math.ceil(fontSize * 1.4);
+}
+
 /** The space above the first row and below the last one. */
 export const ROWS_PADDING = 6;
 

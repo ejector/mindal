@@ -817,7 +817,7 @@ body.pane-resizing * {
   user-select: none !important;
 }
 
-/* A session's viewer (`mindal view open`): over the terminal's cell, under the focused pane's
+/* A session's viewer (`mindal view open`, `mindal view diff`): over the terminal's cell, under the focused pane's
    outline. A strip in the title bar's colours names the page, the page fills the rest. */
 .viewer {
   grid-row: 1;
@@ -949,9 +949,10 @@ body.pane-resizing * {
   background: #fff;
 }
 
-/* The text page and a clicked picture, on the frame's background until they load: with another
-   colour scheme than its page's Chromium would lay white under it. */
+/* The text page, the diff page and a clicked picture, on the frame's background until they load:
+   with another colour scheme than its page's Chromium would lay white under it. */
 .viewer[data-kind='text'] .viewer-frame,
+.viewer[data-kind='diff'] .viewer-frame,
 .viewer[data-kind='file'] .viewer-frame {
   color-scheme: var(--terminal-color-scheme, dark);
 }

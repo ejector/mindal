@@ -1,11 +1,14 @@
-// The viewer's content (`mindal view open <s> <file|url>`): which local files a file page may
-// load (its scope), and the response to each request of the viewer's scheme
+// The viewer's content (`mindal view open <s> <file|url>`, `view.diff`): which local files a file
+// page may load (its scope), and the response to each request of the viewer's scheme
 // `mindal-view://<token>/<path>`, which main answers with `viewerResponse`. The kind of a target
-// is `viewer-target.ts`'s, the text page `viewer-text.ts`'s. Plain Node (`fs`, `path`); never imports `electron`.
+// is `viewer-target.ts`'s, the text page `viewer-text.ts`'s, the diff page `src/diff-view/`'s.
+// Plain Node (`fs`, `path`); never imports `electron`.
 import { promises as fsp } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
+import { diffAnswer } from '../diff-view/page';
+import type { TextLook } from '../viewer-page/page-data';
 import { escapeHtml, markdownColors, renderMarkdown } from './markdown';
 import { DEFAULT_TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE } from './settings-table';
 import type { TerminalTheme } from './terminal-theme';
@@ -226,10 +229,13 @@ export function sameViewerPage(a: string, b: string): boolean {
   return decodedPath(x.pathname) === decodedPath(y.pathname);
 }
 
-/** An open viewer as the scheme serves it: its token, kind, opened file, scope and whether scripts run. */
-export interface ViewerEntry {
+/** The kinds of viewers that show a file. */
+type FileViewerKind = Exclude<ViewerKind, 'url' | 'diff'>;
+
+/** An open file viewer as the scheme serves it: its token, kind, opened file, scope and whether scripts run. */
+export interface FileViewerEntry {
   token: string;
-  kind: Exclude<ViewerKind, 'url'>;
+  kind: FileViewerKind;
   /** The opened file's absolute path. */
   file: string;
   /** The folder it may load files from (`viewerScope`), or null for only the file itself (always for `text`). */
@@ -237,21 +243,40 @@ export interface ViewerEntry {
   js: boolean;
 }
 
+/** An open diff viewer as the scheme serves it. The diff's text is held here alone. */
+export interface DiffViewerEntry {
+  token: string;
+  kind: 'diff';
+  title: string;
+  diff: string;
+  revision: number;
+}
+
+export type ViewerEntry = FileViewerEntry | DiffViewerEntry;
+
+/** The path of a diff viewer's page, the only one served for it. */
+const DIFF_PATH = '/diff';
+
+/** The URL an open viewer's frame loads. */
+export function viewerEntryUrl(entry: ViewerEntry): string {
+  return entry.kind === 'diff' ? `${VIEWER_SCHEME}://${entry.token}${DIFF_PATH}` : viewerFileUrl(entry.token, entry.file);
+}
+
 export interface ViewerResponse {
   status: number;
   headers: Record<string, string>;
   /**
-   * The bytes of what Mindal makes (a helper page, rendered markdown, an empty file, the text page)
-   * and of the text page's answers (`textAnswer`: JSON, or a range of the file's own bytes), or a
+   * The bytes of what Mindal makes (a helper page, rendered markdown, an empty file, the text and
+   * the diff page) and of what those two pages ask for (`textAnswer`, `diffAnswer`), or a
    * stream of the served file's bytes (main hands it on as the response's body).
    */
   body: Buffer | Readable;
 }
 
-/** A request's options: the scope's, its `Range` header, and what a `text` viewer's page starts with. */
+/** A request's options: the scope's, its `Range` header, and what a `text` or `diff` viewer's page starts with. */
 export interface ViewerRequestOptions extends ScopeOptions {
   range?: string | null;
-  /** The position the viewer is opened at; none by default. */
+  /** The position a `text` viewer is opened at; none by default. */
   position?: { line: number | null; column: number | null };
   /** The terminal's font; the default one without it. */
   font?: { family: string; size: number };
@@ -485,7 +510,7 @@ const TEXT_TYPE = /^(?:text\/|application\/json\b)/;
  * order mark), any size. Null for what it cannot show: not a regular file, not readable, or
  * neither (a font, an unknown binary).
  */
-export async function openedFileKind(file: string): Promise<Exclude<ViewerKind, 'url'> | null> {
+export async function openedFileKind(file: string): Promise<FileViewerKind | null> {
   let handle: FileHandle | null = null;
   try {
     // Checked before it is opened: opening a FIFO waits for a writer.
@@ -518,7 +543,8 @@ export async function openedFileKind(file: string): Promise<Exclude<ViewerKind, 
  * that cannot be shown or a markdown file too large to render answers 415 with a "cannot be shown
  * here" page. Every response has `Cache-Control: no-store`, `Access-Control-Allow-Origin: *`,
  * `Referrer-Policy: no-referrer` and a CSP (`viewerCsp`). A `text` viewer serves its page and what
- * the page asks about the opened file (`textAnswer`), whatever its name, and nothing else.
+ * the page asks about the opened file (`textAnswer`), whatever its name, and nothing else; a `diff`
+ * viewer its page and what that asks for (`diffAnswer`), 404 for any other path.
  */
 export async function viewerResponse(entry: ViewerEntry | undefined, url: string, theme: TerminalTheme, options: ViewerRequestOptions = {}): Promise<ViewerResponse> {
   let parsed: URL | null = null;
@@ -530,6 +556,14 @@ export async function viewerResponse(entry: ViewerEntry | undefined, url: string
   if (!entry || !parsed || parsed.protocol !== `${VIEWER_SCHEME}:` || parsed.hostname !== entry.token) {
     return helper(404, theme, 'Not shown', 'This page is no longer shown in the viewer.');
   }
+  const look = (): TextLook => textLook(theme, options.font ?? { family: DEFAULT_TERMINAL_FONT_FAMILY, size: TERMINAL_FONT_SIZE.default });
+  if (entry.kind === 'diff') {
+    if (parsed.pathname !== DIFF_PATH) return helper(404, theme, 'Not shown', 'This viewer shows a diff, no files.');
+    const { title, diff, revision } = entry;
+    const origin = `${VIEWER_SCHEME}://${entry.token}`;
+    const answer = diffAnswer({ origin, query: parsed.searchParams, title, diff, info: { revision, look: look() } });
+    return response(answer.status, answer.type, answer.csp, answer.body);
+  }
   const where = shownPath(parsed.pathname, options.platform ?? process.platform);
   const isText = entry.kind === 'text';
   const finding = scopedPath(isText ? null : entry.scope, entry.file, parsed.pathname, options);
@@ -540,7 +574,7 @@ export async function viewerResponse(entry: ViewerEntry | undefined, url: string
       name: requestedName(entry.file, options.platform ?? process.platform),
       line: options.position?.line ?? null,
       column: options.position?.column ?? null,
-      look: textLook(theme, options.font ?? { family: DEFAULT_TERMINAL_FONT_FAMILY, size: TERMINAL_FONT_SIZE.default }),
+      look: look(),
     };
     // Asked before the path is resolved: a close or a newer request from now on stops a count.
     const file = finding.then((found) => ('path' in found ? found.path : null));

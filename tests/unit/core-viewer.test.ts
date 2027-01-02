@@ -1,4 +1,4 @@
-// Viewers in the core: `view.open` / `view.close`, each file viewer's token and scope, the frame
+// Viewers in the core: `view.open` / `view.diff` / `view.close`, each file viewer's token and scope, the frame
 // URL, the scheme's answers through the core, the file watcher and a theme change. Over a core with
 // a fake PTY backend.
 import { promises as fsp, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startCore, type Core } from '../../src/core/core';
-import { MindalError, type ErrorCode, type SessionId } from '../../src/core/protocol';
+import { MindalError, type ErrorCode, type EventMessage, type Session, type SessionId } from '../../src/core/protocol';
 import type { Disposable, PtyBackend, PtyExit, PtyProcess } from '../../src/core/pty-backend';
 import { viewerFileUrl, type ViewerResponse } from '../../src/core/viewer';
 import type { TextPageStart } from '../../src/viewer-page/page-data';
@@ -113,9 +113,16 @@ function head(response: ViewerResponse): { status: number; headers: Record<strin
 /**
  * Waits until the viewers' file watchers have their baseline: `fs.watchFile` takes its first `stat`
  * on libuv's thread pool after `view.open` returns, and a change made before it is never reported.
- * A few poll intervals cover it.
+ * A few poll intervals cover it on an idle machine; on a busy one the `stat` waits in the pool's
+ * queue, and the test's own ones, asked for after it, wait behind it.
  */
-const watchersStarted = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 4 * WATCH_INTERVAL_MS));
+const watchersStarted = async (): Promise<void> => {
+  await new Promise((resolve) => setTimeout(resolve, 4 * WATCH_INTERVAL_MS));
+  for (let i = 0; i < 3; i++) {
+    await fsp.stat(import.meta.filename);
+    await new Promise((resolve) => setTimeout(resolve, WATCH_INTERVAL_MS));
+  }
+};
 
 const revision = (core: Core, id: SessionId): number | undefined => core.model.getSession(id)?.viewer?.revision;
 
@@ -217,6 +224,130 @@ describe('view.close', () => {
     expect(((await core.dispatch('view.close', { session })) as { viewer: unknown }).viewer).toBeNull();
     expect(((await core.dispatch('view.close', { session })) as { viewer: unknown }).viewer).toBeNull();
     expect(core.viewerFrameUrl(session)).toBeNull();
+  });
+});
+
+describe('view.diff', () => {
+  const diffOf = (line: string): string => `diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+${line}\n`;
+  const shown = async (core: Core, url: string): Promise<{ status: number; text: string }> => {
+    const response = await core.viewerResponse(`${url}?diff`);
+    return { status: response.status, text: await bodyText(response) };
+  };
+
+  it('shows the diff at a URL of its own, called Changes without a title, and returns the session', async () => {
+    const { core, session } = await setup();
+    const answer = (await core.dispatch('view.diff', { session, diff: diffOf('first') })) as Session;
+    expect(answer).toMatchObject({ id: session, viewer: { kind: 'diff', target: 'Changes', js: false, revision: 1, line: null, column: null } });
+    const url = core.viewerFrameUrl(session)!;
+    expect(url).toMatch(/^mindal-view:\/\/[0-9a-f]{32}\/diff$/);
+    expect(await shown(core, url)).toEqual({ status: 200, text: diffOf('first') });
+    expect(core.viewerSession(url)).toBe(session);
+    // It has no file, whatever path is asked for.
+    expect(await core.viewerPath(url)).toBeNull();
+    expect((await core.viewerResponse(new URL('/etc/hosts', url).href)).status).toBe(404);
+  });
+
+  it('takes another diff into the open page, also with another title', async () => {
+    const { core, dataDir, session } = await setup();
+    await core.dispatch('view.diff', { session, diff: diffOf('first') });
+    const url = core.viewerFrameUrl(session)!;
+    const info = async (): Promise<unknown> => JSON.parse(await bodyText(await core.viewerResponse(`${url}?info`)));
+    expect(await info()).toMatchObject({ revision: 1, look: { scheme: 'dark' } });
+    await core.dispatch('view.diff', { session, diff: diffOf('second'), title: ' Fixed ' });
+    expect(core.model.getSession(session)!.viewer).toMatchObject({ target: 'Fixed', revision: 2 });
+    expect(core.viewerFrameUrl(session)).toBe(url);
+    expect(await info()).toMatchObject({ revision: 2 });
+    expect((await shown(core, url)).text).toBe(diffOf('second'));
+
+    writeFileSync(join(dataDir, 'settings.yaml'), 'terminal:\n  theme: light\n  font-size: 17\n');
+    await vi.waitFor(async () => expect(await info()).toEqual({ revision: 2, look: expect.objectContaining({ scheme: 'light', fontSize: 17 }) }), { timeout: 5000 });
+  });
+
+  it('makes the diff plain before it checks and keeps it', async () => {
+    const { core, session } = await setup();
+    await core.dispatch('view.diff', { session, diff: `\ufeff${diffOf('first').replaceAll('\n', '\r\n')}` });
+    const plain = 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\r\n+first\r\n';
+    expect((await shown(core, core.viewerFrameUrl(session)!)).text).toBe(plain);
+  });
+
+  it('makes one line without control characters of a title, and takes a blank one as none', async () => {
+    const { core, session } = await setup();
+    const titled = async (title: string): Promise<string> =>
+      ((await core.dispatch('view.diff', { session, diff: diffOf('first'), title })) as Session).viewer!.target;
+    expect(await titled('Fix the parser\r\n\n\x1b]0;x\x07Why\tso\x9b\n')).toBe('Fix the parser ]0;x Why so');
+    for (const blank of ['', ' \n\t ', '\x1b\x00']) expect(await titled(blank)).toBe('Changes');
+  });
+
+  it('keeps the text when the viewer changes without a new one, and reports a diff viewer that never had one', async () => {
+    const { core, docs, session } = await setup();
+    await core.dispatch('view.diff', { session, diff: diffOf('first') });
+    const url = core.viewerFrameUrl(session)!;
+    core.model.bumpViewer(session, 'Changes');
+    expect(core.model.getSession(session)!.viewer).toMatchObject({ revision: 2 });
+    expect(core.viewerFrameUrl(session)).toBe(url);
+    expect((await shown(core, url)).text).toBe(diffOf('first'));
+
+    await core.dispatch('view.open', { session, target: join(docs, 'notes.txt') });
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      core.model.openViewer({ session, kind: 'diff', target: 'Changes' });
+      expect(reported).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message: expect.stringContaining('has no text') }));
+    } finally {
+      reported.mockRestore();
+    }
+    expect(core.viewerFrameUrl(session)).toBeNull();
+  });
+
+  it('keeps each session its own diff', async () => {
+    const { core, session } = await setup();
+    const other = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
+    await core.dispatch('view.diff', { session, diff: diffOf('mine') });
+    await core.dispatch('view.diff', { session: other, diff: diffOf('theirs') });
+    expect((await shown(core, core.viewerFrameUrl(session)!)).text).toBe(diffOf('mine'));
+    expect((await shown(core, core.viewerFrameUrl(other)!)).text).toBe(diffOf('theirs'));
+  });
+
+  it('forgets the diff at a close, another page, the end of the session and the shutdown', async () => {
+    const { core, docs, session } = await setup();
+    const open = async (id: SessionId): Promise<string> => {
+      await core.dispatch('view.diff', { session: id, diff: diffOf('secret') });
+      return core.viewerFrameUrl(id)!;
+    };
+    const closed = await open(session);
+    await core.dispatch('view.close', { session });
+    const replaced = await open(session);
+    expect(replaced).not.toBe(closed);
+    await core.dispatch('view.open', { session, target: join(docs, 'notes.txt') });
+    const other = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
+    const ended = await open(other);
+    await core.dispatch('session.close', { session: other });
+    const last = await open(session);
+    expect((await shown(core, last)).status).toBe(200);
+    await core.shutdown();
+    for (const url of [closed, replaced, ended, last]) {
+      const answer = await shown(core, url);
+      expect(answer.status).toBe(404);
+      expect(answer.text).not.toContain('secret');
+    }
+  });
+
+  it('refuses what is no diff and wrong parameters, and leaves the open page as it is', async () => {
+    const { core, session } = await setup();
+    await core.dispatch('view.diff', { session, diff: diffOf('first') });
+    const events: EventMessage[] = [];
+    core.model.subscribe((event) => events.push(event));
+    const refused = (params: Record<string, unknown>, message: string | RegExp) => expectRejects(core.dispatch('view.diff', { session, ...params }), 'invalid_params', message);
+    await refused({}, 'diff must be a string');
+    await refused({ diff: 4 }, 'diff must be a string');
+    await refused({ diff: '' }, /^the diff is empty/);
+    await refused({ diff: 'hello\n' }, /^the input is not a diff/);
+    await refused({ diff: `${diffOf('first')}diff --cc b.ts\n` }, /combined diff/);
+    await refused({ diff: diffOf('x'), title: 7 }, 'title must be a string');
+    await expectRejects(core.dispatch('view.diff', { session: 's_nope', diff: diffOf('x') }), 'not_found');
+    // A diff comes by `view.diff` alone.
+    await expectRejects(core.dispatch('view.open', { session, kind: 'diff', target: 'Changes' }), 'invalid_params');
+    expect(events).toEqual([]);
+    expect((await shown(core, core.viewerFrameUrl(session)!)).text).toBe(diffOf('first'));
   });
 });
 
