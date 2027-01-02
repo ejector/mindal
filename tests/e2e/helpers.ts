@@ -148,10 +148,10 @@ export function removeTempDir(path: string): void {
 
 /**
  * What Playwright says when a frame has no CDP session of its own (`about:blank`, a frame in the
- * app's process), or when the frame, its page or the window is gone meanwhile (`emulateFocusInFrames`).
+ * app's process), or when the frame, its document or the window is gone meanwhile (`emulateFocusInFrames`).
  */
 const FRAME_NOT_THERE =
-  /does not have a separate CDP session|has been closed|has been detached|was detached|Session closed|Target crashed|No target with given id|Execution context was destroyed|Cannot find context/;
+  /does not have a separate CDP session|has been closed|has been detached|was detached|Session closed|Target crashed|No target with given id|Execution context was destroyed|Cannot find context|Inspected target navigated or closed|Unable to adopt element handle from a different document/;
 
 /**
  * Makes the viewers' pages see their window as focused, as Playwright does for the app's own page:
@@ -159,25 +159,26 @@ const FRAME_NOT_THERE =
  * It stands for the window's focus alone: a page that is hidden or not the active one has no focus.
  */
 function emulateFocusInFrames(window: Page): void {
+  /** Each frame's last run: a later one (a new page in the frame) does the work of those before it. */
+  const lastRun = new WeakMap<Frame, number>();
   const emulate = async (frame: Frame): Promise<void> => {
     if (frame === window.mainFrame()) return;
+    const run = (lastRun.get(frame) ?? 0) + 1;
+    lastRun.set(frame, run);
     try {
       const cdp = await window.context().newCDPSession(frame);
       await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-      // Given again, the focus would take the caret out of a field that has it.
-      if (await frame.evaluate(() => document.hasFocus())) return;
-      // The frame got the focus while its window had none, and Chromium does not tell it again: the
-      // app's page moves the focus out and back in, in one step, so nothing can take it in between.
       const element = await frame.frameElement();
-      await element.evaluate((node) => {
-        const iframe = node as HTMLIFrameElement;
-        if (document.activeElement !== iframe) return;
-        iframe.blur();
-        iframe.focus();
-        iframe.contentWindow!.focus();
+      if (!(await element.evaluate((iframe) => document.activeElement === iframe))) return;
+      // The frame got the focus while its window had none, and Chromium does not tell it again, so
+      // the frame takes it itself. The check and the step are one: a page that has the focus by now
+      // is left alone. A field that the page has focused stays its active element.
+      await frame.evaluate(() => {
+        if (!document.hasFocus()) self.focus(); // `window` is the Playwright page here, for TypeScript
       });
     } catch (error) {
-      // A page that comes into the frame instead is a navigation of its own. Any other error fails the test.
+      // The frame or its page is gone, or the frame has no session. Any other error fails the test.
+      if (frame.isDetached() || window.isClosed() || lastRun.get(frame) !== run) return;
       if (!FRAME_NOT_THERE.test(String(error))) throw error;
     }
   };
