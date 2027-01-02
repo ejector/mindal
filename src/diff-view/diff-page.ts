@@ -338,13 +338,22 @@ function toLeftEdge({ id }: DiffFile): void {
   drawn?.instance.setCodeScrollLeft(0);
 }
 
+/**
+ * Scrolls in this task: the library would in its next frame, and drops a scroll when a key or the
+ * wheel comes before that, while the page already counts the reader at the new place.
+ */
+function scrollNow(target: Parameters<typeof view.scrollTo>[0]): void {
+  view.scrollTo(target);
+  view.render(true);
+}
+
 function step(by: 1 | -1): void {
   const change = steps.step(by);
   if (!change) return;
   const { file, side, line } = startOf(change);
   movedByPage = true;
   toLeftEdge(files[file]!);
-  view.scrollTo({ type: 'line', id: files[file]!.id, lineNumber: line, side, align: 'start', offset: LINES_ABOVE * lineHeight });
+  scrollNow({ type: 'line', id: files[file]!.id, lineNumber: line, side, align: 'start', offset: LINES_ABOVE * lineHeight });
   markChange(change);
   showChange();
 }
@@ -558,7 +567,7 @@ function takeKey(event: KeyboardEvent): boolean {
 
 function goToEnd(end: 'start' | 'end'): void {
   const top = end === 'start';
-  view.scrollTo({ type: 'position', position: top ? 0 : Infinity });
+  scrollNow({ type: 'position', position: top ? 0 : Infinity });
   wentTo(top ? DIFF_START : diffEnd(files));
 }
 

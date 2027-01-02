@@ -667,6 +667,27 @@ test('says on the page that a diff could not be shown, and shows the command’s
   await expect.poll(async () => (await view(frame)).lines.length).toBeGreaterThan(10);
 });
 
+test('goes to an end and to a change also when another key comes before the next frame', async () => {
+  const { window, dataDir, id } = await start();
+  const frame = await open(window, dataDir, id, LONG);
+  /** Both keys in one task, as a busy page gets them: no frame is drawn between them. */
+  const press = (...keys: string[]): Promise<void> =>
+    frame.evaluate((pressed) => {
+      for (const key of pressed) document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, composed: true, cancelable: true }));
+    }, keys);
+  await window.keyboard.press('End');
+  await expect.poll(() => at(frame)).toBe('30 of 30');
+  await expect.poll(() => scrolled(frame)).toBeGreaterThan(1000);
+  await press('Home', 'PageDown');
+  await expect.poll(() => scrolled(frame)).toBe(0);
+  await press('End', 'PageUp');
+  await expect.poll(() => scrolled(frame)).toBeGreaterThan(1000);
+  await press('Home', 'PageDown');
+  await expect.poll(() => scrolled(frame)).toBe(0);
+  await press(']', 'PageDown');
+  await expect.poll(() => scrolled(frame)).toBeGreaterThan(0);
+});
+
 test('shows the diff of a second run in the same page, at the same place and with the same choices', async () => {
   const { window, dataDir, id } = await start();
   const frame = await open(window, dataDir, id, LONG, '--title', 'First');
