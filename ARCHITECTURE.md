@@ -2435,9 +2435,10 @@ On a Mac outside CI the E2E and perf windows are invisible and never take the fo
 `tests/e2e/background-windows.cjs`, loaded into Electron before the app (`APP_ARGS` in
 `tests/e2e/helpers.ts`, used by every launch of the built app), makes them transparent and records the
 focus and minimizing instead of asking macOS. `launchApp()` also emulates the window's focus in the
-viewers' frames, which Playwright does only for the app's own page. The tests of the system's own focus
-and of full screen are skipped there. CI, `MINDAL_TEST_SHOW_WINDOWS=1` and the packaged smoke test use
-real windows.
+viewers' frames, which Playwright does only for the app's own page: a shown frame that main already
+has as the focused one (`webContents.focusedFrame`) takes the focus in its page. The tests of the
+system's own focus and of full screen are skipped there. CI, `MINDAL_TEST_SHOW_WINDOWS=1` and the
+packaged smoke test use real windows.
 
 E2E screenshots go to `test-results/screenshots/`. CI (`.github/workflows/ci.yml`) runs
 typecheck, unit, integration and E2E on macOS, Ubuntu (E2E under `xvfb-run` with openbox, which

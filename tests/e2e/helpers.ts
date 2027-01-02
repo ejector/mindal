@@ -4,8 +4,9 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { _electron as electron, expect, type ElectronApplication, type Frame, type Page } from '@playwright/test';
+import { _electron as electron, expect, type CDPSession, type ElectronApplication, type Frame, type Page } from '@playwright/test';
 import type { Viewer } from '../../src/core/types';
+import { sessionOfFrameName } from '../../src/preload/messages';
 import { sanitizedEnv } from '../test-env';
 
 // Playwright loads tests as CommonJS here (no "type": "module"), so `__dirname` is used.
@@ -151,14 +152,33 @@ export function removeTempDir(path: string): void {
  * app's process), or when the frame, its document or the window is gone meanwhile (`emulateFocusInFrames`).
  */
 const FRAME_NOT_THERE =
-  /does not have a separate CDP session|has been closed|has been detached|was detached|Session closed|Target crashed|No target with given id|Execution context was destroyed|Cannot find context|Inspected target navigated or closed|Unable to adopt element handle from a different document/;
+  /does not have a separate CDP session|No target with given id|has been closed|has been detached|Target crashed|Page crashed|Execution context was destroyed|Unable to adopt element handle/;
 
 /**
  * Makes the viewers' pages see their window as focused, as Playwright does for the app's own page:
  * a frame that runs in a process of its own is a CDP target of its own, which Playwright leaves out.
  * It stands for the window's focus alone: a page that is hidden or not the active one has no focus.
  */
-function emulateFocusInFrames(window: Page): void {
+function emulateFocusInFrames(app: ElectronApplication, window: Page): void {
+  /**
+   * Each frame's session with the emulation on. It lasts over the frame's reloads and is never
+   * detached: that switches the emulation off, also when another session has it on.
+   */
+  const sessions = new WeakMap<Frame, Promise<CDPSession>>();
+  const startEmulation = async (frame: Frame): Promise<CDPSession> => {
+    const cdp = await window.context().newCDPSession(frame);
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    return cdp;
+  };
+  const emulation = (frame: Frame): Promise<CDPSession> => {
+    const known = sessions.get(frame);
+    if (known) return known;
+    const session = startEmulation(frame);
+    sessions.set(frame, session);
+    const forget = (): void => void sessions.delete(frame);
+    session.then((cdp) => cdp.on('close', forget), forget);
+    return session;
+  };
   /** Each frame's last run: a later one (a new page in the frame) does the work of those before it. */
   const lastRun = new WeakMap<Frame, number>();
   const emulate = async (frame: Frame): Promise<void> => {
@@ -166,13 +186,18 @@ function emulateFocusInFrames(window: Page): void {
     const run = (lastRun.get(frame) ?? 0) + 1;
     lastRun.set(frame, run);
     try {
-      const cdp = await window.context().newCDPSession(frame);
-      await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+      // Once more: the first try may be an earlier run's, made before the frame had a process of its own.
+      await emulation(frame).catch(() => emulation(frame));
       const element = await frame.frameElement();
-      if (!(await element.evaluate((iframe) => document.activeElement === iframe))) return;
-      // The frame got the focus while its window had none, and Chromium does not tell it again, so
-      // the frame takes it itself. The check and the step are one: a page that has the focus by now
-      // is left alone. A field that the page has focused stays its active element.
+      const name = await element.evaluate((iframe: HTMLIFrameElement) => (iframe.checkVisibility({ visibilityProperty: true }) ? iframe.name : ''));
+      // A viewer's frame alone: main's name for the app's own page is empty.
+      if (sessionOfFrameName(name) === null || (await focusedFrameName(app)) !== name) return;
+      // Main gave this frame the focus while its window had none, and Chromium does not tell it
+      // again, so the frame takes it itself. A frame that main does not have as the focused one is
+      // the app's business: helping it would hide a page that never got the keyboard. Main's answer
+      // is one round trip old here, in which the focus may still move on. The check in the frame and
+      // the step are one: a page that has the focus by now is left alone, and a field that the page
+      // has focused stays its active element.
       await frame.evaluate(() => {
         if (!document.hasFocus()) self.focus(); // `window` is the Playwright page here, for TypeScript
       });
@@ -182,9 +207,24 @@ function emulateFocusInFrames(window: Page): void {
       if (!FRAME_NOT_THERE.test(String(error))) throw error;
     }
   };
-  // A reload may put the page into another process, which knows nothing of the emulation.
+  // A frame gets a process of its own, and with it a session, only with its first real page.
   window.on('frameattached', emulate);
   window.on('framenavigated', emulate);
+}
+
+/** The name of the frame that main has as the focused one (`viewerFrameName` for a viewer's), null without one. */
+function focusedFrameName(app: ElectronApplication): Promise<string | null> {
+  return app.evaluate(({ BrowserWindow }) => {
+    for (const { webContents } of BrowserWindow.getAllWindows()) {
+      try {
+        // Only the app's main window has viewers: another window's frame has no such name.
+        if (webContents.focusedFrame?.name) return webContents.focusedFrame.name;
+      } catch {
+        // The frame is gone meanwhile.
+      }
+    }
+    return null;
+  });
 }
 
 /** Launches the built app; `args` are extra arguments of its command line. */
@@ -203,7 +243,7 @@ export async function launchApp(options: { dataDir?: string; env?: Record<string
   let window: Page;
   try {
     window = await app.firstWindow();
-    if (hiddenWindows) emulateFocusInFrames(window);
+    if (hiddenWindows) emulateFocusInFrames(app, window);
     await window.waitForLoadState('domcontentloaded');
   } catch (error) {
     await app.close().catch(() => {});

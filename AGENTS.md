@@ -137,7 +137,8 @@ Tests must never touch the real user setup:
   transparent and only records the focus and minimizing (`isFocused()`, `isMinimized()`, the
   `focus`/`blur` events). `launchApp()` loads it; a test that starts Electron itself passes `APP_ARGS`
   (`helpers.ts`), never the bare repository path. `launchApp()` also emulates the window's focus in the
-  viewers' frames, so keys and copying work there. Only a test of the system's own focus (another
+  viewers' frames, so keys and copying work there; that a viewer gets the keyboard while it loads is
+  proven in full only with real windows (CI). Only a test of the system's own focus (another
   window taking it, focus emulation off) or of full screen starts with
   `test.skip(hiddenWindows, NEEDS_REAL_WINDOWS)`: it runs in CI and with `MINDAL_TEST_SHOW_WINDOWS=1`,
   which shows the windows and takes the focus (ask the user first). In any other test make a second
