@@ -1322,7 +1322,7 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   and set again at the new document's `dom-ready`, on the frame object that `did-frame-navigate`
   names, as a reload may bring a new one; the same step leaves listeners in a page that still loads,
   which set the position once more at its `load` (pictures that come late above the place move it),
-  unless the reader gave the page input before: wheel, touch, press or key; a reload meanwhile reads
+  unless the reader gave the page input before: wheel, touch, press or key (not a modifier alone); a reload meanwhile reads
   the place that waits there, not the moved position; both through `webContents.debugger`
   in an isolated world of the frame's out-of-process target found by its URL, attached only for
   the step; a step that gets no answer within 3 s ends with nothing and detaches the debugger at

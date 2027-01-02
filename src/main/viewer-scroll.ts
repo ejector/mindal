@@ -183,8 +183,9 @@ export class FrameScroll {
  * above the place, such as a picture without a height, moves it. Any input of the reader's before
  * that ends it: the page is theirs then (not a modifier key alone: it may begin a shortcut of the
  * app's, such as Next Session). The listeners stay after the debugger is detached, also in
- * a page that runs no scripts of its own. Until then the place stands in `PENDING_PLACE`: when the file
- * changes again, the page may have been moved by what has come, or be too short for it.
+ * a page that runs no scripts of its own. Until the load or the reader's input the
+ * place stands in `PENDING_PLACE`, where the next reload reads it: when the file changes again, the
+ * page may have been moved by what has come, or be too short for it.
  */
 function restoreExpression({ x, y }: ScrollPosition): string {
   return `(() => {
