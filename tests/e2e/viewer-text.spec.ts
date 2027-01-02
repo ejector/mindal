@@ -785,6 +785,36 @@ test('a log is at its end when its session is shown, first and again; a paused o
   await expect.poll(() => topLine(window, id)).toBe(top);
 });
 
+test('goes to its line also when its pane is shown a moment before, with the first frame still to come', async () => {
+  const { window, dataDir, id, dir } = await start({ 'main.ts': source(400) });
+  // As on a busy machine: the page reads its file after it is shown, and its frames come later still.
+  await window.context().addInitScript(() => {
+    if (location.protocol !== 'mindal-view:') return;
+    const scope = globalThis as unknown as { drawLate: () => void };
+    const ask = globalThis.fetch;
+    const frame = globalThis.requestAnimationFrame.bind(globalThis);
+    const shown = new Promise<void>((resolve) => addEventListener('message', () => resolve()));
+    const drawn = new Promise<void>((resolve) => (scope.drawLate = resolve));
+    globalThis.fetch = (...request) => shown.then(() => ask(...request));
+    globalThis.requestAnimationFrame = (callback) => {
+      void drawn.then(() => frame(callback));
+      return 0;
+    };
+  });
+  await viewOpen(dataDir, id, join(dir, 'main.ts'), '--line', '200');
+  const opened = () => window.frames().find((frame) => frame.url().startsWith('mindal-view:'));
+  await expect.poll(() => opened()?.evaluate(() => document.readyState)).toBe('complete');
+  const page = opened()!;
+  // What the window says when it shows the pane.
+  await window.evaluate(() => document.querySelector<HTMLIFrameElement>('.viewer-frame')!.contentWindow!.postMessage('shown', '*'));
+  await expect.poll(async () => (await view(window, id)).marked).toEqual([200]);
+  await page.evaluate(() => {
+    (globalThis as unknown as { drawLate: () => void }).drawLate();
+    return new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 100)));
+  });
+  expect((await view(window, id)).marked).toEqual([200]);
+});
+
 /** The memory of an app's page processes in MB, by their ids (macOS: elsewhere they are not its children). */
 function pageProcesses(app: ChildProcess): Map<number, number> {
   const rows = execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,rss=,command='], { encoding: 'utf8' }).split('\n');
