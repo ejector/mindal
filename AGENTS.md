@@ -71,6 +71,8 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
   [`docs/plans/2027-01-02-viewer-keep-place.md`](docs/plans/2027-01-02-viewer-keep-place.md)
 - Kiro statuses (Kiro CLI 3.14 and later states its status by the same protocol, with nothing to
   set up) plan and decisions: [`docs/plans/2027-01-01-kiro-status.md`](docs/plans/2027-01-01-kiro-status.md)
+- Quiet E2E (E2E and perf windows invisible and without the focus on a developer's Mac) plan and
+  decisions: [`docs/plans/2027-01-02-quiet-e2e.md`](docs/plans/2027-01-02-quiet-e2e.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -130,6 +132,17 @@ Tests must never touch the real user setup:
   starts reports into the running Mindal.
 - Use a clean shell where the test does not need the user's own: `/bin/bash --noprofile --norc`
   or zsh with a temp `ZDOTDIR`.
+- On a Mac outside CI the app's windows in E2E and perf are invisible and never take the focus, so a
+  run does not disturb the user: `tests/e2e/background-windows.cjs`, loaded before the app, makes them
+  transparent and only records the focus and minimizing (`isFocused()`, `isMinimized()`, the
+  `focus`/`blur` events). `launchApp()` loads it; a test that starts Electron itself passes `APP_ARGS`
+  (`helpers.ts`), never the bare repository path. `launchApp()` also emulates the window's focus in the
+  viewers' frames, so keys and copying work there. Only a test of the system's own focus (another
+  window taking it, focus emulation off) or of full screen starts with
+  `test.skip(hiddenWindows, NEEDS_REAL_WINDOWS)`: it runs in CI and with `MINDAL_TEST_SHOW_WINDOWS=1`,
+  which shows the windows and takes the focus (ask the user first). In any other test make a second
+  window with `show: false`, then `show()` it: one created shown is visible. The packaged smoke test
+  shows its window.
 - E2E runs with `MINDAL_TEST_AUTO_CONFIRM=1` (skips the quit and close confirmations) and
   `MINDAL_TEST_NOTIFICATIONS=1` (main records notifications instead of showing them), and writes
   screenshots to `test-results/screenshots/`.
@@ -146,7 +159,7 @@ Tests must never touch the real user setup:
 | `npm test` | vitest: unit + integration projects (named with `--project`, so `real-claude` never runs here) |
 | `npm run test:unit` / `npm run test:integration` | one vitest project |
 | `MINDAL_REAL_CLAUDE=1 npm run test:real-claude` | opt-in: the background routing and the stated statuses against the real `claude` (`tests/real-claude/`, real login, five Haiku turns; skipped without the variable, off macOS/Linux, or while a Claude supervisor runs) |
-| `npm run test:e2e` | build, then Playwright E2E against the Electron app |
+| `npm run test:e2e` | build, then Playwright E2E against the Electron app (on a Mac outside CI with invisible windows; `MINDAL_TEST_SHOW_WINDOWS=1` shows them and also runs the tests that need the system's focus or full screen) |
 | `npm run dist` | build, then electron-builder (`electron-builder.yml`) packages the installer of this OS into `release/` (macOS: arm64 `.dmg`, ad-hoc signed; Windows: x64 NSIS `.exe`; Linux: x64 `.AppImage` and `.deb`) |
 | `npm run test:packaged` | Playwright smoke test of the packaged app in `release/` (`tests/packaged/`; `MINDAL_PACKAGED_APP` names another executable) |
 | `npm run perf` | build, then the performance check (`tests/perf/perf.spec.ts`): 20 sessions, 10 printing, one shown; prints main's event-loop delay, memory and CPU, writes `test-results/perf/report.{txt,json}` (`MINDAL_PERF_SECONDS`, `MINDAL_PERF_IDLE_SECONDS`, `MINDAL_PERF_COMMAND` change the run) |
@@ -388,7 +401,9 @@ tests/
   real-claude/          vitest project `real-claude`, opt-in (`MINDAL_REAL_CLAUDE=1`): the real
                         `claude` in the background, its reports routed to `claude attach`, and the
                         statuses it states itself
-  e2e/                  Playwright `_electron` (`*.spec.ts`)
+  e2e/                  Playwright `_electron` (`*.spec.ts`); helpers.ts; background-windows.cjs
+                        (loaded into Electron before the app: invisible windows on a
+                        developer's Mac)
   perf/                 performance check: perf.spec.ts (Playwright `_electron`, reuses
                         e2e/helpers.ts), its own playwright.config.ts, report.ts (numbers
                         and table, unit-tested)
@@ -697,7 +712,8 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   waits for `document.readyState` `complete` and reads markers that an inline script and a module
   script's first line would have set. The window's own focus (a second `BrowserWindow` made and
   focused through `app.evaluate`, then destroyed) is seen by the page only with Playwright's focus
-  emulation off (`Emulation.setFocusEmulationEnabled` through `newCDPSession`). A check that
+  emulation off (`Emulation.setFocusEmulationEnabled` through `newCDPSession`), and needs real windows
+  (`NEEDS_REAL_WINDOWS`). A check that
   typed keys never reached the covered terminal types a command into the terminal afterwards
   and waits for its echo before reading (keys reach the PTY in order), never a fixed wait; a check that a change reloads nothing counts the viewer's revision
   (`knownViewer`) after a later change of the opened file has shown. The scroll position is read
@@ -724,8 +740,9 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   and place). Type a query in one go only if its first letters may move the view: each letter
   searches. `clickText()` clicks into the text without scrolling it; `Locator.click()` on `.rows`
   scrolls to the middle of the file first. A key of another layout is a `KeyboardEvent` dispatched in
-  the frame. Playwright's keys reach a viewer's frame only while Mindal's window is the active one
-  of the OS: a click into another app during a run sends them to the app's page, and the test fails.
+  the frame. With real windows (`MINDAL_TEST_SHOW_WINDOWS=1`) Playwright's keys reach a viewer's frame
+  only while Mindal's window is the active one of the OS: a click into another app during a run sends
+  them to the app's page, and the test fails.
   `still()` waits for the end of a key's smooth scroll before the next key or click.
 - Diff page E2E (`tests/e2e/view-diff.spec.ts`): the diffs are made in the test (`changedFile(path,
   lines)`: a hunk around each changed line) and piped to `mindal view diff` through `mindal()`'s
