@@ -20,6 +20,7 @@ import {
   shownPanes,
   tempDir,
   typeCommand,
+  windows,
   workspaceGroup,
   type LaunchedApp,
 } from './helpers';
@@ -72,8 +73,20 @@ async function setup(dataDir?: string): Promise<{ window: Page; dataDir: string;
 /** Every drop marker of a drag. */
 const markers = (window: Page) => window.locator('.drop-before, .drop-after, .drop-into');
 
+/**
+ * Waits on Windows until every row has its shell's title: PowerShell sets one as it starts, which
+ * adds a line to the row, and the rows below would move under the pointer of an open drag.
+ */
+async function titled(window: Page): Promise<void> {
+  if (!windows) return;
+  const untitled = () =>
+    window.locator('.session:visible').evaluateAll((rows) => rows.filter((row) => !row.querySelector('.session-title')?.textContent).length);
+  await expect.poll(untitled, { timeout: 20_000 }).toBe(0);
+}
+
 /** Drags `from` with the mouse and holds it over `to` at `fraction` of its height (`window.mouse.up()` drops it). */
 async function dragOver(window: Page, from: Locator, to: Locator, fraction: number): Promise<void> {
+  await titled(window);
   const a = (await from.boundingBox())!;
   await window.mouse.move(a.x + 60, a.y + a.height / 2);
   await window.mouse.down();

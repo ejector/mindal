@@ -676,7 +676,8 @@ test('shows the diff of a second run in the same page, at the same place and wit
   await window.keyboard.press('w');
   for (let i = 0; i < 6; i++) await window.keyboard.press(']');
   await expect.poll(() => view(frame)).toMatchObject({ at: '6 of 20', twoColumns: true, wrapping: true });
-  await expect.poll(async () => (await view(frame)).lines).toContain('  return fresh(120); // after');
+  // At the change itself, a few lines below the top: it is in view from the step before, too.
+  await expect.poll(async () => (await view(frame)).lines[0]).toBe("const other117 = compute(117, 'text');");
   const before = await view(frame);
 
   // More lines above the place, in the same file and in one before it, and the last file gone.
