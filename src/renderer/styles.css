@@ -699,7 +699,8 @@ body.sidebar-resizing * {
 
 /* A session's pane: its terminal (with the lock line) over its session bar, and its viewer laid
    over the terminal in the same grid cell (the terminal keeps its size under it). The width is its
-   share of the area (flex-grow, set by TerminalArea). */
+   share of the area (flex-grow, set by TerminalArea). A hidden pane is out of layout, but for one
+   whose viewer keeps its page laid out. */
 .pane {
   flex: 1 1 0px;
   min-width: 0;
@@ -717,6 +718,14 @@ body.sidebar-resizing * {
 
 .pane[hidden] {
   display: none;
+}
+
+/* A hidden pane whose viewer keeps its page laid out (`ViewerView.paneShown`: the page would lose its
+   scroll position): invisible, out of the row of panes, at the size the viewer has of its own. */
+.pane[hidden]:has(> .viewer.kept) {
+  display: grid;
+  position: absolute;
+  visibility: hidden;
 }
 
 /* In a shown split the focused pane is outlined (as VS Code marks the focused split terminal):

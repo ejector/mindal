@@ -18,7 +18,9 @@
 // rename over the file updates it; a new terminal theme redraws a linked page where it is; a URL
 // nothing listens on shows Mindal's error panel; copy copies the viewer's selection. A markdown, an
 // HTML and a URL page are where the reader left them after another session was selected: after a
-// quick switch too, at the page's end in a split, and with the file rewritten meanwhile.
+// quick switch too, at the page's end in a split, and with the file rewritten meanwhile. A hidden
+// page that asks for the focus does not get the keyboard: it stays in the terminal, the search field
+// or the shown viewer that has it.
 import { copyFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -34,6 +36,7 @@ import {
   mac,
   mindal,
   mindalJson,
+  pressShortcut,
   PROMPT_AT_END_WRAPPED,
   readySelectedSession,
   removeTempDir,
@@ -1243,4 +1246,121 @@ test('a markdown file rewritten while its session is hidden shows its new text a
   await expect(heading).toHaveText('Second');
   // The place is set after the reload: it may come a moment after the text.
   await expect.poll(() => scrollAfterFrames(window, id)).toBe(left);
+});
+
+test('a text file opened over a hidden page is out of layout until its session is shown', async () => {
+  launched = await launchWithScrollbars();
+  const { window, dataDir } = launched;
+  const { id } = await readerAndOther(launched);
+  const dir = folder();
+  writeFiles(dir, { 'long.md': longPage('md', 'Long'), 'main.ts': 'const first = 1;\n' });
+  await viewOpen(dataDir, id, join(dir, 'long.md'));
+  await expect(viewerFrame(window, id).locator('h1')).toHaveText('Long');
+  const laidOut = async (): Promise<boolean> => (await frameOf(window, id)).evaluate(() => document.documentElement.getClientRects().length > 0);
+  await switchTo(window, 'other', id, false);
+  expect(await laidOut()).toBe(true);
+
+  await viewOpen(dataDir, id, join(dir, 'main.ts'));
+  await expect.poll(async () => (await viewerState(window, id))?.label).toBe('main.ts');
+  await expect.poll(laidOut).toBe(false);
+  const pane = (await window.locator('#terminal-area').boundingBox())!;
+  await switchTo(window, 'reader', id, true);
+  await expect(viewerFrame(window, id).locator('.row .code')).toHaveText('const first = 1;');
+  expect((await window.locator(`.pane[data-session="${id}"] .viewer`).boundingBox())!.width).toBe(pane.width);
+});
+
+test('a click into a page leaves the keyboard to the session selected after it', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const { id } = await readerAndOther(launched);
+  const dir = folder();
+  writeFiles(dir, { 'long.md': longPage('md', 'Long') });
+  await viewOpen(dataDir, id, join(dir, 'long.md'));
+  await expect(viewerFrame(window, id).locator('h1')).toHaveText('Long');
+  const switches = {
+    row: () => sessionRow(window, 'other').click(),
+    key: () => sendKey(app, NEXT_SESSION),
+  };
+  for (const [by, switchAway] of Object.entries(switches)) {
+    await viewerFrame(window, id).locator('p').first().click();
+    await expect.poll(() => frameFocused(app)).toBe(true);
+    await switchAway();
+    await expect.poll(async () => (await viewerState(window, id))?.shown).toBe(false);
+    await expect.poll(() => frameFocused(app)).toBe(false);
+    const other = (await selectedSession(window))!;
+    await typeCommand(launched, `echo typed-after-${by}`);
+    await expectTerminalText(window, other, new RegExp(`\\ntyped-after-${by}`));
+    await switchTo(window, 'reader', id, true);
+  }
+});
+
+/** A page with a field that it focuses when it has loaded, and again whenever a test sets `ask`; `lost` counts the times the page lost the keyboard, `keys` holds the keys it got. */
+function askingPage(title: string): string {
+  return `<!doctype html><title>${title}</title><h1>${title}</h1><input id="field"><script>
+    var ask = false, lost = 0, keys = '';
+    const field = document.getElementById('field');
+    addEventListener('blur', () => lost++);
+    addEventListener('keydown', (event) => (keys += event.key));
+    addEventListener('load', () => field.focus());
+    setInterval(() => { if (ask) { ask = false; field.focus(); } }, 20);
+  </script>`;
+}
+
+test('a hidden page that asks for the focus leaves the keyboard where the user types', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const { id } = await readerAndOther(launched);
+  const dir = folder();
+  const file = join(dir, 'asking.html');
+  writeFileSync(file, askingPage('First'));
+  await viewOpen(dataDir, id, file, ['--js']);
+  const page = viewerFrame(window, id);
+  await expect(page.locator('h1')).toHaveText('First');
+  await switchTo(window, 'other', id, false);
+  const other = (await selectedSession(window))!;
+  const lost = async (): Promise<number> => (await frameOf(window, id)).evaluate(() => (globalThis as unknown as { lost: number }).lost);
+  /** The hidden page asks for the focus by its timer; done when it has had the keyboard and lost it. */
+  const ask = async (): Promise<void> => {
+    const before = await lost();
+    await (await frameOf(window, id)).evaluate(() => ((globalThis as unknown as { ask: boolean }).ask = true));
+    await expect.poll(lost).toBeGreaterThan(before);
+  };
+  const stolen = (): Promise<string> => page.locator('#field').inputValue();
+
+  // From the terminal, by the page's timer and at its load after its file was rewritten.
+  await expect.poll(() => terminalFocused(window, other)).toBe(true);
+  await ask();
+  await expect.poll(() => terminalFocused(window, other)).toBe(true);
+  await typeCommand(launched, 'echo typed-over-a-timer');
+  await expectTerminalText(window, other, /\ntyped-over-a-timer/);
+  replaceFile(file, askingPage('Second'));
+  await expect(page.locator('h1')).toHaveText('Second');
+  await expect.poll(lost).toBeGreaterThan(0);
+  await expect.poll(() => terminalFocused(window, other)).toBe(true);
+  await typeCommand(launched, 'echo typed-over-a-load');
+  await expectTerminalText(window, other, /\ntyped-over-a-load/);
+  expect(await selectedSession(window)).toBe(other);
+
+  // From a text field of the window: the search.
+  await pressShortcut(window, 'Meta+Shift+F', 'Control+Shift+F');
+  await window.keyboard.type('find ');
+  await ask();
+  await window.keyboard.type('me');
+  await expect(window.locator('input:focus')).toHaveValue('find me');
+  await window.keyboard.press('Escape');
+
+  // From a shown viewer's page, which the window hears nothing of.
+  writeFileSync(join(dir, 'form.html'), askingPage('Form'));
+  await viewOpen(dataDir, other, join(dir, 'form.html'), ['--js']);
+  // No click: main watches the focus closely for a second after a press, and here none came.
+  await expect.poll(() => viewerFrame(window, other).locator('#field').evaluate((field) => document.hasFocus() && document.activeElement === field)).toBe(true);
+  await window.keyboard.type('one ');
+  await expect(viewerFrame(window, other).locator('#field')).toHaveValue('one ');
+  await ask();
+  // The page has the keys again; the caret in its field went with the focus (Chromium's own rule).
+  await expect.poll(() => viewerFrame(window, other).locator('html').evaluate(() => document.hasFocus())).toBe(true);
+  await window.keyboard.type('two');
+  await expect.poll(async () => (await frameOf(window, other)).evaluate(() => (globalThis as unknown as { keys: string }).keys)).toBe('one two');
+  expect(await selectedSession(window)).toBe(other);
+  expect(await stolen()).toBe('');
 });

@@ -9,8 +9,9 @@
 // page, which follows its file itself, is loaded again only to go to a line, and a diff page, which
 // takes its new diffs itself, not at all (`loadsAgain`). A page that could not be loaded shows
 // Mindal's error panel over the frame until the next load. The viewer takes the keyboard focus
-// wherever the pane's terminal would (`focus()`). A text page and a diff page have a search field of
-// their own: its key, pressed in the strip, is sent on to the page.
+// wherever the pane's terminal would (`focus()`). While its pane is hidden, a page not of Mindal's
+// own stays laid out, invisible, so that it keeps its scroll position (`paneShown`). A text page and
+// a diff page have a search field of their own: its key, pressed in the strip, is sent on to the page.
 import type { SessionId, Viewer } from '../core/types';
 import { acceleratorFor, FIND_ACCELERATORS, matchesAccelerator } from '../preload/commands';
 import { viewerFrameName, type ViewerPageMessage } from '../preload/messages';
@@ -61,7 +62,7 @@ export class ViewerView {
   private loads = 0;
   private disposed = false;
   private readonly keyboard = new KeyboardHold({
-    wanted: () => document.activeElement === this.frame,
+    wanted: () => this.frameFocused(),
     has: () => this.actions.viewerHasKeyboard(),
     take: () => this.frame.contentWindow?.focus(),
   });
@@ -131,9 +132,28 @@ export class ViewerView {
     focusFrame(this.frame);
   }
 
-  /** The viewer's pane is shown again, or is about to be hidden: a text page keeps its place by it. */
+  /**
+   * The viewer's pane is shown again, or is about to be hidden (told while it is still laid out). A
+   * text page keeps its place by it. A page not of Mindal's own stays laid out while hidden, at the
+   * size it has now (`kept`, `styles.css`): Chromium drops the scroll position of a page taken out of
+   * layout, and brings it back only where scrollbars take no room.
+   */
   paneShown(shown: boolean): void {
     if (this.viewer.kind === 'text') this.tellPage(shown ? 'shown' : 'hidden');
+    if (shown) this.stopKeeping();
+    else if (!isOwnPage(this.viewer)) {
+      const { width, height } = this.element.getBoundingClientRect();
+      this.element.style.width = `${width}px`;
+      this.element.style.height = `${height}px`;
+      this.element.classList.add('kept');
+    }
+  }
+
+  /** The viewer takes its size from its pane again, and goes out of layout with it. */
+  private stopKeeping(): void {
+    this.element.classList.remove('kept');
+    this.element.style.width = '';
+    this.element.style.height = '';
   }
 
   private tellPage(message: ViewerPageMessage): void {
@@ -142,7 +162,12 @@ export class ViewerView {
 
   /** Makes sure the frame has the keyboard while it is the page's active element (`KeyboardHold`). */
   holdKeyboard(): void {
-    if (document.activeElement === this.frame) void this.keyboard.start();
+    if (this.frameFocused()) void this.keyboard.start();
+  }
+
+  /** Whether the frame is the page's active element, and not one in a hidden pane whose page took the keyboard by itself. */
+  private frameFocused(): boolean {
+    return document.activeElement === this.frame && this.frame.checkVisibility({ visibilityProperty: true });
   }
 
   /** Whether the keyboard focus is in the viewer: its frame, its strip or its error panel. */
@@ -200,6 +225,8 @@ export class ViewerView {
     const change = viewerChange(this.viewer, viewer);
     this.viewer = viewer;
     if (change === 'replace') {
+      // Mindal's own page that comes while the pane is hidden is out of layout, as it expects.
+      if (isOwnPage(viewer)) this.stopKeeping();
       const hadFocus = document.activeElement === this.frame;
       const frame = this.newFrame();
       this.frame.replaceWith(frame);
@@ -262,7 +289,7 @@ export class ViewerView {
     // a frame focused in the app's page takes it again once its page has loaded, and is
     // checked for a moment (`KeyboardHold`), as when the window gets the focus (`holdKeyboard`).
     frame.addEventListener('load', () => {
-      if (document.activeElement !== frame) return;
+      if (frame !== this.frame || !this.frameFocused()) return;
       if (this.actions.windowFocused()) frame.contentWindow?.focus();
       this.holdKeyboard();
     });

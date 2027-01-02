@@ -386,7 +386,8 @@ export class TerminalView {
 /**
  * One session's pane: its terminal view, the lock line inside it and its session bar under it,
  * and the session's viewer (`mindal view open`) laid over the terminal when it has one. Created
- * when the session is first shown; hidden (alive) while it is not.
+ * when the session is first shown; hidden (alive) while it is not: out of layout, but for a viewer
+ * that keeps its page laid out and invisible (`ViewerView.paneShown`).
  */
 class Pane {
   readonly element: HTMLDivElement;
@@ -499,6 +500,8 @@ export class TerminalArea {
   /** The font, size and theme every view takes (new views too). */
   private look: TerminalLook = DEFAULT_LOOK;
   private readonly modifier = new LinkModifier();
+  /** What last lost the keyboard focus in this page: the element and those around it, innermost first. */
+  private lastFocused: EventTarget[] = [];
   private readonly empty: HTMLDivElement;
   /** Refits the shown terminals once per frame after a size change. */
   private readonly resizes: ResizeObserver;
@@ -621,9 +624,10 @@ export class TerminalArea {
   show(layout: PaneLayout, focused: SessionId | null): boolean {
     const ids = layout.panes.map((pane) => pane.session);
     this.empty.hidden = ids.length > 0;
-    for (const pane of this.shownPanes()) {
-      if (ids.includes(pane.view.session)) continue;
-      pane.viewer?.paneShown(false);
+    const leaving = this.shownPanes().filter((pane) => !ids.includes(pane.view.session));
+    // All of them first: a viewer keeps the size it has now, and a pane hidden widens the others.
+    for (const pane of leaving) pane.viewer?.paneShown(false);
+    for (const pane of leaving) {
       pane.element.hidden = true;
       pane.element.classList.remove('focused');
       pane.view.hide();
@@ -800,29 +804,55 @@ export class TerminalArea {
   /**
    * A viewer's frame got the keyboard focus (a click into its page): the window's own `blur`
    * shows it, as a cross-origin frame sends the page no `mousedown` or `focusin`. Its pane's
-   * session is selected, as a click in its terminal does.
+   * session is selected, as a click in its terminal does. In a hidden pane it was the page's
+   * script: the keyboard is taken back.
    */
   private watchFrameFocus(): void {
+    document.addEventListener('focusout', (event) => (this.lastFocused = event.composedPath()));
     window.addEventListener('blur', () => {
-      // The focus has moved by the next task (`document.activeElement` is the frame then).
+      // The focus has moved by the next task (`document.activeElement` is the frame then), and
+      // only then can it be taken back: before, the keys still go to the frame.
       setTimeout(() => {
         const active = document.activeElement;
-        for (const pane of this.shownPanes()) {
-          if (pane.viewer?.isFrame(active)) this.options.activate(pane.view.session);
+        for (const pane of this.panes.values()) {
+          if (!pane.viewer?.isFrame(active)) continue;
+          if (pane.shown) this.options.activate(pane.view.session);
+          else this.takeKeyboardBack();
         }
       }, 0);
     });
   }
 
   /**
-   * A mouse press gave a session's viewer frame the keyboard focus (`VIEWER_CHANNEL`, seen by
-   * main). When the focus goes from one viewer's frame straight into another's, the page sees no
-   * `blur` (`watchFrameFocus`): the shown pane of that viewer is selected, as a press in its
-   * terminal selects it.
+   * Takes the keyboard back from a hidden viewer's page, whose script asked for the focus: to the
+   * element that had it (a terminal, a text field), or what is left around it (the sidebar's list,
+   * when a rename ended by losing the focus), else to the focused pane. So it goes when a shown
+   * viewer's page had it: its frame is still the active element then.
+   */
+  private takeKeyboardBack(): void {
+    const hadIt = this.shownPanes().some((pane) => pane.viewer?.isFrame(document.activeElement)) ? [] : this.lastFocused;
+    window.focus();
+    for (const element of hadIt) {
+      if (element === document.body) break;
+      if (!(element instanceof HTMLElement)) continue;
+      element.focus();
+      if (document.activeElement === element) return;
+    }
+    this.focus();
+  }
+
+  /**
+   * A session's viewer frame got the keyboard focus by a mouse press, or has it while another
+   * session is selected (`VIEWER_CHANNEL`, seen by main). When the focus goes from one viewer's
+   * frame straight into another's, the page sees no `blur` (`watchFrameFocus`): the shown pane of
+   * that viewer is selected, as a press in its terminal selects it; from a hidden one the keyboard
+   * is taken back, unless it has come back to this page meanwhile.
    */
   viewerFocused(session: SessionId): void {
-    const pane = this.shownPanes().find((shown) => shown.view.session === session);
-    if (pane?.viewer) this.options.activate(session);
+    const pane = this.panes.get(session);
+    if (!pane?.viewer) return;
+    if (pane.shown) this.options.activate(session);
+    else if (document.activeElement instanceof HTMLIFrameElement) this.takeKeyboardBack();
   }
 
   /** Shows one of a viewer's own pages in it (`VIEWER_CHANNEL`: a local `target="_blank"` link). */

@@ -66,6 +66,9 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
 - Diff view (a git diff that an agent passes in shown as a page over its session: the module
   `src/diff-view/` over `@pierre/diffs`; `mindal view diff`; the skill's "Showing changes") plan and decisions:
   [`docs/plans/2026-12-31-diff-view.md`](docs/plans/2026-12-31-diff-view.md)
+- Keep the reader's place (a viewer's page stays where the reader left it over a session switch: a
+  hidden page stays laid out, the keyboard taken back from it) plan and decisions:
+  [`docs/plans/2027-01-02-viewer-keep-place.md`](docs/plans/2027-01-02-viewer-keep-place.md)
 - Kiro statuses (Kiro CLI 3.14 and later states its status by the same protocol, with nothing to
   set up) plan and decisions: [`docs/plans/2027-01-01-kiro-status.md`](docs/plans/2027-01-01-kiro-status.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
@@ -699,7 +702,13 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   and waits for its echo before reading (keys reach the PTY in order), never a fixed wait; a check that a change reloads nothing counts the viewer's revision
   (`knownViewer`) after a later change of the opened file has shown. The scroll position is read
   with `Frame.evaluate` (`window.scrollY`) after a mouse wheel over the frame; file names with
-  spaces and non-ASCII characters check the viewer URL's encoding.
+  spaces and non-ASCII characters check the viewer URL's encoding. A test of the place kept over a
+  session switch starts the app with `launchWithScrollbars()` (`launchApp({ args })`, extra arguments
+  of the app: `-AppleShowScrollBars Always` on macOS only): over overlay scrollbars Chromium brings
+  the position back itself, and the test would pass without the fix. A page without scripts runs no
+  `requestAnimationFrame` callback, not even Playwright's: `scrollAfterFrames()` counts the frames of
+  the app's page. That a hidden page asked for the focus is seen by its own `blur`: it had the
+  keyboard and lost it.
 - Text page E2E (`tests/e2e/viewer-text.spec.ts`): the page draws only the rows in view, so look for
   a line that should be there (`.row.marked .code`, `.number[data-number="200"]`; the number is an
   attribute, not text). Keys and the mouse go to the frame through Playwright; a copy is read from the

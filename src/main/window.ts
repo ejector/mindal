@@ -16,6 +16,7 @@ import { titleBarOptions } from './title-bar';
 import {
   ExternalOpens,
   failedViewerSessions,
+  FOCUS_LOOK_MS,
   FrameFocusWatch,
   shortcutForInput,
   ViewerFrameSessions,
@@ -46,6 +47,8 @@ export interface MainWindowOptions {
   viewerSession: (url: string) => string | null;
   /** Whether the window's page shows a split now (`app.splitShown`): the pane keys off macOS. */
   splitShown: () => boolean;
+  /** The selected session, as the window's page last reported it (`app.viewState`). */
+  selectedSession: () => string | null;
 }
 
 /**
@@ -135,14 +138,23 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   // the page which session's viewer frame took it: a press in a viewer's frame sends the page no
   // `mousedown` (a press there gives `before-mouse-event` the frame's own coordinates, so the point
   // cannot tell the frame either).
-  const focusWatch = new FrameFocusWatch(
-    () => (contents.isDestroyed() ? null : viewerFrameOf(contents.focusedFrame)),
-    (frame) => {
-      const session = sessions.session(frame);
-      if (session !== null) sendViewer({ session, focused: true });
-    },
-  );
-  contents.once('destroyed', () => focusWatch.stop());
+  const focusedViewerFrame = (): number | null => (contents.isDestroyed() ? null : viewerFrameOf(contents.focusedFrame));
+  const focusWatch = new FrameFocusWatch(focusedViewerFrame, (frame) => {
+    const session = sessions.session(frame);
+    if (session !== null) sendViewer({ session, focused: true });
+  });
+  // A page's script can take the keyboard too, from a hidden pane as well. From another viewer's
+  // page it goes there without any event, here or in the app's page, so main looks from time to
+  // time; the app's page takes it back, or selects the viewer's pane when that is shown.
+  const focusLook = setInterval(() => {
+    const frame = focusedViewerFrame();
+    const session = frame === null ? null : sessions.session(frame);
+    if (session !== null && session !== options.selectedSession()) sendViewer({ session, focused: true });
+  }, FOCUS_LOOK_MS);
+  contents.once('destroyed', () => {
+    focusWatch.stop();
+    clearInterval(focusLook);
+  });
   contents.on('before-mouse-event', (_event, mouse) => {
     if (mouse.type === 'mouseDown' || mouse.type === 'mouseUp') externalOpens.input(Date.now());
     if (mouse.type === 'mouseDown') focusWatch.pressed();
