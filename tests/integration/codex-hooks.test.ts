@@ -13,6 +13,7 @@ import { setupCodex } from '../../src/cli/setup-codex';
 import { writeCliShim } from '../../src/core/cli-shim';
 import type { Session } from '../../src/core/protocol';
 import { CLI, runProcess, startRunCore, type ProcessResult, type RunCore } from '../run-core-process';
+import { StatingAgent } from '../stating-agent';
 import { claudeEnv } from '../test-env';
 
 const posix = process.platform !== 'win32';
@@ -130,6 +131,35 @@ describe.runIf(posix)('Codex hook commands', () => {
     }
     expect((await core.cli(['session', 'close', id])).code).toBe(0);
   });
+
+  it('change nothing that contradicts what Codex states itself', async () => {
+    const agent = await StatingAgent.start(core, root, 'codex');
+    const { id } = agent;
+    const env = { MINDAL_SOCKET: core.socket, MINDAL_SESSION_ID: id };
+    for (const [stated, event, state] of [
+      ['working', 'UserPromptSubmit', 'working'],
+      // The auto review decides the request, not the user.
+      ['working', 'PermissionRequest', 'working'],
+      ['working', 'Stop', 'working'],
+      // Esc sends a queued prompt on.
+      ['working', 'Interrupt', 'working'],
+      ['blocked', 'PermissionRequest', 'blocked'],
+      ['blocked', 'PreToolUse', 'blocked'],
+      ['idle', 'PermissionRequest', 'idle'],
+      ['idle', 'PostToolUse', 'idle'],
+      ['idle', 'Interrupt', 'idle'],
+      ['working', 'PostToolUse', 'working'],
+      ['done', 'PostToolUse', 'done'],
+      ['done', 'Stop', 'done'],
+      // Codex ends.
+      ['clear', 'SessionEnd', 'idle'],
+    ] as const) {
+      await agent.state(stated);
+      expect(await codexEvent(event, env), event).toEqual(SILENT);
+      expect(await sessionStatus(id), `${stated}, then ${event}`).toBe(state);
+    }
+    expect((await core.cli(['session', 'close', id])).code).toBe(0);
+  }, 60_000);
 
   it('do nothing, silently, without MINDAL_SESSION_ID', async () => {
     const { id } = await newSession('outside');

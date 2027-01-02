@@ -351,6 +351,70 @@ describe('a routed session after its attach client ends (R9)', () => {
     expect(status(core, first.id)).toBe('done');
   });
 
+  it('sets idle once when the attach client stated its status, and keeps a stated done for session wait', async () => {
+    const { core, table, first, firstPty } = await setup();
+    const nonce = core.host.get(first.id)!.nonce;
+    table.rows = [
+      { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' },
+      { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` },
+    ];
+    const statuses: string[] = [];
+    core.model.subscribe((m) => {
+      if (m.event === 'session.status') statuses.push(m.data.status.state);
+    });
+    const states = (...list: string[]): string => list.map((state) => `\x1b]7501;state=${state}:app=claude-code\x07`).join('');
+    const attach = async (stated: string): Promise<void> => {
+      firstPty.print(`\x1b]133;A\x07$ \x1b]133;B\x07\x1b]633;E;claude attach ${JOB};${nonce}\x07\x1b]133;C\x07${stated}`);
+      firstPty.foregroundName = 'claude';
+      await core.host.get(first.id)!.flush();
+      await route(core, { background: true, jobId: JOB });
+      statuses.length = 0;
+    };
+    const detach = async (stated: string): Promise<void> => {
+      firstPty.foregroundName = null;
+      firstPty.print(`${stated}\x1b]133;D;0;${nonce}\x07\x1b]133;A\x07$ `);
+      await core.host.get(first.id)!.flush();
+    };
+    const working = { session: first.id, state: 'working', background: true, jobId: JOB };
+
+    // The client is killed in mid-turn, then one says goodbye (`clear`).
+    for (const goodbye of ['', states('clear')]) {
+      await attach(states('clear', 'working'));
+      await core.dispatch('session.setStatus', working);
+      await detach(goodbye);
+      expect(statuses).toEqual(['working', 'idle']);
+      expect(core.model.getReported(first.id)).toBe('idle');
+    }
+
+    // The turn is over: the detach takes the `done` off the row, not from a later wait.
+    await attach(states('clear', 'working'));
+    await core.dispatch('session.setStatus', working);
+    await detach(states('done', 'clear'));
+    expect(statuses).toEqual(['working', 'done', 'idle']);
+    expect(core.model.getReported(first.id)).toBe('done');
+  });
+
+  it('goes back to idle with an empty bar also when its only report contradicted what the client states', async () => {
+    const { core, table, first, firstPty } = await setup();
+    table.rows = [
+      { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' },
+      { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` },
+    ];
+    firstPty.foregroundName = 'claude';
+    // A `done` that is over already sets nothing, and the status stays another agent's.
+    firstPty.print('\x1b]133;C\x07\x1b]7501;state=done:app=claude-code\x07');
+    await core.host.get(first.id)!.flush();
+    await core.dispatch('session.setStatus', { session: first.id, state: 'error' });
+    await core.dispatch('session.setBar', { session: first.id, items: [{ type: 'text', text: 'x' }] });
+    await route(core, { background: true, jobId: JOB });
+    const late = { session: first.id, state: 'working', hook: true, background: true, jobId: JOB };
+    expect(await core.dispatch('session.setStatus', late)).toMatchObject({ id: first.id, status: { state: 'error' } });
+    firstPty.foregroundName = null;
+    firstPty.print('\x1b]133;D;0\x07\x1b]133;A\x07$ ');
+    await core.host.get(first.id)!.flush();
+    expect(core.model.getSession(first.id)).toMatchObject({ status: { state: 'idle' }, bar: [] });
+  });
+
   it('goes back to idle when the attach client ends in a shell without OSC 133 marks', async () => {
     const { core, table, first, firstPty } = await setup(20);
     table.rows = [
@@ -372,6 +436,33 @@ describe('a routed session after its attach client ends (R9)', () => {
     expect(bar(core, first.id)).toEqual([]);
     await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true, jobId: JOB });
     expect(status(core, first.id)).toBe('idle');
+  });
+
+  it('forgets what an attach client stated when it ends in a shell without OSC 133 marks', async () => {
+    const { core, table, first, firstPty } = await setup(20);
+    const states = async (...list: string[]): Promise<void> => {
+      firstPty.print(list.map((state) => `\x1b]7501;state=${state}:app=claude-code\x07`).join(''));
+      await core.host.get(first.id)!.flush();
+    };
+    table.rows = [
+      { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' },
+      { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` },
+    ];
+    firstPty.foregroundName = 'claude';
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
+    await states('clear', 'working');
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true, jobId: JOB });
+    const statuses: string[] = [];
+    core.model.subscribe((m) => {
+      if (m.event === 'session.status') statuses.push(m.data.status.state);
+    });
+    // The client is killed: its turn ends once.
+    firstPty.foregroundName = null;
+    await expect.poll(() => status(core, first.id)).toBe('idle');
+    expect(core.model.getReported(first.id)).toBe('idle');
+    // A `done` stated first by the next client is an old result.
+    await states('done');
+    expect(statuses).toEqual(['idle']);
   });
 
   it('goes back to idle when another program follows the attach client in a shell without OSC 133 marks', async () => {
@@ -412,6 +503,59 @@ describe('a routed session after its attach client ends (R9)', () => {
     // The client of JOB ends and an (idle) client of another job runs there: it does not keep JOB's status.
     table.rows = [shell, { pid: 5002, ppid: firstPty.pid, commandLine: `claude attach ${OTHER_JOB}` }];
     await expect.poll(() => status(core, first.id)).toBe('idle');
+  });
+
+  it.each([
+    ['a client of another job', `claude attach ${OTHER_JOB}`],
+    ['a plain claude', '/Users/me/.local/bin/claude --model haiku'],
+    ['a plain codex', 'node /usr/local/lib/node_modules/@openai/codex/bin/codex.js'],
+  ])("the end of a job's attach client leaves what the next agent stated since: %s", async (_name, commandLine) => {
+    const { core, table, first, firstPty } = await setup(20);
+    const shell = { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' };
+    const states = async (...list: string[]): Promise<void> => {
+      firstPty.print(list.map((state) => `\x1b]7501;state=${state}:app=claude-code\x07`).join(''));
+      await core.host.get(first.id)!.flush();
+    };
+    table.rows = [shell, { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` }];
+    firstPty.foregroundName = 'claude';
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true, jobId: JOB });
+    await core.dispatch('session.setBar', { session: first.id, items: BAR, background: true, jobId: JOB });
+    await states('clear', 'working', 'clear', 'working');
+    const statuses: string[] = [];
+    core.model.subscribe((m) => {
+      if (m.event === 'session.status') statuses.push(m.data.status.state);
+    });
+    table.rows = [shell, { pid: 5002, ppid: firstPty.pid, commandLine }];
+    await expect.poll(() => bar(core, first.id)).toEqual([]);
+    expect(status(core, first.id)).toBe('working');
+    // Its turn is still open: its end is seen.
+    await states('done');
+    expect(statuses).toEqual(['done']);
+  });
+
+  it("the end of a job's attach client ends what it stated when no agent is left", async () => {
+    const { core, table, first, firstPty } = await setup(20);
+    const shell = { pid: firstPty.pid, ppid: 1, commandLine: '/bin/sh' };
+    const states = async (...list: string[]): Promise<void> => {
+      firstPty.print(list.map((state) => `\x1b]7501;state=${state}:app=claude-code\x07`).join(''));
+      await core.host.get(first.id)!.flush();
+    };
+    table.rows = [shell, { pid: 5001, ppid: firstPty.pid, commandLine: `claude attach ${JOB}` }];
+    firstPty.foregroundName = 'claude';
+    expect(await route(core, { background: true, jobId: JOB })).toEqual({ sessions: [first.id] });
+    await states('clear', 'working');
+    await core.dispatch('session.setStatus', { session: first.id, state: 'working', background: true, jobId: JOB });
+    // An agent outside the session does not count.
+    table.rows = [
+      shell,
+      { pid: 5002, ppid: firstPty.pid, commandLine: 'vim claude.md' },
+      { pid: 5003, ppid: 1, commandLine: 'claude' },
+    ];
+    await expect.poll(() => status(core, first.id)).toBe('idle');
+    // The turn ended with the client: a `done` stated now is an old result.
+    await states('done');
+    expect(status(core, first.id)).toBe('idle');
   });
 
   it("applies a background report only to a session routed for the report's job", async () => {

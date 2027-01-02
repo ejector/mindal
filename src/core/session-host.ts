@@ -2,8 +2,8 @@
 // The PTY is always drained, whether or not the window shows the session. The headless terminal
 // backs `session read`, snapshots for the window and history, OSC 0/2 (title), OSC 7 (cwd),
 // OSC 133 (prompt marks: readiness for `write`; a D with the session's nonce ends a command line
-// for good), OSC 633 E (the command line a C runs, taken only with the session's nonce) and the
-// replies to the program's terminal queries.
+// for good), OSC 633 E (the command line a C runs, taken only with the session's nonce), OSC 7501
+// (the program's own status) and the replies to the program's terminal queries.
 // The SessionHost never changes the Model itself: it reports through `SessionHostEvents`.
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
@@ -13,6 +13,7 @@ import * as serializeModule from '@xterm/addon-serialize';
 import type { ISerializeOptions } from '@xterm/addon-serialize';
 import type { Terminal as HeadlessTerminal } from '@xterm/headless';
 import { keySequence } from './keys';
+import { parseProgramStatus, PROGRAM_STATUS_REPLY, type ProgramReport } from './program-status';
 import { MindalError, type Session, type SessionId } from './protocol';
 import type { Env, PtyBackend, PtyProcess } from './pty-backend';
 import { execPlan, isWslShell, runningShellKind, shellIntegration, type IntegratedShell, type ShellSpec } from './shell';
@@ -73,6 +74,8 @@ export interface SessionHostEvents {
    * or alone when a program's mark ended the command earlier.
    */
   onLineEnd?(id: SessionId, exitCode: number | null): void;
+  /** OSC 7501: a program states what it is doing (`program-status.ts`). */
+  onProgramStatus?(id: SessionId, report: ProgramReport): void;
 }
 
 /** The shell a shell session starts, and Mindal's line written into its terminal before the spawn (null: none). */
@@ -281,6 +284,14 @@ export class HostedSession {
     this.terminal.parser.registerOscHandler(7, (data) => {
       const cwd = parseOsc7(data, host.platform);
       if (cwd && !this.killRequested) host.report('onCwd', this.id, cwd);
+      return true;
+    });
+    // The Program Status Protocol: its support query is answered here, whether or not the window shows
+    // the session; the window's xterm.js ignores the sequence.
+    this.terminal.parser.registerOscHandler(7501, (data) => {
+      const report = this.killRequested || this._state === 'exited' ? null : parseProgramStatus(data);
+      if (report === 'query') this.input(PROGRAM_STATUS_REPLY);
+      else if (report !== null) host.report('onProgramStatus', this.id, report);
       return true;
     });
     // OSC 133 A: the prompt starts. The first one since the start makes the session ready once the

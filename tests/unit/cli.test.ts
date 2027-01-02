@@ -16,6 +16,7 @@ import {
   hookObject,
   isEphemeralHook,
   isPromptSubmit,
+  leavesOnlyShells,
   parseArgs,
   parseItemsOption,
   parseStatusList,
@@ -545,6 +546,7 @@ describe('parseArgs', () => {
       '"transcript_path": null',
       'claude or codex started by another claude or codex',
       'Interrupt',
+      'A status set without --hook always counts',
       '`codex --no-daemon`',
       '`codex features disable daemon_auto_start`',
       '`codex app-server daemon stop`',
@@ -889,8 +891,8 @@ describe('runCli without a server', () => {
       '--workspace',
       "mindal session write \"$S\" 'claude \"",
       'mindal session press "$S" enter',
-      '--status done,blocked --timeout 540',
-      '--status working,done',
+      '--status done,blocked,error,idle --timeout 540',
+      '--status working,done,error,idle',
       'NEVER presses Enter',
       'mindal session read',
       'mindal status set',
@@ -920,6 +922,30 @@ describe('isPromptSubmit', () => {
     expect(isPromptSubmit(hookObject(''))).toBe(false);
     expect(isPromptSubmit(hookObject('{"hook_event_name":"UserPromptSubmit"'))).toBe(false);
     expect(isPromptSubmit(hookObject('"UserPromptSubmit"'))).toBe(false);
+  });
+});
+
+describe('leavesOnlyShells', () => {
+  const tasks = (...list: unknown[]) => leavesOnlyShells({ hook_event_name: 'Stop', background_tasks: list });
+  const shell = { id: 'blck24h4g', type: 'shell', status: 'running', description: 'Run a sleep' };
+  const subagent = { id: 'a8142c482343ecaf3', type: 'subagent', status: 'running', description: 'Look around' };
+
+  it('is true when only background shells are left', () => {
+    expect(tasks(shell)).toBe(true);
+    expect(tasks(shell, { ...shell, id: 'b2' })).toBe(true);
+    expect(tasks({ type: 'shell' })).toBe(true);
+  });
+
+  it('is false when nothing or something else is left, or the JSON does not say', () => {
+    expect(tasks()).toBe(false);
+    expect(tasks(subagent)).toBe(false);
+    expect(tasks(shell, subagent)).toBe(false);
+    expect(tasks(shell, { ...subagent, status: 'pending' })).toBe(false);
+    expect(tasks(shell, 'shell')).toBe(false);
+    expect(tasks({ id: 'b1' })).toBe(false);
+    expect(leavesOnlyShells({ background_tasks: 'shell' })).toBe(false);
+    expect(leavesOnlyShells({})).toBe(false);
+    expect(leavesOnlyShells(undefined)).toBe(false);
   });
 });
 
@@ -1118,6 +1144,26 @@ describe('routed background reports (status set --hook, bar report)', () => {
     for (const [, params] of tool.calls.filter(([method]) => method === 'session.setStatus')) {
       expect(params).toMatchObject({ state: 'working', keepMsg: true });
     }
+  });
+
+  it('status set --hook says it is a hook, and `done` whether only background shells are left', async () => {
+    const setStatus = async (argv: string[], background_tasks: unknown[]) => {
+      const { run, calls } = await runRouted(['status', 'set', 's_named', ...argv], JSON.stringify({ session_id: UUID, background_tasks }), {});
+      await run;
+      return calls.find(([method]) => method === 'session.setStatus')![1]!;
+    };
+    const shell = { type: 'shell', status: 'running' };
+    expect(await setStatus(['done', '--hook'], [shell])).toMatchObject({ state: 'done', hook: true, shellsLeft: true });
+    for (const [state, tasks] of [
+      ['done', []],
+      ['done', [shell, { type: 'subagent', status: 'running' }]],
+      ['working', [shell]],
+    ] as const) {
+      const params = await setStatus([state, '--hook'], [...tasks]);
+      expect(params).toMatchObject({ state, hook: true });
+      expect(params).not.toHaveProperty('shellsLeft');
+    }
+    expect(await setStatus(['done'], [shell])).not.toHaveProperty('hook');
   });
 
   it('status set --hook skips a hook JSON with transcript_path null without calling Mindal', async () => {

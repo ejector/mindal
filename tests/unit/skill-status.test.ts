@@ -1,7 +1,8 @@
 // The skill's "Statuses" section tells agents to set a short status message while they work and
 // says what the code does with it: the commands it quotes parse, the line `session list` prints is
 // the one it quotes, and `mindal skill show` prints the section. Its Codex lines name the setup
-// command and how to start and wait on a Codex child. Pure: no files but the skill.
+// command and how to start and wait on a Codex child, and every wait it shows lists the same
+// statuses. Pure: no files but the skill.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -81,6 +82,28 @@ describe("the skill's statuses section", () => {
   });
 });
 
+describe("the skill's waits", () => {
+  // The lists every wait uses: for a turn, and after `blocked`.
+  const TURN = 'done,blocked,error,idle';
+  const ANSWERED = 'working,done,error,idle';
+
+  it('lists the end of a turn in every wait, also a failed and a stopped one', () => {
+    const lists = [...skill.matchAll(/--status ([\w,]+)/g)].map((match) => match[1]);
+    expect(lists.filter((list) => list === TURN).length).toBeGreaterThanOrEqual(4);
+    expect(new Set(lists)).toEqual(new Set([TURN, ANSWERED]));
+    for (const list of [TURN, ANSWERED]) {
+      expect(parseArgs(['session', 'wait', 'S', '--status', list, '--timeout', '540'])).toMatchObject({ kind: 'command' });
+    }
+  });
+
+  it('says what to do after each status', () => {
+    const waiting = skill.slice(skill.indexOf('\nWaiting:'), skill.indexOf('### A Codex agent')).replace(/\s+/g, ' ');
+    for (const state of ['blocked', 'done', 'idle', 'error']) expect(waiting).toContain(`- After \`${state}\`:`);
+    expect(waiting).toContain('the turn has no result');
+    expect(waiting.slice(waiting.indexOf('- After `blocked`:'))).toContain(`\`--status ${ANSWERED} --timeout 540\``);
+  });
+});
+
 describe("the skill's Codex lines", () => {
   const codexStart = skill.indexOf('### A Codex agent');
   const codex = skill.slice(codexStart, skill.indexOf('\n## ', codexStart + 1));
@@ -93,7 +116,7 @@ describe("the skill's Codex lines", () => {
     const write = quoted.find((command) => command.startsWith('session write'));
     expect(write).toBeDefined();
     expect(words(write ?? '')[3]).toMatch(/^codex "/);
-    expect(quoted).toContain('session wait "$S" --status done,blocked --timeout 540');
+    expect(quoted).toContain('session wait "$S" --status done,blocked,error,idle --timeout 540');
     for (const command of quoted) expect(parseArgs(words(command)), command).toMatchObject({ kind: 'command' });
   });
 
@@ -103,11 +126,15 @@ describe("the skill's Codex lines", () => {
     }
   });
 
-  it("waits out the auto reviewer's blocked with working,done, then done,blocked again", () => {
-    const reviewer = codexFlat.slice(codexFlat.indexOf('`--approve-for-me`'));
+  it('says which Codex reports its statuses without the hooks', () => {
+    expect(codexFlat).toContain('Codex 0.164 and later reports its statuses by itself');
+  });
+
+  it("waits out an older Codex's auto reviewer, then waits for the turn again", () => {
+    const reviewer = codexFlat.slice(codexFlat.indexOf('Only with a Codex older than 0.164'));
+    expect(reviewer).toContain('`--approve-for-me`');
     expect(reviewer).toContain('do not tell the user');
-    expect(reviewer).toContain('`--status working,done --timeout 540`');
-    expect(reviewer).toContain('wait for `done,blocked` again');
-    expect(parseArgs(['session', 'wait', 'S', '--status', 'working,done', '--timeout', '540'])).toMatchObject({ kind: 'command' });
+    expect(reviewer).toContain('`--status working,done,error,idle --timeout 540`');
+    expect(reviewer).toContain('wait for `done,blocked,error,idle` again');
   });
 });

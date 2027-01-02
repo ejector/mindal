@@ -57,6 +57,9 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
 - Search in Claude conversations (Search Claude Conversations…, Cmd/Ctrl+Shift+F: the text of every
   project's conversations read into memory, opening a found one in its folder's workspace) plan and
   decisions: [`docs/plans/2026-12-29-claude-search.md`](docs/plans/2026-12-29-claude-search.md)
+- Accurate statuses (statuses that Claude Code and Codex state themselves: the Program Status
+  Protocol, OSC 7501) plan and decisions:
+  [`docs/plans/2026-12-29-accurate-statuses.md`](docs/plans/2026-12-29-accurate-statuses.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -127,7 +130,7 @@ Tests must never touch the real user setup:
 | `npm run typecheck` | `tsc` for Node code (`tsconfig.json`) and for the renderer (`src/renderer/tsconfig.json`) |
 | `npm test` | vitest: unit + integration projects (named with `--project`, so `real-claude` never runs here) |
 | `npm run test:unit` / `npm run test:integration` | one vitest project |
-| `MINDAL_REAL_CLAUDE=1 npm run test:real-claude` | opt-in: the background routing against the real `claude` (`tests/real-claude/`, real login, two Haiku turns; skipped without the variable, off macOS/Linux, or while a Claude supervisor runs) |
+| `MINDAL_REAL_CLAUDE=1 npm run test:real-claude` | opt-in: the background routing and the stated statuses against the real `claude` (`tests/real-claude/`, real login, five Haiku turns; skipped without the variable, off macOS/Linux, or while a Claude supervisor runs) |
 | `npm run test:e2e` | build, then Playwright E2E against the Electron app |
 | `npm run dist` | build, then electron-builder (`electron-builder.yml`) packages the installer of this OS into `release/` (macOS: arm64 `.dmg`, ad-hoc signed; Windows: x64 NSIS `.exe`; Linux: x64 `.AppImage` and `.deb`) |
 | `npm run test:packaged` | Playwright smoke test of the packaged app in `release/` (`tests/packaged/`; `MINDAL_PACKAGED_APP` names another executable) |
@@ -164,6 +167,9 @@ src/
     bar-template.ts     renderBarTemplate(): bar items from a template's line for the plan
                         (`{blocks}` from the status line JSON, `|colour`, empty parts
                         dropped, `{spacer}` segments, mistakes as red items; no Node APIs)
+    program-status.ts   the Program Status Protocol (OSC 7501): parseProgramStatus, the answer to
+                        the support query, ProgramStatus (what the programs of a session stated
+                        and what that means for its status; no Node APIs, no I/O)
     terminal-queries.ts replies to terminal queries (DA, DSR, colours) from main's headless
                         terminal, colours from the active theme; the window's xterm.js
                         swallows them (no Node APIs: the renderer imports it)
@@ -326,7 +332,8 @@ tests/
                         (global-setup.ts bundles them with scripts/build-cli.mjs first)
   scenario/             vitest, a fake agent drives Mindal through the CLI
   real-claude/          vitest project `real-claude`, opt-in (`MINDAL_REAL_CLAUDE=1`): the real
-                        `claude` in the background, its reports routed to `claude attach`
+                        `claude` in the background, its reports routed to `claude attach`, and the
+                        statuses it states itself
   e2e/                  Playwright `_electron` (`*.spec.ts`)
   perf/                 performance check: perf.spec.ts (Playwright `_electron`, reuses
                         e2e/helpers.ts), its own playwright.config.ts, report.ts (numbers
@@ -339,6 +346,8 @@ tests/
                         (temp Claude config and home, no API key)
   run-core-process.ts   `startRunCore(root)`: the bundled run-core as a child process, and the
                         bundled CLI against it
+  stating-agent.ts      a bash script that states its status (OSC 7501) as Claude Code and Codex do,
+                        and `StatingAgent`: that script in a run-core session
 ```
 
 The plan says which task implements each module; `ARCHITECTURE.md` marks what is implemented.
@@ -534,6 +543,13 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   fake's own bash, not of a `$(…)` or pipeline copy of it, which would count as a second run; the
   hook JSON on stdin) once the test creates that event's `<event>.go` file. The session
   is not selected, so its `blocked` and `done` raise notifications.
+- Stated statuses E2E (`tests/e2e/program-status.spec.ts`): a Node script (the same on every OS,
+  started by the session's shell) states what the test writes into its folder (`<n>.say`) and prints
+  `said <n>` after it, so the test knows when Mindal has read the report; hook reports go through the
+  app's shim with `claudeEnv()` and the event's JSON on stdin, and the status is read with `session
+  list` once each has returned. That no other notification came is checked behind another session's
+  `done`. In unit and integration tests such a program is the bash script of
+  `tests/stating-agent.ts`.
 - Activity line E2E (`tests/e2e/activity-line.spec.ts`): messages set with `mindal status set …
   --msg` on sessions that are not selected (the window marks its selected session seen); the hook
   reports run the app's shim with `claudeEnv()` as its env (`MINDAL_APP_PID` = the test's PID, so

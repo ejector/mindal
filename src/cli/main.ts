@@ -402,6 +402,16 @@ export function isPromptSubmit(hook: Record<string, unknown> | undefined): boole
 }
 
 /**
+ * Whether the Stop hook's JSON (as `hookObject` gave it) says that the turn leaves background
+ * shells and nothing else running (`background_tasks`, a `type` per entry): Claude Code goes on
+ * stating `working` then, though the turn is over. A subagent or any other task goes on with it.
+ */
+export function leavesOnlyShells(hook: Record<string, unknown> | undefined): boolean {
+  const tasks = hook?.background_tasks;
+  return Array.isArray(tasks) && tasks.length > 0 && tasks.every((task: unknown) => isObject(task) && task.type === 'shell');
+}
+
+/**
  * Whether the hook's JSON (as `hookObject` gave it) comes from a Codex run without a transcript
  * (`"transcript_path": null`): Codex's internal threads (e.g. memory consolidation), which send
  * prompt and tool events but no `Stop`, so their reports would leave a session working, and a
@@ -690,7 +700,9 @@ export const COMMANDS: Command[] = [
     details: [
       'Give exactly one of --status and --exit.',
       '--status returns at once if the status was already reported since the last write/press',
-      'into the session, else on the next matching `status set`; it prints the status reached.',
+      'into the session, else when its agent next reports one of the statuses; it prints the one',
+      'reached. `idle` is a turn the user stopped or an agent that ended, not an agent that is only',
+      'starting.',
       '--exit waits until the program (or shell) exits and prints its exit code (`unknown` when',
       'the app was restarted while it ran); the CLI itself then exits with 0.',
       'Exits with 1 on a timeout.',
@@ -699,7 +711,7 @@ export const COMMANDS: Command[] = [
     args: [SESSION_ARG],
     options: [
       SESSION_WORKSPACE,
-      { name: 'status', value: 'list', help: `one status or a comma-separated list (${STATUS_STATES.join(', ')}), e.g. done,blocked` },
+      { name: 'status', value: 'list', help: `one status or a comma-separated list (${STATUS_STATES.join(', ')}), e.g. done,blocked,error,idle` },
       { name: 'exit', help: 'wait for the session to exit' },
       { name: 'timeout', value: 'seconds', help: 'give up after this many seconds (default: wait forever)' },
     ],
@@ -894,6 +906,12 @@ export const COMMANDS: Command[] = [
       '    claude or codex started by another claude or codex in the session, or in a background',
       '    Claude session), or when MINDAL_RUN_ID is not the running Mindal\'s (an agent started',
       '    before Mindal restarted).',
+      'Claude Code (2.1.295 and later) and Codex (0.164 and later) also state their status to the',
+      'terminal themselves (OSC 7501), sooner than a hook. While one does, a --hook report that',
+      'contradicts it changes nothing: working and blocked count only when the agent states the',
+      'same, idle not while it states working or blocked, done never (the agent states its own; a',
+      'Claude Code turn that leaves only background shells running is done after its last Stop',
+      'hook). A status set without --hook always counts.',
       '`idle --hook` (the SessionEnd hook; for Codex also Interrupt, Esc in a turn) also clears',
       'the session bar, unless the hook\'s JSON says `"reason": "clear"` (/clear).',
       'The message (--msg) shows as a dim line under the session\'s name in the sidebar (none for',
@@ -946,10 +964,12 @@ export const COMMANDS: Command[] = [
       // Without --msg a hook keeps the agent's message (the Model's `nextStatusMsg` rule), except
       // UserPromptSubmit's: a new turn clears the last one's message and the one kept aside.
       const message = msg !== undefined ? { msg } : isPromptSubmit(input) ? {} : { keepMsg: true };
+      // The core drops a hook's report that contradicts what the agent itself states (OSC 7501).
+      const hook = ctx.args.state === 'done' && leavesOnlyShells(input) ? { hook: true, shellsLeft: true } : { hook: true };
       let result: unknown = null;
       for (const session of routed.sessions) {
         await skipGoneRouted(routed.background, async () => {
-          result = await ctx.call('session.setStatus', { session, state: ctx.args.state, ...message, ...routed.params });
+          result = await ctx.call('session.setStatus', { session, state: ctx.args.state, ...message, ...hook, ...routed.params });
           if (clearBar) result = await ctx.call('session.setBar', { session, items: [], ...routed.params });
         });
       }

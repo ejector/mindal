@@ -155,39 +155,47 @@ that is still starting (the text can be lost before its input box is drawn):
 S=$(mindal session new --workspace demo --name reviewer)
 mindal session write "$S" 'claude "Review the changes in src/ and list the bugs you find"'
 mindal session press "$S" enter
-mindal session wait "$S" --status done,blocked --timeout 540
+mindal session wait "$S" --status done,blocked,error,idle --timeout 540
 ```
 
 Waiting:
 
-- Always wait with `--status done,blocked --timeout 540` (below the Bash tool's time limit). It
-  prints the status reached: `done` (the agent finished its turn) or `blocked` (it needs the
-  user, e.g. a permission prompt).
+- Always wait with `--status done,blocked,error,idle --timeout 540` (below the Bash tool's time
+  limit). It prints the status reached: `done` (the agent finished its turn), `blocked` (it needs
+  the user: a permission prompt, a question, or at the start whether to trust the folder, common
+  in a new folder or git worktree), `error` (the turn failed) or `idle` (the user stopped the
+  turn or denied a permission prompt, or the agent ended before it was done).
 - A timeout exits with code 1. Before waiting again, look at the session:
-  `mindal session read "$S" --lines 20`. If the child shows a question or prompt (for example
-  Claude Code asking whether you trust the folder, common in a new folder or git worktree) or is
-  back at a shell prompt, do not wait again: tell the user which session needs them. Otherwise
-  the child is still working: run the same wait command again.
+  `mindal session read "$S" --lines 20`. If the child shows a question or prompt, waits at its
+  input box or is back at a shell prompt, do not wait again: read the result, or tell the user
+  which session needs them (older versions of Claude Code, and one inside tmux, do not report a
+  stopped turn or the trust question). Otherwise the child is still working: run the same wait
+  command again.
 - `wait` returns at once if the status was already reached since your last `write`/`press` into
-  that session, so you never miss it.
+  that session, so you never miss it. The `idle` of an agent that is only starting does not count.
 - After `blocked`: show the user that session with `mindal session select "$S"` (the window
   selects it and unfolds its parents, without taking the focus from another app), tell them that
-  it needs them (name it), then wait with `--status working,done --timeout 540` until they have
-  answered it. Do not wait for `done,blocked` again right away: it would return `blocked` at
-  once. Select a session only when the user should look at it: it changes what their window
-  shows.
+  it needs them (name it), then wait with `--status working,done,error,idle --timeout 540` until
+  they have answered it. Do not wait for `done,blocked,error,idle` again right away: it would
+  return `blocked` at once. After `working` (they approved it) go back to that wait. Select a
+  session only when the user should look at it: it changes what their window shows.
 - After `done`: read the result with `mindal session read "$S" --lines 80`.
+- After `idle`: the turn has no result. Read the session to see where it stopped and tell the
+  user; do not wait again and do not repeat the task by yourself: the user stopped it. Wait again
+  only after a new message to the child, yours or the user's.
+- After `error`: read the session for the reason and tell the user, or send the child a new
+  message if it can go on.
 
-Follow-up messages: write into a running Claude Code only after `wait` returned `done` or
-`blocked`, then press Enter and wait again:
+Follow-up messages: write into a running Claude Code only after `wait` returned (`blocked`: only
+to answer its question), then press Enter and wait again:
 
 ```sh
 mindal session write "$S" 'Now fix the first bug'
 mindal session press "$S" enter
-mindal session wait "$S" --status done,blocked --timeout 540
+mindal session wait "$S" --status done,blocked,error,idle --timeout 540
 ```
 
-Your `write`/`press` clears the previous `done`, so the next wait waits for the new turn.
+Your `write`/`press` clears the previous status, so the next wait waits for the new turn.
 
 ### A Codex agent
 
@@ -197,18 +205,19 @@ OpenAI's Codex CLI reports the same statuses, so a child can run Codex instead: 
 ```sh
 mindal session write "$S" 'codex "Review the changes in src/ and list the bugs you find"'
 mindal session press "$S" enter
-mindal session wait "$S" --status done,blocked --timeout 540
+mindal session wait "$S" --status done,blocked,error,idle --timeout 540
 ```
 
-- Its statuses need `mindal setup codex` and Mindal's hooks trusted in Codex (`/hooks`). Without
-  them the wait only times out.
+- Codex 0.164 and later reports its statuses by itself. An older one needs `mindal setup codex`
+  and Mindal's hooks trusted in Codex (`/hooks`); without them the wait only times out.
 - After a timed-out wait, read the session. If it shows "hooks need review", Codex's own question
   about trusting the folder, or Codex back at its input box with its answer printed, do not wait
   again: read the result, or tell the user which session needs them.
-- Under Codex's auto review (`--approve-for-me`) a short `blocked` can be the reviewer, not the
-  user: `session read` the child before telling the user it needs them. If it shows the reviewer
-  at work (no question for the user), do not tell the user: wait with
-  `--status working,done --timeout 540`, then wait for `done,blocked` again.
+- Only with a Codex older than 0.164: under its auto review (`--approve-for-me`) a short `blocked`
+  can be the reviewer, not the user: `session read` the child before telling the user it needs
+  them. If it shows the reviewer at work (no question for the user), do not tell the user: wait
+  with `--status working,done,error,idle --timeout 540`, then wait for `done,blocked,error,idle`
+  again.
 
 ## Splits: helpers side by side
 
@@ -332,8 +341,8 @@ sessions do not keep working:
   dropped) into its new shell. This happens in the background once the new shell shows its
   prompt, and Claude Code then takes a while to start: `session read` the child until it shows
   Claude Code's input box with the resumed conversation, and only then write the next message
-  and wait as above. The child waits for a message: its status stays `idle`, so
-  `session wait --status done,blocked` would only time out.
+  and wait as above. The child waits for a message: a wait before you send one would only time
+  out.
 - This needs the status line `mindal setup claude` installs (it tells Mindal the Claude session
   id) and a child that got at least one message. Only a plain `claude [flags] [prompt]` line or
   a `claude attach …` line is typed again (and lines of other programs in `restore.commands`, as
@@ -347,8 +356,10 @@ sessions do not keep working:
 ## Statuses
 
 Statuses are `working`, `blocked`, `done`, `error` and `idle`; the sidebar shows them. Claude Code
-and Codex sessions report theirs through hooks (`mindal setup claude` and `mindal setup codex`
-install them). Any program can set one, with a message (an `error`'s says what went wrong).
+(2.1.295 and later) and Codex (0.164 and later) tell Mindal theirs themselves; older versions, and
+Claude Code inside tmux, report through hooks (`mindal setup claude` and `mindal setup codex`
+install them), which miss a Claude Code turn the user stopped. Any program can set one, with a
+message (an `error`'s says what went wrong).
 While you work, tell the user what you are doing: set a short message (a few words) with
 `working`, and change it at each step of your task:
 
@@ -360,11 +371,10 @@ mindal status set <s> error --msg "build failed"
 
 - The sidebar shows the message as a dim line under your session's name (one line, cut to the
   row's width), so the user sees it without hovering. Keep it short; `idle` shows no line.
-- Claude Code's hooks keep it while you go on working, and across a permission prompt or
-  question answered by the user or an orchestrator: you need not send it again after each tool
-  call.
-- It goes at the end of your turn (`done`), with a new prompt (a new turn starts without the
-  old message, also after the user stopped a turn with Esc), when Claude Code ends (`idle`), on
+- It stays while you go on working, and across a permission prompt or question answered by the
+  user or an orchestrator: you need not send it again after each tool call.
+- It goes at the end of your turn (`done`, or `idle` when the user stops it), with a new prompt
+  (a new turn starts without the old message), when Claude Code ends (`idle`), on
   a `status set` of yours without `--msg`, and when the user opens your `done` session (or an
   agent writes into it). It is never saved.
 - `mindal session list` reads it back (STATUS `working: reading the parser`; `status.msg` with

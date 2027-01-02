@@ -408,8 +408,8 @@ export class Model {
   private readonly reported = new Map<SessionId, StatusState | null>();
   /**
    * The message of a `blocked` session put aside when it went back to `idle` (`resetSeen`), for
-   * the next `keepMsg` report (`nextStatusMsg`); every `setStatus`, the end of the session's
-   * command line (`dropKeptMsg`) and its close drop it. Never on the wire.
+   * the next `keepMsg` report (`nextStatusMsg`); every `setStatus`, `settleIdle`, the end of the
+   * session's command line (`dropKeptMsg`) and its close drop it. Never on the wire.
    */
   private readonly keptMsg = new Map<SessionId, string>();
   /**
@@ -1472,6 +1472,32 @@ export class Model {
     this.reported.set(s.id, state as StatusState);
     this.emitEvent('session.status', s);
     return clone(s);
+  }
+
+  /**
+   * The session's program stated `state` (`ProgramStatus`), or ended in mid-turn (`idle`): a
+   * `setStatus` with the hooks' message rule (`keepMsg`). Nothing when the status and `reported`
+   * are that state already. A `blocked` session the user opened shows `idle` with `reported` still
+   * `blocked`: an `idle` then reaches `session wait` and drops the kept-aside message.
+   */
+  setStatedStatus(id: SessionId, state: StatusState): void {
+    if (this.sessionById(id).status.state === state && this.getReported(id) === state) return;
+    this.setStatus({ session: id, state, keepMsg: true });
+  }
+
+  /**
+   * `idle` without a message or a kept-aside one, and without telling `session wait`: a reported
+   * `done` or `error` stays (the program states `idle` after it), a `blocked` or `working` that is
+   * over goes (the program asked something before its first turn).
+   */
+  settleIdle(id: SessionId): void {
+    const s = this.sessionById(id);
+    this.keptMsg.delete(id);
+    const reported = this.getReported(id);
+    if (reported === 'blocked' || reported === 'working') this.reported.set(id, null);
+    if (s.status.state === 'idle' && s.status.msg === null) return;
+    s.status = { state: 'idle', msg: null, at: this.now() };
+    this.emitEvent('session.status', s);
   }
 
   /** `{session, workspace?}`: the user opened the session; `blocked`/`done` → `idle`. */

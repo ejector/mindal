@@ -22,6 +22,9 @@ export interface LookState extends ViewState {
 /** Statuses the badge counts: the ones ⌘J visits. */
 const BADGE_STATUSES: ReadonlySet<StatusState> = new Set(['blocked', 'done']);
 
+/** No second notification about the same status of a session within this time of the last one shown. */
+export const REPEAT_NOTICE_MS = 1000;
+
 /** The notification's body per status. */
 const BODIES: Record<'blocked' | 'done', string> = { blocked: 'Waiting for you', done: 'Done' };
 
@@ -93,12 +96,14 @@ export interface AttentionOptions<N> {
   look: () => LookState;
   /**
    * Shows a notification; returns its handle, which is kept referenced until `release` is called
-   * (its click, close or failure) or its session's status changes (it is outdated). A throw
-   * counts as released.
+   * (its click, close or failure), the next notification about the same status of its session
+   * takes its place, or the session closes. A throw counts as released.
    */
   show: (notice: Notice, release: () => void) => N;
   /** Sets the badge (0: none); called when the number changes. */
   setBadge: (count: number) => void;
+  /** A clock in ms that never goes back; default `performance.now`. */
+  now?: () => number;
 }
 
 /**
@@ -109,12 +114,20 @@ export class AttentionWatch<N> {
   private readonly options: AttentionOptions<N>;
   /** Each session as its last event had it: a notification needs a change into a listed status. */
   private readonly sessions = new Map<SessionId, Session>();
-  /** The notifications shown per session, until clicked, closed or outdated. */
+  /** The notifications about each session's status now, until clicked or closed. */
   private readonly shown = new Map<SessionId, Set<N>>();
+  /**
+   * The last notification shown per session and status, and when: a program's output can change
+   * the status any number of times a second (OSC 7501). It stays referenced here after the status
+   * changed, for a return of that status: at most one per session and status.
+   */
+  private readonly last = new Map<SessionId, Map<StatusState, { at: number; kept: Set<N> }>>();
+  private readonly now: () => number;
   private badge = 0;
 
   constructor(options: AttentionOptions<N>) {
     this.options = options;
+    this.now = options.now ?? (() => performance.now());
     for (const session of options.sessions()) this.sessions.set(session.id, session);
     this.updateBadge();
   }
@@ -124,7 +137,7 @@ export class AttentionWatch<N> {
     return this.badge;
   }
 
-  /** The notifications kept referenced (tests). */
+  /** The notifications about the sessions' statuses now (tests); `last` may reference earlier ones too. */
   keptCount(): number {
     let count = 0;
     for (const set of this.shown.values()) count += set.size;
@@ -140,6 +153,7 @@ export class AttentionWatch<N> {
       case 'session.closed':
         this.sessions.delete(message.data.id);
         this.shown.delete(message.data.id);
+        this.last.delete(message.data.id);
         this.updateBadge();
         return;
       case 'session.status':
@@ -161,13 +175,21 @@ export class AttentionWatch<N> {
     const previous = this.sessions.get(session.id)?.status.state;
     this.sessions.set(session.id, session);
     if (session.status.state === previous) return;
-    // What was shown for the old status is outdated: no longer kept.
+    // What was shown for the old status is outdated (`last` keeps it for a return of that status).
     this.shown.delete(session.id);
     const settings = this.options.settings();
     if (!shouldNotify(session, previous, settings, this.options.look())) return;
-    let kept = this.shown.get(session.id);
-    if (!kept) this.shown.set(session.id, (kept = new Set()));
-    const set = kept;
+    const state = session.status.state;
+    const at = this.now();
+    let lastOf = this.last.get(session.id);
+    const last = lastOf?.get(state);
+    if (last && at - last.at < REPEAT_NOTICE_MS) {
+      // The one shown a moment ago says the same: it is current again.
+      this.shown.set(session.id, last.kept);
+      return;
+    }
+    const set = new Set<N>();
+    this.shown.set(session.id, set);
     let released = false;
     let handle: N | undefined;
     const release = (): void => {
@@ -180,6 +202,8 @@ export class AttentionWatch<N> {
       // A notification that could not be shown is not kept; the badge still follows the status.
       return;
     }
+    if (!lastOf) this.last.set(session.id, (lastOf = new Map()));
+    lastOf.set(state, { at, kept: set });
     // A handle released while it was shown (a failure reported at once) is not kept.
     if (!released) set.add(handle);
   }
