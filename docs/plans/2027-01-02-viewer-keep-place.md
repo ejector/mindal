@@ -59,11 +59,11 @@ The window hides a pane with `display: none`. Chromium then takes the frame's pa
 ## Tasks
 
 ### Task 1: E2E tests of the lost place
-- [ ] `launchApp({ args })` in `tests/e2e/helpers.ts`
-- [ ] E2E in `viewer.spec.ts`, launched with `-AppleShowScrollBars Always` on macOS: a markdown page, an HTML file without and with `--js`, and a URL page, each scrolled with the wheel, are where they were after another session was selected and the first one again, also after a quick switch there and back (the position is read after the page has drawn frames again, so a page that jumps late fails)
-- [ ] E2E: a markdown page scrolled to its very end in one pane of a split is at its end after a third session was selected and the split again
-- [ ] E2E: a markdown file rewritten while its session is hidden shows the new text at the reader's position once its session is selected again
-- [ ] Build, run the new tests: they fail on the lost position and on nothing else (the fix is Task 2; commit them failing)
+- [x] `launchApp({ args })` in `tests/e2e/helpers.ts`
+- [x] E2E in `viewer.spec.ts`, launched with `-AppleShowScrollBars Always` on macOS: a markdown page, an HTML file without and with `--js`, and a URL page, each scrolled with the wheel, are where they were after another session was selected and the first one again, also after a quick switch there and back (the position is read after the page has drawn frames again, so a page that jumps late fails)
+- [x] E2E: a markdown page scrolled to its very end in one pane of a split is at its end after a third session was selected and the split again
+- [x] E2E: a markdown file rewritten while its session is hidden shows the new text at the reader's position once its session is selected again
+- [x] Build, run the new tests: they fail on the lost position and on nothing else (the fix is Task 2; commit them failing)
 
 ### Task 2: Keep a hidden page laid out (user-facing)
 - [ ] `ViewerView.paneShown` / `update`, `TerminalArea.show()`, `styles.css` and the keyboard given back from a hidden page as in the architecture; the code comments that say a hidden pane is not laid out brought up to date

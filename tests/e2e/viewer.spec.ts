@@ -16,7 +16,9 @@
 // to `shell.openExternal` (replaced in main), a page's own navigation or popup opens nothing, also
 // right after a click elsewhere, a local `target="_blank"` link opens in the viewer. A rewrite or a
 // rename over the file updates it; a new terminal theme redraws a linked page where it is; a URL
-// nothing listens on shows Mindal's error panel; copy copies the viewer's selection.
+// nothing listens on shows Mindal's error panel; copy copies the viewer's selection. A markdown, an
+// HTML and a URL page are where the reader left them after another session was selected: after a
+// quick switch too, at the page's end in a split, and with the file rewritten meanwhile.
 import { copyFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -25,6 +27,7 @@ import { pathToFileURL } from 'node:url';
 import { expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import {
+  barText,
   expectTerminalText,
   knownViewer,
   launchApp,
@@ -1088,4 +1091,156 @@ test('a viewer keeps the keyboard when the window gets the focus while its page 
     await expect.poll(() => viewerState(window, shell)).toBeNull();
   }
   expect(lost).toEqual([]);
+});
+
+/**
+ * The app with scrollbars that take room, as they always do on Linux and Windows: over them
+ * Chromium does not bring back the position of a page that was taken out of layout, as it does
+ * with macOS's overlay scrollbars.
+ */
+function launchWithScrollbars(): Promise<LaunchedApp> {
+  return launchApp({ args: mac ? ['-AppleShowScrollBars', 'Always'] : [] });
+}
+
+/**
+ * A shown viewer page's scroll position once the window has drawn ten more frames: a page that jumps
+ * late has jumped. The app page counts them: a page without scripts runs no frame callbacks.
+ */
+async function scrollAfterFrames(window: Page, session: string): Promise<number> {
+  const frame = await frameOf(window, session);
+  await expect.poll(() => frame.evaluate(() => document.documentElement.getClientRects().length)).toBeGreaterThan(0);
+  await window.evaluate(async () => {
+    for (let left = 10; left > 0; left--) await new Promise((resolve) => requestAnimationFrame(resolve));
+  });
+  return scrollOf(window, session);
+}
+
+/** Turns the wheel over a session's viewer; the position once the page has come to rest (Linux and Windows glide there). */
+async function wheelDown(window: Page, session: string, by: number): Promise<number> {
+  const box = (await window.locator(`.pane[data-session="${session}"] .viewer-frame`).boundingBox())!;
+  await window.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  let last = await scrollOf(window, session);
+  await window.mouse.wheel(0, by);
+  await expect.poll(() => scrollOf(window, session)).not.toBe(last);
+  await expect
+    .poll(async () => {
+      const before = last;
+      last = await scrollAfterFrames(window, session);
+      return last === before;
+    })
+    .toBe(true);
+  return last;
+}
+
+/** Selects the session called `name` by a click on its row, and waits until `session`'s viewer is shown or hidden by it. */
+async function switchTo(window: Page, name: string, session: string, shown: boolean): Promise<void> {
+  await sessionRow(window, name).click();
+  await expect.poll(async () => (await viewerState(window, session))?.shown).toBe(shown);
+}
+
+/** The selected session, renamed `reader`, and a second one `other` in its workspace. */
+async function readerAndOther(app: LaunchedApp): Promise<{ id: string; workspace: string }> {
+  const id = await readySelectedSession(app);
+  const { workspace } = (await mindalJson<Session[]>(app.dataDir, ['session', 'list'])).find((s) => s.id === id)!;
+  expect((await mindal(app.dataDir, ['session', 'rename', id, 'reader'])).code).toBe(0);
+  expect((await mindal(app.dataDir, ['session', 'new', '--name', 'other', '--workspace', workspace])).code).toBe(0);
+  await expect(sessionRow(app.window, 'reader')).toBeVisible();
+  await expect(sessionRow(app.window, 'other')).toBeVisible();
+  return { id, workspace };
+}
+
+test('a page is where the reader left it after another session was selected: markdown, HTML with and without --js, a URL', async () => {
+  launched = await launchWithScrollbars();
+  const { window, dataDir } = launched;
+  const { id } = await readerAndOther(launched);
+  const dir = folder();
+  writeFiles(dir, { 'long.md': longPage('md', 'Markdown'), 'long.html': longPage('html', 'HTML') });
+  server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(longPage('html', 'Served'));
+  });
+  await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+  const cases = [
+    { page: 'markdown', open: [join(dir, 'long.md')], title: 'Markdown' },
+    { page: 'HTML', open: [join(dir, 'long.html')], title: 'HTML' },
+    { page: 'HTML --js', open: [join(dir, 'long.html'), '--js'], title: 'HTML' },
+    { page: 'URL', open: [`http://127.0.0.1:${(server.address() as AddressInfo).port}/`], title: 'Served' },
+  ];
+  const left: Record<string, number> = {};
+  const found: Record<string, number> = {};
+  for (const { page, open, title } of cases) {
+    const [target, ...more] = open;
+    await viewOpen(dataDir, id, target!, more);
+    await expect.poll(async () => (await viewerState(window, id))?.sandbox.includes('allow-scripts')).toBe(page === 'HTML --js' || page === 'URL');
+    await expect(viewerFrame(window, id).locator('h1')).toHaveText(title);
+
+    left[page] = await wheelDown(window, id, 1500);
+    expect(left[page]).toBeGreaterThan(1000);
+    await switchTo(window, 'other', id, false);
+    await switchTo(window, 'reader', id, true);
+    found[page] = await scrollAfterFrames(window, id);
+
+    // There and back at once, from a place of its own.
+    const quick = `${page}, quick switch`;
+    left[quick] = await wheelDown(window, id, 700);
+    await sessionRow(window, 'other').click();
+    await switchTo(window, 'reader', id, true);
+    found[quick] = await scrollAfterFrames(window, id);
+
+    expect((await mindal(dataDir, ['view', 'close', id])).code).toBe(0);
+    await expect.poll(() => viewerState(window, id)).toBeNull();
+  }
+  // All the pages together: a failure names every one that has moved.
+  expect(found).toEqual(left);
+  await screenshot(window, 'viewer-place-kept');
+});
+
+test('a page at its very end in a pane of a split is at its end after another session was selected', async () => {
+  launched = await launchWithScrollbars();
+  const { window, dataDir } = launched;
+  const { id, workspace } = await readerAndOther(launched);
+  // On the right: the pane on the left is hidden before it, which would widen it.
+  const right = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', workspace, '--name', 'right', '--split-of', id]);
+  await expect.poll(() => shownPanes(window)).toEqual([id, right.id]);
+  // The bar's row is there only while the pane is shown, and the paragraphs wrap at the pane's
+  // width: a hidden page of another height or width would end elsewhere.
+  expect((await mindal(dataDir, ['bar', 'set', right.id, '--items', JSON.stringify([{ type: 'text', text: 'a bar' }])])).code).toBe(0);
+  await expect.poll(() => barText(window, right.id)).toBe('a bar');
+  const dir = folder();
+  const paragraph = 'A paragraph long enough to take several lines in a pane that has half of the window. '.repeat(4);
+  writeFiles(dir, { 'report.md': ['# Report', ...Array.from({ length: 60 }, (_, i) => `${i}. ${paragraph}`)].join('\n\n') });
+  await viewOpen(dataDir, right.id, join(dir, 'report.md'));
+  await expect(viewerFrame(window, right.id).locator('h1')).toHaveText('Report');
+
+  const atEnd = await wheelDown(window, right.id, 100_000);
+  const below = async (): Promise<number> =>
+    (await frameOf(window, right.id)).evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY);
+  expect(Math.abs(await below())).toBeLessThanOrEqual(1);
+  await switchTo(window, 'other', right.id, false);
+  await switchTo(window, 'right', right.id, true);
+  await expect.poll(() => shownPanes(window)).toEqual([id, right.id]);
+  expect(await scrollAfterFrames(window, right.id)).toBe(atEnd);
+  expect(Math.abs(await below())).toBeLessThanOrEqual(1);
+});
+
+test('a markdown file rewritten while its session is hidden shows its new text at the reader’s place', async () => {
+  launched = await launchWithScrollbars();
+  const { window, dataDir } = launched;
+  const { id } = await readerAndOther(launched);
+  const dir = folder();
+  const file = join(dir, 'report.md');
+  writeFileSync(file, longPage('md', 'First'));
+  await viewOpen(dataDir, id, file);
+  const heading = viewerFrame(window, id).locator('h1');
+  await expect(heading).toHaveText('First');
+  const left = await wheelDown(window, id, 1500);
+  expect(left).toBeGreaterThan(1000);
+
+  await switchTo(window, 'other', id, false);
+  replaceFile(file, longPage('md', 'Second'));
+  await expect(heading).toHaveText('Second');
+  await switchTo(window, 'reader', id, true);
+  await expect(heading).toHaveText('Second');
+  // The place is set after the reload: it may come a moment after the text.
+  await expect.poll(() => scrollAfterFrames(window, id)).toBe(left);
 });
