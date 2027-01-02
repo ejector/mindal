@@ -213,6 +213,20 @@ describe.runIf(posix)('SessionHost (real node-pty)', () => {
   });
 });
 
+describe.runIf(!posix)('NodePtyBackend on Windows', () => {
+  it('SIGKILL ends the process before it resolves, so that no process is left when the app exits', async () => {
+    const env = Object.fromEntries(Object.entries(sanitizedEnv()).filter((e): e is [string, string] => e[1] !== undefined));
+    const pty = new NodePtyBackend().spawn({ file: process.execPath, args: ['-e', "console.log('up'); setInterval(() => {}, 1000)"], cwd: root, env, cols: 80, rows: 24 });
+    let output = '';
+    pty.onData((data) => (output += data));
+    await vi.waitFor(() => expect(output).toContain('up'), { timeout: 10_000 });
+    const { pid } = pty;
+    expect(() => process.kill(pid, 0)).not.toThrow();
+    await pty.kill('SIGKILL');
+    expect(() => process.kill(pid, 0)).toThrow();
+  });
+});
+
 describe('parseProcessTable', () => {
   it('reads pid, ppid, pgid and the start time', () => {
     const ps = ['    1     0     1 Tue Oct 20 20:14:20 2026    ', '  216 26333   216 Sun Dec  6 00:03:22 2026', 'garbage', ''].join('\n');

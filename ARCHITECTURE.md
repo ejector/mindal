@@ -596,7 +596,7 @@ command.
   `mindal: failed to start …` and exits with 1.
 - **Close:** SIGHUP to the PTY's process group and to the process groups of all its
   descendants (found by parent PID with `ps`; with job control each job has its own group), then
-  a SIGKILL round after 2 s, even if the shell has exited by then (Windows: node-pty kill). Each
+  a SIGKILL round after 2 s, even if the shell has exited by then (Windows: below). Each
   PTY remembers the processes it saw in its tree with their group and start time (`ps` `lstart`;
   the shell with its own group, start time taken when `ps` first shows it). Every round reads
   `ps` again: a remembered process counts while `ps` shows its PID with the same group and start
@@ -612,6 +612,11 @@ command.
   exits right after, so jobs that ignore SIGHUP (`nohup`) would otherwise outlive it. An exec session closed
   while it waits for the login environment never starts and counts as exited. Errors thrown by
   the `SessionHostEvents` callbacks are caught and logged.
+- **Close on Windows:** the first round is node-pty's `kill()`: it closes the pseudoconsole and ends
+  the processes of its console. A second later node-pty reports an exit in any case, without an exit
+  code when the process still runs, and when the app exits it waits for that process without a limit.
+  So an exit without a code does not count as one, and the SIGKILL round ends such a process
+  (`TerminateProcess`) and waits until it is gone, at most 2 s; `dispose()` resolves after that.
 
 ## Core
 

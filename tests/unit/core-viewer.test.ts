@@ -124,6 +124,12 @@ const watchersStarted = async (): Promise<void> => {
   }
 };
 
+/**
+ * Writes over a file in one step, without emptying it first: `writeFileSync` alone truncates and then
+ * writes, and a poll between the two reports two changes. What the old text has past the new one stays.
+ */
+const overwrite = (file: string, text: string): void => writeFileSync(file, text, { flag: 'r+' });
+
 const revision = (core: Core, id: SessionId): number | undefined => core.model.getSession(id)?.viewer?.revision;
 
 describe('a text viewer', () => {
@@ -477,7 +483,7 @@ describe('following the file', () => {
     await core.dispatch('view.open', { session, target: file });
     const url = core.viewerFrameUrl(session)!;
     await watchersStarted();
-    writeFileSync(file, '# Plan, rewritten\n');
+    overwrite(file, '# Plan, rewritten\n');
     await vi.waitFor(() => expect(revision(core, session)).toBe(2), { timeout: 5000 });
     // The token stays: the frame reloads the same URL.
     expect(core.viewerFrameUrl(session)).toBe(url);
@@ -492,7 +498,8 @@ describe('following the file', () => {
     unlinkSync(file);
     await vi.waitFor(() => expect(revision(core, session)).toBe(4), { timeout: 5000 });
     expect((await core.viewerResponse(url)).status).toBe(404);
-    writeFileSync(file, '# Back\n');
+    writeFileSync(temp, '# Back\n');
+    renameSync(temp, file);
     await vi.waitFor(() => expect(revision(core, session)).toBe(5), { timeout: 5000 });
     expect((await core.viewerResponse(url)).status).toBe(200);
   });
@@ -514,7 +521,7 @@ describe('following the file', () => {
     await core.dispatch('view.close', { session });
     expect(events).toBe(2);
     await watchersStarted();
-    writeFileSync(file, '# Changed after the close\n');
+    overwrite(file, '# Changed after the close\n');
     await vi.waitFor(() => expect(revision(core, other)).toBe(2), { timeout: 5000 });
     expect(bumpsOf(session)).toBe(0);
     expect(events).toBe(3);
@@ -522,7 +529,7 @@ describe('following the file', () => {
     await core.dispatch('view.open', { session, target: file });
     await core.dispatch('session.close', { session });
     expect(events).toBe(4);
-    writeFileSync(file, '# Changed after the session closed, longer\n');
+    overwrite(file, '# Changed after the session closed, longer\n');
     await vi.waitFor(() => expect(revision(core, other)).toBe(3), { timeout: 5000 });
     expect(bumpsOf(session)).toBe(0);
     expect(events).toBe(5);
@@ -537,9 +544,9 @@ describe('following the file', () => {
     await core.dispatch('view.open', { session: other, target: join(docs, 'plan.md') });
     await watchersStarted();
     writeFileSync(join(docs, 'notes.txt'), 'other notes, longer');
-    writeFileSync(join(docs, 'plan.md'), '# Plan, changed\n');
+    overwrite(join(docs, 'plan.md'), '# Plan, changed\n');
     await vi.waitFor(() => expect(revision(core, other)).toBe(2), { timeout: 5000 });
-    writeFileSync(join(docs, 'plan.md'), '# Plan, changed again\n');
+    overwrite(join(docs, 'plan.md'), '# Plan, changed again\n');
     await vi.waitFor(() => expect(revision(core, other)).toBe(3), { timeout: 5000 });
     expect(revision(core, session)).toBe(1);
   });
@@ -553,7 +560,7 @@ describe('following the file', () => {
     // A viewer of another kind on the same file is bumped: it shows that the change was polled.
     core.model.openViewer({ session: other, kind: 'html', target: log });
     await watchersStarted();
-    writeFileSync(log, 'line 1\nline 2\n');
+    overwrite(log, 'line 1\nline 2\n');
     await vi.waitFor(() => expect(revision(core, other)).toBe(2), { timeout: 5000 });
     expect(revision(core, session)).toBe(1);
   });

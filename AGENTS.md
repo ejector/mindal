@@ -409,7 +409,9 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   and Playwright loads E2E files as CommonJS (use `__dirname` there). Vitest tests run as ESM
   (use `import.meta.dirname`).
 - xterm packages are pinned to exact matching versions; upgrade them together.
-- node-pty 1.x is N-API: the same binary loads in Node (vitest, `run-core`) and in Electron.
+- node-pty 1.x is N-API: the same binary loads in Node (vitest, `run-core`) and in Electron. It is
+  pinned to an exact 1.2.0 beta: 1.1.0 crashes on Windows when terminals close at the same time (its
+  threads change one list without a lock). Move to 1.2.0 once it is released.
 - `@xterm/headless` and `@xterm/addon-serialize` are CommonJS bundles: under vitest (Node ESM)
   only their `default` export exists, so `session-host.ts` imports them as namespaces and picks
   `default` when present. Keep that pattern for any other xterm import in `src/core/`.
