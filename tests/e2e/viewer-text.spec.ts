@@ -771,7 +771,36 @@ test('a log is at its end when its session is shown, first and again; a paused o
   appendFileSync(file, logLines(731, 820));
   await show();
   await expect.poll(() => bottom(window, id)).toBe('Paused · 90 new lines [Resume]');
-  expect(await topLine(window, id)).toBe(top);
+  await expect.poll(() => topLine(window, id)).toBe(top);
+
+  // Lines that come after the page is shown and before its first frame, which a busy machine draws
+  // late, with the page at its top, where Chromium leaves it on some machines.
+  const frame = await textFrame(window, id);
+  await frame.evaluate(() => {
+    const scope = globalThis as unknown as { lateFrames: (() => void)[] | null };
+    const ask = globalThis.requestAnimationFrame.bind(globalThis);
+    scope.lateFrames = [];
+    globalThis.requestAnimationFrame = (callback) => {
+      if (!scope.lateFrames) return ask(callback);
+      scope.lateFrames.push(() => ask(callback));
+      return 0;
+    };
+    addEventListener('message', (event) => {
+      if (event.data === 'shown') document.documentElement.scrollTop = 0;
+    });
+  });
+  await hide();
+  await show();
+  await expect.poll(() => frame.evaluate(() => scrollY)).toBe(0);
+  appendFileSync(file, logLines(821, 830));
+  await expect.poll(() => bottom(window, id)).toBe('Paused · 100 new lines [Resume]');
+  await frame.evaluate(() => {
+    const scope = globalThis as unknown as { lateFrames: (() => void)[] | null };
+    const late = scope.lateFrames!;
+    scope.lateFrames = null;
+    for (const callback of late) callback();
+  });
+  await expect.poll(() => topLine(window, id)).toBe(top);
 });
 
 /** The memory of an app's page processes in MB, by their ids (macOS: elsewhere they are not its children). */

@@ -344,7 +344,8 @@ export class RowView {
 
   /** The view's place now, in rows of which `dropped` have left the top since they were drawn. */
   private whereNow(dropped: number): ViewPlace {
-    if (!this.hasSize || this.geometry.rowCount === 0 || this.goal) return this.at;
+    // Shown again and not yet back at its place (`awaitFrame`), the page is where the browser left it.
+    if (!this.hasSize || this.awaitsFrame || this.geometry.rowCount === 0 || this.goal) return this.at;
     const top = this.shownTop;
     const row = this.geometry.rowAt(top);
     const now = Math.max(0, Math.min(this.rows.length - 1, row - dropped));
