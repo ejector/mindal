@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { expect, test, type ElectronApplication } from '@playwright/test';
 import type { Session, Workspace } from '../../src/core/protocol';
 import {
-  hiddenWindows,
   expectTerminalText,
+  hiddenWindows,
   launchApp,
   mindal,
   mindalJson,

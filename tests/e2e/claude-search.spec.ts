@@ -12,8 +12,8 @@ import type { ClaudeSearchUpdate, Session, Workspace } from '../../src/core/prot
 import { CLAUDE_SEARCH_CHANNEL } from '../../src/preload/messages';
 import { claudeEnv } from '../test-env';
 import {
-  hiddenWindows,
   expectTerminalText,
+  hiddenWindows,
   launchApp,
   literal,
   mac,

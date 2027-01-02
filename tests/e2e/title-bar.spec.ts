@@ -12,8 +12,8 @@ import { pageMenu, type MenuLike } from '../../src/main/menu';
 import { titleBarOptions } from '../../src/main/title-bar';
 import { TITLE_BAR_HEIGHT, TRAFFIC_LIGHT_GAP, TRAFFIC_LIGHT_X } from '../../src/preload/messages';
 import {
-  hiddenWindows,
   expectTerminalText,
+  hiddenWindows,
   launchApp,
   mindal,
   mindalJson,

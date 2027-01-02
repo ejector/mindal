@@ -30,9 +30,9 @@ import { pathToFileURL } from 'node:url';
 import { expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import {
-  hiddenWindows,
   barText,
   expectTerminalText,
+  hiddenWindows,
   knownViewer,
   launchApp,
   mac,

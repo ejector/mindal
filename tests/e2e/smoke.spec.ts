@@ -55,11 +55,21 @@ test('hidden windows: transparent, with a recorded focus and minimized state, an
     await main('focus');
     await expect.poll(state).toEqual({ main: shown, settings: behind, active: false });
 
+    // Closing the focused window gives the focus to the other one.
+    await pressShortcut(window, 'Meta+Comma', 'Control+Comma');
+    await expect.poll(state).toEqual({ main: behind, settings: shown, active: false });
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Settings')!.close());
+    await expect.poll(state).toEqual({ main: shown, settings: null, active: false });
+
     // A hidden window takes no focus; shown, it has it again.
     await main('hide');
     await main('focus');
     await expect.poll(state).toMatchObject({ main: { visible: false, minimized: false, focused: false }, active: false });
     await main('show');
+    await expect.poll(state).toMatchObject({ main: shown, active: false });
+
+    // The app asks macOS for nothing; a late activation would show in the checks below.
+    await app.evaluate(({ app: electronApp }) => electronApp.focus({ steal: true }));
     await expect.poll(state).toMatchObject({ main: shown, active: false });
 
     // Minimized until it is restored, or shown without the focus.

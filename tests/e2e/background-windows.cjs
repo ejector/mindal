@@ -65,9 +65,10 @@ proto.restore = function () {
 proto.isFocused = function () {
   return focused === this;
 };
-BrowserWindow.getFocusedWindow = () => focused;
 app.on('browser-window-created', (_event, win) => {
+  // As on macOS: when the focused window closes, another one of the app gets the focus.
   win.on('closed', () => {
-    if (focused === win) focused = null;
+    if (focused !== win) return;
+    setFocused(BrowserWindow.getAllWindows().find((w) => w !== win && !w.isDestroyed() && w.isVisible()) ?? null);
   });
 });
