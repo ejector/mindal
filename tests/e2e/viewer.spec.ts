@@ -1308,7 +1308,7 @@ function askingPage(title: string): string {
 
 test('a hidden page that asks for the focus leaves the keyboard where the user types', async () => {
   launched = await launchApp();
-  const { window, dataDir } = launched;
+  const { app, window, dataDir } = launched;
   const { id } = await readerAndOther(launched);
   const dir = folder();
   const file = join(dir, 'asking.html');
@@ -1349,14 +1349,19 @@ test('a hidden page that asks for the focus leaves the keyboard where the user t
   await expect(window.locator('input:focus')).toHaveValue('find me');
   await window.keyboard.press('Escape');
 
-  // From a shown viewer's page, which the window hears nothing of.
+  // From a shown viewer's page, which the window hears nothing of: the next key shows it.
   writeFileSync(join(dir, 'form.html'), askingPage('Form'));
   await viewOpen(dataDir, other, join(dir, 'form.html'), ['--js']);
   // No click: main watches the focus closely for a second after a press, and here none came.
   await expect.poll(() => viewerFrame(window, other).locator('#field').evaluate((field) => document.hasFocus() && document.activeElement === field)).toBe(true);
   await window.keyboard.type('one ');
   await expect(viewerFrame(window, other).locator('#field')).toHaveValue('one ');
-  await ask();
+  const before = await lost();
+  const hidden = await frameOf(window, id);
+  await hidden.evaluate(() => ((globalThis as unknown as { ask: boolean }).ask = true));
+  await expect.poll(() => hidden.evaluate(() => document.hasFocus())).toBe(true);
+  await sendKey(app, { keyCode: 'Shift', modifiers: [] });
+  await expect.poll(lost).toBeGreaterThan(before);
   // The page has the keys again; the caret in its field went with the focus (Chromium's own rule).
   await expect.poll(() => viewerFrame(window, other).locator('html').evaluate(() => document.hasFocus())).toBe(true);
   await window.keyboard.type('two');

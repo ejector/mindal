@@ -165,9 +165,6 @@ export const FOCUS_WATCH_MS = 1000;
 /** How often it looks meanwhile. */
 export const FOCUS_POLL_MS = 25;
 
-/** How often main looks whether a viewer that is not the selected session's has the keyboard (`window.ts`). */
-export const FOCUS_LOOK_MS = 200;
-
 /**
  * Where a mouse press moved the keyboard focus, by viewer frame (`focused()`: the frame tree ID of
  * the viewer frame that holds it, null for the app's page). Electron emits no event when the focus

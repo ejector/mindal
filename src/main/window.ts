@@ -16,7 +16,6 @@ import { titleBarOptions } from './title-bar';
 import {
   ExternalOpens,
   failedViewerSessions,
-  FOCUS_LOOK_MS,
   FrameFocusWatch,
   shortcutForInput,
   ViewerFrameSessions,
@@ -143,18 +142,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     const session = sessions.session(frame);
     if (session !== null) sendViewer({ session, focused: true });
   });
-  // A page's script can take the keyboard too, from a hidden pane as well. From another viewer's
-  // page it goes there without any event, here or in the app's page, so main looks from time to
-  // time; the app's page takes it back, or selects the viewer's pane when that is shown.
-  const focusLook = setInterval(() => {
-    const frame = focusedViewerFrame();
-    const session = frame === null ? null : sessions.session(frame);
-    if (session !== null && session !== options.selectedSession()) sendViewer({ session, focused: true });
-  }, FOCUS_LOOK_MS);
-  contents.once('destroyed', () => {
-    focusWatch.stop();
-    clearInterval(focusLook);
-  });
+  contents.once('destroyed', () => focusWatch.stop());
   contents.on('before-mouse-event', (_event, mouse) => {
     if (mouse.type === 'mouseDown' || mouse.type === 'mouseUp') externalOpens.input(Date.now());
     if (mouse.type === 'mouseDown') focusWatch.pressed();
@@ -283,7 +271,15 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   // menu's roles act on the focused frame (copy copies the viewer's selection).
   contents.on('before-input-event', (event, input) => {
     if (!viewerFocused(contents)) return;
-    if (input.type === 'keyDown' || input.type === 'rawKeyDown') externalOpens.input(Date.now());
+    if (input.type === 'keyDown' || input.type === 'rawKeyDown') {
+      externalOpens.input(Date.now());
+      // A page's script can take the keyboard too, from a hidden pane as well. From another viewer's
+      // page it goes there without any event, here or in the app's page: the first key shows it. The
+      // app's page takes the keyboard back, or selects the viewer's pane when that is shown.
+      const frame = focusedViewerFrame();
+      const session = frame === null ? null : sessions.session(frame);
+      if (session !== null && session !== options.selectedSession()) sendViewer({ session, focused: true });
+    }
     const command = shortcutForInput(input, process.platform, options.splitShown());
     if (!command) return;
     event.preventDefault();

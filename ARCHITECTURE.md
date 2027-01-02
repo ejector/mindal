@@ -1192,8 +1192,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   the focus); `mindal:viewer` (`VIEWER_CHANNEL`, main → window: a `ViewerMessage`, `{session,
   url}` for a viewer page's popup to one of its own `mindal-view:` URLs, which the viewer shows,
   `{session, failed: {url, error}}` for its page that could not be loaded, or `{session, focused:
-  true}` when a mouse press gave its frame the keyboard focus (`FrameFocusWatch`) or the frame has
-  it while another session is selected, which selects its pane or, when that is hidden, takes the
+  true}` when a mouse press gave its frame the keyboard focus (`FrameFocusWatch`) or a key
+  came to it while another session is selected, which selects its pane or, when that is hidden, takes the
   keyboard back; checked by `viewerMessage`; the preload's `onViewer`);
   `mindal:claude-search` (`CLAUDE_SEARCH_CHANNEL`, main → window: a `ClaudeSearchMessage`, `{search,
   rows, found, read, total, done}` or `{search, failed: true}` of the search `app.searchClaude`
@@ -1272,8 +1272,8 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   `{session, focused: true}`: a press from one viewer's frame straight into another's sends the
   app's page no event (`before-mouse-event` gives a press in a frame in that frame's own
   coordinates, so the point cannot tell the frame). A page's script can move the focus as silently,
-  also from a hidden pane, so every `FOCUS_LOOK_MS` (200 ms) main sends the same message when the
-  viewer frame with the focus is not the selected session's (`app.viewState`). Keys: while `contents.focusedFrame` is a sub-frame (a viewer's page has the keyboard
+  also from a hidden pane, so main sends the same message when a key comes to a viewer frame that is
+  not the selected session's (`app.viewState`). Keys: while `contents.focusedFrame` is a sub-frame (a viewer's page has the keyboard
   focus, whose keys never reach the app page's key handler), `before-input-event` matches each key
   with `shortcutForInput(input, platform, splitShown)` (Electron's `Input` → `KeyLike` →
   `commandFor` of `src/preload/commands.ts`; key downs only, never during an IME composition;

@@ -842,7 +842,7 @@ export class TerminalArea {
   }
 
   /**
-   * A session's viewer frame got the keyboard focus by a mouse press, or has it while another
+   * A session's viewer frame got the keyboard focus by a mouse press, or gets keys while another
    * session is selected (`VIEWER_CHANNEL`, seen by main). When the focus goes from one viewer's
    * frame straight into another's, the page sees no `blur` (`watchFrameFocus`): the shown pane of
    * that viewer is selected, as a press in its terminal selects it; from a hidden one the keyboard
