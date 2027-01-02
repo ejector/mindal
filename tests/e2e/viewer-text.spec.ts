@@ -26,6 +26,7 @@ import { expect, test, type ElectronApplication, type Frame, type Page } from '@
 import type { Session } from '../../src/core/protocol';
 import { ansiColor, DARK_THEME, LIGHT_THEME } from '../../src/core/terminal-theme';
 import {
+  APP_ARGS,
   copied,
   expectTerminalText,
   isolatedEnv,
@@ -37,7 +38,6 @@ import {
   pressShortcut,
   readySelectedSession,
   removeTempDir,
-  repoRoot,
   screenshot,
   sessionRow,
   shownPanes,
@@ -829,7 +829,7 @@ function pageProcesses(app: ChildProcess): Map<number, number> {
 async function openedWithoutPlaywright(file: string): Promise<{ memory(): number; close(): Promise<void> }> {
   const dataDir = tempDir('mindal-e2e-');
   extraDirs.push(dataDir);
-  const app = spawn(require('electron') as unknown as string, [repoRoot], { env: isolatedEnv(dataDir), stdio: 'ignore' });
+  const app = spawn(require('electron') as unknown as string, APP_ARGS, { env: isolatedEnv(dataDir), stdio: 'ignore' });
   const exited = once(app, 'exit');
   const close = async (): Promise<void> => {
     app.kill();

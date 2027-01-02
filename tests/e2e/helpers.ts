@@ -4,8 +4,9 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
+import { _electron as electron, expect, type CDPSession, type ElectronApplication, type Frame, type Page } from '@playwright/test';
 import type { Viewer } from '../../src/core/types';
+import { sessionOfFrameName } from '../../src/preload/messages';
 import { sanitizedEnv } from '../test-env';
 
 // Playwright loads tests as CommonJS here (no "type": "module"), so `__dirname` is used.
@@ -13,6 +14,21 @@ export const repoRoot = join(__dirname, '..', '..');
 export const screenshotDir = join(repoRoot, 'test-results', 'screenshots');
 export const windows = process.platform === 'win32';
 export const mac = process.platform === 'darwin';
+
+/**
+ * On a developer's Mac the app's windows are invisible and never take the focus
+ * (`background-windows.cjs`), so a run does not disturb the user. CI and
+ * `MINDAL_TEST_SHOW_WINDOWS=1` use real windows.
+ */
+export const hiddenWindows = mac && !process.env.CI && process.env.MINDAL_TEST_SHOW_WINDOWS !== '1';
+/** Why a test of the system's own focus or of full screen skips itself (`test.skip(hiddenWindows, …)`). */
+export const NEEDS_REAL_WINDOWS = 'takes the focus or the screen: runs in CI and with MINDAL_TEST_SHOW_WINDOWS=1';
+
+/**
+ * Electron's arguments that start the built app. Everything in the tests that starts it uses them,
+ * with Playwright or without: a plain `repoRoot` would show a window.
+ */
+export const APP_ARGS = [...(hiddenWindows ? ['-r', join(__dirname, 'background-windows.cjs')] : []), repoRoot];
 
 /** New Session and Split Session as Playwright presses them. */
 export const NEW_SESSION_KEY = mac ? 'Meta+T' : 'Control+Shift+T';
@@ -131,6 +147,86 @@ export function removeTempDir(path: string): void {
   }
 }
 
+/**
+ * What Playwright says when a frame has no CDP session of its own (`about:blank`, a frame in the
+ * app's process), or when the frame, its document or the window is gone meanwhile (`emulateFocusInFrames`).
+ */
+const FRAME_NOT_THERE =
+  /does not have a separate CDP session|No target with given id|has been closed|has been detached|Target crashed|Page crashed|Execution context was destroyed|Unable to adopt element handle/;
+
+/**
+ * Makes the viewers' pages see their window as focused, as Playwright does for the app's own page:
+ * a frame that runs in a process of its own is a CDP target of its own, which Playwright leaves out.
+ * It stands for the window's focus alone: a page that is hidden or not the active one has no focus.
+ */
+function emulateFocusInFrames(app: ElectronApplication, window: Page): void {
+  /**
+   * Each frame's session with the emulation on. It lasts over the frame's reloads and is never
+   * detached: that switches the emulation off, also when another session has it on.
+   */
+  const sessions = new WeakMap<Frame, Promise<CDPSession>>();
+  const startEmulation = async (frame: Frame): Promise<CDPSession> => {
+    const cdp = await window.context().newCDPSession(frame);
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    return cdp;
+  };
+  const emulation = (frame: Frame): Promise<CDPSession> => {
+    const known = sessions.get(frame);
+    if (known) return known;
+    const session = startEmulation(frame);
+    sessions.set(frame, session);
+    const forget = (): void => void sessions.delete(frame);
+    session.then((cdp) => cdp.on('close', forget), forget);
+    return session;
+  };
+  /** Each frame's last run: a later one (a new page in the frame) does the work of those before it. */
+  const lastRun = new WeakMap<Frame, number>();
+  const emulate = async (frame: Frame): Promise<void> => {
+    if (frame === window.mainFrame()) return;
+    const run = (lastRun.get(frame) ?? 0) + 1;
+    lastRun.set(frame, run);
+    try {
+      // Once more: the first try may be an earlier run's, made before the frame had a process of its own.
+      await emulation(frame).catch(() => emulation(frame));
+      const element = await frame.frameElement();
+      const name = await element.evaluate((iframe: HTMLIFrameElement) => (iframe.checkVisibility({ visibilityProperty: true }) ? iframe.name : ''));
+      // A viewer's frame alone: main's name for the app's own page is empty.
+      if (sessionOfFrameName(name) === null || (await focusedFrameName(app)) !== name) return;
+      // Main gave this frame the focus while its window had none, and Chromium does not tell it
+      // again, so the frame takes it itself. A frame that main does not have as the focused one is
+      // the app's business: helping it would hide a page that never got the keyboard. Main's answer
+      // is one round trip old here, in which the focus may still move on. The check in the frame and
+      // the step are one: a page that has the focus by now is left alone, and a field that the page
+      // has focused stays its active element.
+      await frame.evaluate(() => {
+        if (!document.hasFocus()) self.focus(); // `window` is the Playwright page here, for TypeScript
+      });
+    } catch (error) {
+      // The frame or its page is gone, or the frame has no session. Any other error fails the test.
+      if (frame.isDetached() || window.isClosed() || lastRun.get(frame) !== run) return;
+      if (!FRAME_NOT_THERE.test(String(error))) throw error;
+    }
+  };
+  // A frame gets a process of its own, and with it a session, only with its first real page.
+  window.on('frameattached', emulate);
+  window.on('framenavigated', emulate);
+}
+
+/** The name of the frame that main has as the focused one (`viewerFrameName` for a viewer's), null without one. */
+function focusedFrameName(app: ElectronApplication): Promise<string | null> {
+  return app.evaluate(({ BrowserWindow }) => {
+    for (const { webContents } of BrowserWindow.getAllWindows()) {
+      try {
+        // Only the app's main window has viewers: another window's frame has no such name.
+        if (webContents.focusedFrame?.name) return webContents.focusedFrame.name;
+      } catch {
+        // The frame is gone meanwhile.
+      }
+    }
+    return null;
+  });
+}
+
 /** Launches the built app; `args` are extra arguments of its command line. */
 export async function launchApp(options: { dataDir?: string; env?: Record<string, string>; args?: string[] } = {}): Promise<LaunchedApp> {
   const dataDir = options.dataDir ?? tempDir('mindal-e2e-');
@@ -139,7 +235,7 @@ export async function launchApp(options: { dataDir?: string; env?: Record<string
   };
   let app: ElectronApplication;
   try {
-    app = await electron.launch({ args: [repoRoot, ...(options.args ?? [])], env: isolatedEnv(dataDir, options.env) });
+    app = await electron.launch({ args: [...APP_ARGS, ...(options.args ?? [])], env: isolatedEnv(dataDir, options.env) });
   } catch (error) {
     removeDataDir();
     throw error;
@@ -147,6 +243,7 @@ export async function launchApp(options: { dataDir?: string; env?: Record<string
   let window: Page;
   try {
     window = await app.firstWindow();
+    if (hiddenWindows) emulateFocusInFrames(app, window);
     await window.waitForLoadState('domcontentloaded');
   } catch (error) {
     await app.close().catch(() => {});

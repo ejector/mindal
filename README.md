@@ -815,7 +815,8 @@ Only one Mindal runs per data folder. A corrupted `state.json` is kept as
 ```sh
 npm run typecheck   # TypeScript
 npm test            # unit + integration tests (vitest)
-npm run test:e2e    # builds, then end-to-end tests against the Electron app (Playwright)
+npm run test:e2e    # builds, then end-to-end tests against the Electron app (Playwright);
+                    # on a Mac its windows are invisible (MINDAL_TEST_SHOW_WINDOWS=1 shows them)
 npm run perf        # builds, then the performance check: 20 sessions, 10 printing heavy output, one shown; prints main's event-loop delay, memory and CPU
 npm run dist        # builds, then packages the installer for this OS into release/
 npm run test:packaged  # smoke test of the packaged app in release/ (after npm run dist)

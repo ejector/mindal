@@ -13,9 +13,11 @@ import { titleBarOptions } from '../../src/main/title-bar';
 import { TITLE_BAR_HEIGHT, TRAFFIC_LIGHT_GAP, TRAFFIC_LIGHT_X } from '../../src/preload/messages';
 import {
   expectTerminalText,
+  hiddenWindows,
   launchApp,
   mindal,
   mindalJson,
+  NEEDS_REAL_WINDOWS,
   PROMPT,
   PROMPT_AT_END,
   PROMPT_AT_END_WRAPPED,
@@ -321,6 +323,7 @@ test('with no session left the Split Session button is disabled', async () => {
 
 test('full screen drops the traffic lights\' gap (macOS)', async () => {
   test.skip(offMac, 'macOS traffic lights');
+  test.skip(hiddenWindows, NEEDS_REAL_WINDOWS);
   launched = await launchApp();
   const { app, window } = launched;
   await readySelectedSession(launched);
@@ -617,6 +620,20 @@ test('the page menu: hover switches lists, keys run items, Esc and presses outsi
   await expect(openList(window)).toHaveCount(0);
   await expect.poll(() => selectedSession(window)).toBe(shell);
 
+  // A resize of the window closes it (the list would stay where it was drawn).
+  await menuTop(window, 'File').click();
+  await expect(openList(window)).toBeVisible();
+  const size = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getSize());
+  await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setSize(w! - 40, h!), size);
+  await expect(openList(window)).toHaveCount(0);
+  await expect.poll(() => terminalFocused(window, shell)).toBe(true);
+});
+
+test('the page menu closes when the window loses the focus', async () => {
+  test.skip(hiddenWindows, NEEDS_REAL_WINDOWS);
+  launched = await launchWithMenu();
+  const { app, window } = launched;
+  const shell = await readySelectedSession(launched);
   // The window losing the focus closes it: a second window takes the focus. Playwright pins the
   // page's focus (focus emulation), so that is off while the focus moves for real.
   // (`BrowserWindow.blur()` is not used: on macOS it moves the page's focus to its first button.)
@@ -648,14 +665,6 @@ test('the page menu: hover switches lists, keys run items, Esc and presses outsi
   await cdp.detach();
   await expect.poll(() => terminalFocused(window, shell)).toBe(true);
   await expectTyped(launched, shell, 'after-blur');
-
-  // A resize of the window closes it (the list would stay where it was drawn).
-  await menuTop(window, 'File').click();
-  await expect(openList(window)).toBeVisible();
-  const size = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getSize());
-  await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setSize(w! - 40, h!), size);
-  await expect(openList(window)).toHaveCount(0);
-  await expect.poll(() => terminalFocused(window, shell)).toBe(true);
 });
 
 test('no key opens the page menu: Alt, F10 and Alt+F reach the terminal', async () => {

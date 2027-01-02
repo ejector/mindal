@@ -7,9 +7,11 @@ import { expect, test, type ElectronApplication } from '@playwright/test';
 import type { Session, Workspace } from '../../src/core/protocol';
 import {
   expectTerminalText,
+  hiddenWindows,
   launchApp,
   mindal,
   mindalJson,
+  NEEDS_REAL_WINDOWS,
   PROMPT_AT_END,
   readySelectedSession,
   screenshot,
@@ -115,6 +117,7 @@ function askedQuestions(app: ElectronApplication): Promise<Asked[]> {
 
 test('closing a full-screen window leaves full screen, then hides it (macOS)', async () => {
   test.skip(process.platform !== 'darwin', 'macOS full screen');
+  test.skip(hiddenWindows, NEEDS_REAL_WINDOWS);
   launched = await launchApp();
   const { app } = launched;
   await readySelectedSession(launched);

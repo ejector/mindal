@@ -2431,6 +2431,15 @@ its own files there too.
 | Packaged | Playwright `_electron` with the packaged executable (`npm run test:packaged`, after `npm run dist`; the release workflow on every OS) | `tests/packaged/` | the packaged app's name is `mindal` and `isPackaged`; its window shows the default session; the `mindal` shim (`mindal.cmd` on Windows) lists it, types `echo mindal-smoke` and presses Enter; `session read` and the window show the output line; `mindal settings --json` reads the `settings.yaml` the app created (the `yaml` package loads) |
 | Perf | Playwright `_electron` (`npm run perf`, `tests/perf/playwright.config.ts`) | `tests/perf/` | the app with 20 sessions (the default shell plus 19 created through the CLI), 10 printing heavy output and one of them shown in the window: main's event-loop delay (`monitorEventLoopDelay`, minus its 1 ms interval), RSS, CPU and the app's total memory, idle and under load, printed as a table and written to `test-results/perf/`; the table's formatting is unit-tested (`report.ts`) |
 
+On a Mac outside CI the E2E and perf windows are invisible and never take the focus:
+`tests/e2e/background-windows.cjs`, loaded into Electron before the app (`APP_ARGS` in
+`tests/e2e/helpers.ts`, used by every launch of the built app), makes them transparent and records the
+focus and minimizing instead of asking macOS. `launchApp()` also emulates the window's focus in the
+viewers' frames, which Playwright does only for the app's own page: a shown frame that main already
+has as the focused one (`webContents.focusedFrame`) takes the focus in its page. The tests of the
+system's own focus and of full screen are skipped there. CI, `MINDAL_TEST_SHOW_WINDOWS=1` and the
+packaged smoke test use real windows.
+
 E2E screenshots go to `test-results/screenshots/`. CI (`.github/workflows/ci.yml`) runs
 typecheck, unit, integration and E2E on macOS, Ubuntu (E2E under `xvfb-run` with openbox, which
 closing the window needs to minimize it; zsh, Xvfb and openbox installed and AppArmor's

@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { expect, test } from '@playwright/test';
 import type { Session, Workspace } from '../../src/core/protocol';
 import {
+  APP_ARGS,
   expectTerminalText,
   isolatedEnv,
   launchApp,
@@ -234,7 +235,7 @@ test('a second launch on the same data folder shows the first one\'s window and 
   await launched.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.minimize());
   await expect.poll(windowState).toMatchObject({ minimized: true });
   const electronPath = require('electron') as unknown as string;
-  const second = spawn(electronPath, [join(__dirname, '..', '..')], { env: isolatedEnv(launched.dataDir), stdio: 'ignore' });
+  const second = spawn(electronPath, APP_ARGS, { env: isolatedEnv(launched.dataDir), stdio: 'ignore' });
   const code = await new Promise<number | null>((resolve) => second.on('exit', (c) => resolve(c)));
   expect(code).toBe(0);
   // The first instance brought its window back.
