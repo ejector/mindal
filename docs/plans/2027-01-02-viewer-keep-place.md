@@ -51,7 +51,7 @@ The window hides a pane with `display: none`. Chromium then takes the frame's pa
 - It sets the position after the page's whole load, up to 10 s later with a slow picture, and would move a reader who has scrolled by then. It now has one step, at `dom-ready` of the frame: the position is set at once, and set again at the page's own `load` event unless the reader has given the page input in between. The second time is needed: pictures above the place have no height before they come, and Chromium then keeps the wrong paragraph in view by moving the position itself (measured: 1500 became 1782), so a changed position is no sign of the reader.
 - Both are done by one expression evaluated in the isolated world the steps run in already: it scrolls, and unless the document is already complete it adds passive capture listeners on the window for `wheel`, `touchstart`, `pointerdown` and `keydown`, each of which ends the restore, and one for `load`, which ends it and scrolls again. Measured in Mindal: these listeners go on working after the debugger is detached, also in a page whose own scripts are off, and a press on the scrollbar ends the restore too. The page sees none of it.
 - The scroll uses `behavior: 'instant'`, or a page with `scroll-behavior: smooth` would glide there.
-- `src/main/ipc.ts`: the wait for the frame's load becomes a wait for its `dom-ready` (still ended by a failed load, a timeout and `cancel`, which remove the listeners).
+- `src/main/ipc.ts`: the wait for the frame's load becomes a wait for its `dom-ready` (still ended by a failed load, a timeout and `cancel`, which remove the listeners). A reload may bring a new frame object, so the one to listen on is taken when the new document is committed (`did-frame-navigate`), which its `dom-ready` follows. An aborted load (-3) ends nothing: it is the old page's, when its file changes again while a picture is still on its way (measured).
 
 ### Tests
 - `tests/e2e/helpers.ts`: `launchApp({ args })`, extra arguments of the app. The new tests pass `-AppleShowScrollBars Always` on macOS, so they fail without the fix there too.
@@ -73,10 +73,10 @@ The window hides a pane with `display: none`. Chromium then takes the frame's pa
 - [x] `ARCHITECTURE.md` (the viewer in the renderer) and `AGENTS.md` (this plan in the list, the viewer E2E notes: `launchApp({ args })`, the scrollbar setting) in the same commit
 
 ### Task 3: A reload never moves a reader who scrolls (user-facing)
-- [ ] `FrameScroll.write`, `reloadKeepingScroll` and the wait in `ipc.ts` as in the architecture; unit tests in `viewer-scroll.test.ts` (the order of the steps, a page at its top, a failed load, a reload that did not start; what the expression does in the page is the E2E tests')
-- [ ] E2E: a markdown file with a picture that a local server holds back is rewritten while its session is hidden; the page is at the reader's position when its session is selected, the reader scrolls on, and the same paragraph is at the top of the view when the picture has come and the page has loaded
-- [ ] E2E: the same with the held-back picture above the reader's place and a reader who does nothing: once the page has loaded, the position and the paragraph at the top of the view are those from before the rewrite
-- [ ] `ARCHITECTURE.md` (`app.reloadViewer`) in the same commit
+- [x] `FrameScroll.write`, `reloadKeepingScroll` and the wait in `ipc.ts` as in the architecture; unit tests in `viewer-scroll.test.ts` (the order of the steps, a page at its top, a failed load, a reload that did not start; what the expression does in the page is the E2E tests')
+- [x] E2E: a markdown file with a picture that a local server holds back is rewritten while its session is hidden; the page is at the reader's position when its session is selected, the reader scrolls on, and the same paragraph is at the top of the view when the picture has come and the page has loaded
+- [x] E2E: the same with the held-back picture above the reader's place and a reader who does nothing: once the page has loaded, the position and the paragraph at the top of the view are those from before the rewrite
+- [x] `ARCHITECTURE.md` (`app.reloadViewer`) in the same commit
 
 ## Decisions
 - The hidden page stays laid out and invisible, instead of its position being read before the switch and set after it. Why: nothing can race with the reader or with a quick switch, no script or debugger is involved, and every kind of page is covered by one rule.

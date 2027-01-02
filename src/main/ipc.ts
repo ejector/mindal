@@ -2,7 +2,7 @@
 // session output. The logic is in `bridge.ts` (no Electron); this file wires it to a window.
 // Only the app's own pages (the main window's and the settings window's) are answered: requests
 // and acks from any other page or frame are ignored.
-import { ipcMain, shell, webFrameMain, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { ipcMain, shell, webFrameMain, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents, type WebFrameMain } from 'electron';
 import type { Core } from '../core/core';
 import type { EventName } from '../core/types';
 import { toErrorPayload } from '../core/protocol';
@@ -21,7 +21,7 @@ import { isAppPage, type AppPage } from './app-page';
 import type { ViewState } from './attention';
 import { WindowBridge, type AppNotice, type ViewerFrameHandle } from './bridge';
 import type { CloseQuestion } from './lifecycle';
-import { FrameScroll, reloadKeepingScroll, type LoadWait } from './viewer-scroll';
+import { FrameScroll, reloadKeepingScroll, type DocumentWait } from './viewer-scroll';
 import { viewerFrameSession } from './window';
 
 /** One of the app's pages and the Model events its window gets. */
@@ -151,7 +151,7 @@ export function setupIpc(options: IpcOptions): () => void {
   };
 }
 
-/** How long a reloaded viewer frame may take to load before its scroll position is given up. */
+/** How long a reloaded viewer frame's new document may take before its scroll position is given up. */
 const FRAME_LOAD_WAIT_MS = 10_000;
 
 /**
@@ -169,7 +169,7 @@ function viewerFrames(contents: WebContents, scroll: FrameScroll): ViewerFrameHa
       handles.push({
         url,
         session: viewerFrameSession(contents, id),
-        reload: () => reloadKeepingScroll({ scroll, url, reload: () => frame.reload(), waitForLoad: () => frameLoadWait(contents, id) }),
+        reload: () => reloadKeepingScroll({ scroll, url, reload: () => frame.reload(), waitForDocument: () => frameDocumentWait(contents, id) }),
       });
     } catch {
       // disposed
@@ -178,33 +178,47 @@ function viewerFrames(contents: WebContents, scroll: FrameScroll): ViewerFrameHa
   return handles;
 }
 
-/** Waits for the next load of a window's sub-frame (by its frame tree ID): true once loaded, false when it failed. */
-function frameLoadWait(contents: WebContents, frameTreeNodeId: number): LoadWait {
-  let settle: (loaded: boolean) => void = () => undefined;
-  const loaded = new Promise<boolean>((resolve) => (settle = resolve));
-  const ofFrame = (processId: number, routingId: number): boolean => {
+/**
+ * Waits for the next document of a window's sub-frame (by its frame tree ID): true at its
+ * `dom-ready`, false when its load failed. A reload may bring a new frame object, whose `dom-ready`
+ * the old one never emits: the object is taken when the new document is committed
+ * (`did-frame-navigate`), which its `dom-ready` always follows.
+ */
+function frameDocumentWait(contents: WebContents, frameTreeNodeId: number): DocumentWait {
+  let settle: (ready: boolean) => void = () => undefined;
+  const ready = new Promise<boolean>((resolve) => (settle = resolve));
+  let committed: WebFrameMain | null = null;
+  const onReady = (): void => done(true);
+  const frameAt = (processId: number, routingId: number): WebFrameMain | null => {
     try {
-      return webFrameMain.fromId(processId, routingId)?.frameTreeNodeId === frameTreeNodeId;
+      const frame = webFrameMain.fromId(processId, routingId);
+      return frame?.frameTreeNodeId === frameTreeNodeId ? frame : null;
     } catch {
-      return false;
+      return null;
     }
   };
-  const onLoad = (_event: unknown, isMainFrame: boolean, processId: number, routingId: number): void => {
-    if (!isMainFrame && ofFrame(processId, routingId)) done(true);
+  const onCommit = (_event: unknown, _url: string, _code: number, _status: string, isMainFrame: boolean, processId: number, routingId: number): void => {
+    const frame = isMainFrame ? null : frameAt(processId, routingId);
+    if (!frame) return;
+    committed?.removeListener('dom-ready', onReady);
+    committed = frame;
+    frame.once('dom-ready', onReady);
   };
-  const onFail = (_event: unknown, _code: number, _description: string, _url: string, isMainFrame: boolean, processId: number, routingId: number): void => {
-    if (!isMainFrame && ofFrame(processId, routingId)) done(false);
+  const onFail = (_event: unknown, code: number, _description: string, _url: string, isMainFrame: boolean, processId: number, routingId: number): void => {
+    // Aborted (-3): the old page, when the reload comes while that still loads (a slow picture).
+    if (code !== -3 && !isMainFrame && frameAt(processId, routingId)) done(false);
   };
   const timer = setTimeout(() => done(false), FRAME_LOAD_WAIT_MS);
   function done(ok: boolean): void {
     clearTimeout(timer);
+    committed?.removeListener('dom-ready', onReady);
     if (!contents.isDestroyed()) {
-      contents.removeListener('did-frame-finish-load', onLoad);
+      contents.removeListener('did-frame-navigate', onCommit);
       contents.removeListener('did-fail-load', onFail);
     }
     settle(ok);
   }
-  contents.on('did-frame-finish-load', onLoad);
+  contents.on('did-frame-navigate', onCommit);
   contents.on('did-fail-load', onFail);
-  return { loaded, cancel: () => done(false) };
+  return { ready, cancel: () => done(false) };
 }

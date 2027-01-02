@@ -20,8 +20,9 @@
 // HTML and a URL page are where the reader left them after another session was selected: after a
 // quick switch too, at the page's end in a split, and with the file rewritten meanwhile. A hidden
 // page that asks for the focus does not get the keyboard: it stays in the terminal, the search field
-// or the shown viewer that has it.
-import { copyFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+// or the shown viewer that has it. A reloaded page whose picture comes late is at the reader's place,
+// and moves no reader who has scrolled meanwhile.
+import { copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -1432,4 +1433,103 @@ test('a hidden page larger than the window by now does not scroll the window', a
   // The app's page hears of the page's scroll from another process: frames later, it has.
   await scrollAfterFrames(window, id);
   expect(await places()).toEqual(before);
+});
+
+/** Serves a picture that it holds back while `hold` is set; `release` sends the held ones and holds no more. */
+async function pictureServer(): Promise<{ url: string; hold(): void; release(): void; held(): number }> {
+  const bytes = readFileSync(join(repoRoot, 'resources', 'icon.png'));
+  let waiting: (() => void)[] | null = null;
+  server = createServer((_request, response) => {
+    const send = (): void => void response.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }).end(bytes);
+    if (waiting) waiting.push(send);
+    else send();
+  });
+  await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    hold: () => (waiting = []),
+    release: () => {
+      const held = waiting ?? [];
+      waiting = null;
+      for (const send of held) send();
+    },
+    held: () => waiting?.length ?? 0,
+  };
+}
+
+/** The first paragraph in view of a session's viewer page and where its top is. */
+async function topParagraph(window: Page, session: string): Promise<{ text: string; top: number }> {
+  return (await frameOf(window, session)).evaluate(() => {
+    const first = [...document.querySelectorAll('p')].find((p) => p.getBoundingClientRect().bottom > 0)!;
+    return { text: first.textContent!, top: Math.round(first.getBoundingClientRect().top) };
+  });
+}
+
+/** A long markdown page with a picture under its heading. */
+function pageWithPicture(title: string, url: string): string {
+  return longPage('md', title).replace('\n\n', `\n\n![picture](${url}/${title}.png)\n\n`);
+}
+
+/** Whether a session's viewer page has loaded, with its pictures. */
+async function pageLoaded(window: Page, session: string): Promise<boolean> {
+  return (await frameOf(window, session)).evaluate(() => document.readyState === 'complete');
+}
+
+/** A page with a picture, scrolled to below it, then hidden; the reader's place in it. */
+async function hiddenBelowPicture(app: LaunchedApp, url: string): Promise<{ id: string; file: string; left: number; paragraph: { text: string; top: number } }> {
+  const { id } = await readerAndOther(app);
+  const file = join(folder(), 'report.md');
+  writeFileSync(file, pageWithPicture('First', url));
+  await viewOpen(app.dataDir, id, file);
+  await expect(viewerFrame(app.window, id).locator('h1')).toHaveText('First');
+  await expect.poll(() => pageLoaded(app.window, id)).toBe(true);
+  const left = await wheelDown(app.window, id, 3000);
+  const paragraph = await topParagraph(app.window, id);
+  expect(paragraph.text).toMatch(/^Paragraph \d+/);
+  await switchTo(app.window, 'other', id, false);
+  return { id, file, left, paragraph };
+}
+
+test('a reader who scrolls on in a reloaded page is not moved when its slow picture comes', async () => {
+  const pictures = await pictureServer();
+  launched = await launchWithScrollbars();
+  const { window } = launched;
+  const { id, file, left } = await hiddenBelowPicture(launched, pictures.url);
+  pictures.hold();
+  replaceFile(file, pageWithPicture('Second', pictures.url));
+  await expect(viewerFrame(window, id).locator('h1')).toHaveText('Second');
+  await expect.poll(() => pictures.held()).toBe(1);
+  await switchTo(window, 'reader', id, true);
+  await expect.poll(() => scrollAfterFrames(window, id)).toBe(left);
+
+  await wheelDown(window, id, 600);
+  const paragraph = await topParagraph(window, id);
+  expect(await pageLoaded(window, id)).toBe(false);
+  pictures.release();
+  await expect.poll(() => pageLoaded(window, id)).toBe(true);
+  await scrollAfterFrames(window, id);
+  expect(await topParagraph(window, id)).toEqual(paragraph);
+});
+
+test('a reader who does nothing is at their place once the slow picture above it has come, also after two rewrites', async () => {
+  const pictures = await pictureServer();
+  launched = await launchWithScrollbars();
+  const { window } = launched;
+  const { id, file, left, paragraph } = await hiddenBelowPicture(launched, pictures.url);
+  pictures.hold();
+  // The second rewrite comes while the page of the first one still waits for its picture.
+  for (const title of ['Second', 'Third']) {
+    replaceFile(file, pageWithPicture(title, pictures.url));
+    await expect(viewerFrame(window, id).locator('h1')).toHaveText(title);
+    await expect.poll(() => scrollOf(window, id)).toBe(left);
+  }
+  await switchTo(window, 'reader', id, true);
+  expect(await scrollAfterFrames(window, id)).toBe(left);
+  expect(await pageLoaded(window, id)).toBe(false);
+  // Without the picture the place is at another paragraph.
+  expect((await topParagraph(window, id)).text).not.toBe(paragraph.text);
+  pictures.release();
+  await expect.poll(() => pageLoaded(window, id)).toBe(true);
+  await expect.poll(() => scrollAfterFrames(window, id)).toBe(left);
+  expect(await topParagraph(window, id)).toEqual(paragraph);
 });

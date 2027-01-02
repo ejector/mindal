@@ -1,7 +1,8 @@
 // The scroll position of a file viewer's page kept over the reload after its file changed
 // (`app.reloadViewer`). Chromium restores no scroll position on a reload of a page with an opaque
 // origin, and a file page has one (its sandbox has no `allow-same-origin`), so main reads the
-// position before the reload and sets it again once the page has loaded. A file page may run no
+// position before the reload and sets it again once the new document is there, and once more when
+// the page has loaded, unless the reader has scrolled by then. A file page may run no
 // scripts at all (no `--js`), and a page that runs them must neither see nor change this: both
 // steps run through the DevTools protocol (`webContents.debugger`) in an isolated world of the
 // viewer frame's target (an out-of-process frame, found by its URL). The debugger is attached only
@@ -71,12 +72,13 @@ export class FrameScroll {
     }).then((result) => result ?? null);
   }
 
-  /** Scrolls the viewer frame showing `url` to `position`; false when it could not. */
+  /**
+   * Puts the page of the viewer frame showing `url` back to `position`, now and once more when it
+   * has loaded (`restoreExpression`); false when it could not.
+   */
   write(url: string, position: ScrollPosition): Promise<boolean> {
-    const x = Math.round(position.x);
-    const y = Math.round(position.y);
     return this.step(url, async (evaluate) => {
-      await evaluate(`window.scrollTo(${x}, ${y})`);
+      await evaluate(restoreExpression(position));
       return true;
     }).then((result) => result ?? false);
   }
@@ -169,10 +171,36 @@ export class FrameScroll {
   }
 }
 
-/** A wait for a frame's next load, started before the load (`waitForLoad`). */
-export interface LoadWait {
-  /** True once the frame has loaded, false when the load failed or took too long. */
-  loaded: Promise<boolean>;
+/**
+ * What `FrameScroll.write` runs in the page: scrolls to `position` at once (never gliding, whatever
+ * the page's `scroll-behavior`) and, in a page that still loads, again at its `load`: what comes late
+ * above the place, such as a picture without a height, moves it. Any input of the reader's before
+ * that ends it: the page is theirs then. The listeners stay after the debugger is detached, also in
+ * a page that runs no scripts of its own.
+ */
+function restoreExpression({ x, y }: ScrollPosition): string {
+  return `(() => {
+    const scroll = () => window.scrollTo({ left: ${x}, top: ${y}, behavior: 'instant' });
+    scroll();
+    if (document.readyState === 'complete') return;
+    const inputs = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+    const end = () => {
+      for (const type of inputs) window.removeEventListener(type, end, true);
+      window.removeEventListener('load', loaded);
+    };
+    const loaded = () => {
+      end();
+      scroll();
+    };
+    for (const type of inputs) window.addEventListener(type, end, { capture: true, passive: true });
+    window.addEventListener('load', loaded);
+  })()`;
+}
+
+/** A wait for a frame's next document, started before its reload (`waitForDocument`). */
+export interface DocumentWait {
+  /** True once the new document is parsed (`dom-ready`), false when the load failed or took too long. */
+  ready: Promise<boolean>;
   /** Stops waiting (the reload did not start). */
   cancel(): void;
 }
@@ -183,18 +211,18 @@ export interface ReloadKeepingScroll {
   url: string;
   /** Reloads the frame; false when it could not. */
   reload(): boolean;
-  /** Starts waiting for the frame's next load (before `reload`, so the load is never missed). */
-  waitForLoad(): LoadWait;
+  /** Starts waiting for the frame's next document (before `reload`, so it is never missed). */
+  waitForDocument(): DocumentWait;
 }
 
 /**
  * Reloads a viewer frame and puts its page back where it was scrolled: the position read before
- * the reload is set again once the new page has loaded (in the background: the answer is the
- * reload's). A page at its top, or whose position could not be read, is only reloaded.
+ * the reload is set again once the new document is there (`FrameScroll.write`; in the background:
+ * the answer is the reload's). A page at its top, or whose position could not be read, is only reloaded.
  */
 export async function reloadKeepingScroll(options: ReloadKeepingScroll): Promise<boolean> {
   const position = await options.scroll.read(options.url).catch(() => null);
-  const wait = options.waitForLoad();
+  const wait = options.waitForDocument();
   let reloaded = false;
   try {
     reloaded = options.reload();
@@ -205,6 +233,6 @@ export async function reloadKeepingScroll(options: ReloadKeepingScroll): Promise
     wait.cancel();
     return reloaded;
   }
-  void wait.loaded.then((loaded) => (loaded ? options.scroll.write(options.url, position) : false)).catch(() => false);
+  void wait.ready.then((ready) => (ready ? options.scroll.write(options.url, position) : false)).catch(() => false);
   return true;
 }
