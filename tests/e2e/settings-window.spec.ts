@@ -47,14 +47,21 @@ function settingsFocused(app: ElectronApplication): Promise<boolean | undefined>
   return app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.getTitle() === 'Settings')?.isFocused());
 }
 
-/** Gives the main window the focus. */
+/**
+ * Gives the main window the focus, and waits until it has it. macOS makes an app that is not active
+ * active a moment after it is asked to, and may give the focus to the other window then: asked again.
+ */
 async function focusMainWindow(app: ElectronApplication): Promise<void> {
-  await app.evaluate(({ app: electronApp, BrowserWindow }) => {
-    // macOS: an app that is not active gets no window focus.
-    electronApp.focus({ steal: true });
-    BrowserWindow.getAllWindows().find((w) => w.getTitle() !== 'Settings')?.focus();
-  });
-  await expect.poll(() => settingsFocused(app)).toBe(false);
+  const focused = () =>
+    app.evaluate(({ app: electronApp, BrowserWindow }) => {
+      const main = BrowserWindow.getAllWindows().find((w) => w.getTitle() !== 'Settings');
+      if (main?.isFocused()) return true;
+      // macOS: an app that is not active gets no window focus.
+      electronApp.focus({ steal: true });
+      main?.focus();
+      return false;
+    });
+  await expect.poll(focused).toBe(true);
 }
 
 /** Every comment of `text` (from ` #` to the end of its line). */
