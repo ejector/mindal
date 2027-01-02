@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
+import { _electron as electron, expect, type ElectronApplication, type Frame, type Page } from '@playwright/test';
 import type { Viewer } from '../../src/core/types';
 import { sanitizedEnv } from '../test-env';
 
@@ -146,6 +146,46 @@ export function removeTempDir(path: string): void {
   }
 }
 
+/**
+ * What Playwright says when a frame has no CDP session of its own (`about:blank`, a frame in the
+ * app's process), or when the frame, its page or the window is gone meanwhile (`emulateFocusInFrames`).
+ */
+const FRAME_NOT_THERE =
+  /does not have a separate CDP session|has been closed|has been detached|was detached|Session closed|Target crashed|No target with given id|Execution context was destroyed|Cannot find context/;
+
+/**
+ * Makes the viewers' pages see their window as focused, as Playwright does for the app's own page:
+ * a frame that runs in a process of its own is a CDP target of its own, which Playwright leaves out.
+ * It stands for the window's focus alone: a page that is hidden or not the active one has no focus.
+ */
+function emulateFocusInFrames(window: Page): void {
+  const emulate = async (frame: Frame): Promise<void> => {
+    if (frame === window.mainFrame()) return;
+    try {
+      const cdp = await window.context().newCDPSession(frame);
+      await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+      // Given again, the focus would take the caret out of a field that has it.
+      if (await frame.evaluate(() => document.hasFocus())) return;
+      // The frame got the focus while its window had none, and Chromium does not tell it again: the
+      // app's page moves the focus out and back in, in one step, so nothing can take it in between.
+      const element = await frame.frameElement();
+      await element.evaluate((node) => {
+        const iframe = node as HTMLIFrameElement;
+        if (document.activeElement !== iframe) return;
+        iframe.blur();
+        iframe.focus();
+        iframe.contentWindow!.focus();
+      });
+    } catch (error) {
+      // A page that comes into the frame instead is a navigation of its own. Any other error fails the test.
+      if (!FRAME_NOT_THERE.test(String(error))) throw error;
+    }
+  };
+  // A reload may put the page into another process, which knows nothing of the emulation.
+  window.on('frameattached', emulate);
+  window.on('framenavigated', emulate);
+}
+
 /** Launches the built app; `args` are extra arguments of its command line. */
 export async function launchApp(options: { dataDir?: string; env?: Record<string, string>; args?: string[] } = {}): Promise<LaunchedApp> {
   const dataDir = options.dataDir ?? tempDir('mindal-e2e-');
@@ -162,6 +202,7 @@ export async function launchApp(options: { dataDir?: string; env?: Record<string
   let window: Page;
   try {
     window = await app.firstWindow();
+    if (hiddenWindows) emulateFocusInFrames(window);
     await window.waitForLoadState('domcontentloaded');
   } catch (error) {
     await app.close().catch(() => {});
