@@ -98,6 +98,7 @@ function openWindow(): BrowserWindow {
     viewerSession: (url) => core?.viewerSession(url) ?? null,
     // Called only once the window exists (its key handler).
     splitShown: () => !window.isDestroyed() && (splitShownIn.get(window.webContents) ?? false),
+    selectedSession: () => view.selected,
   });
   // Whether the page can receive a selection: not while it loads (at start, a reload after a
   // crash, View → Reload) or after its renderer is gone. Once loaded (its listener is set by then:

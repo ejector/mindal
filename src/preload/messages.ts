@@ -182,9 +182,11 @@ export const VIEWER_CHANNEL = 'mindal:viewer';
  *   of its own `mindal-view:` URLs: the viewer shows that page.
  * - `{session, failed: {url, error}}`: the viewer's page could not be loaded (nothing listens at
  *   a URL, a server refuses to be framed): the viewer shows Mindal's error panel until its next load.
- * - `{session, focused: true}`: a mouse press gave the viewer's frame the keyboard focus. A press
+ * - `{session, focused: true}`: a mouse press gave the viewer's frame the keyboard focus, or a
+ *   key came to it while another session is selected (its page's script took the focus). A press
  *   in a viewer's frame sends the page no `mousedown`, and when the focus goes from one viewer's
- *   frame straight into another's no `blur` either: the page selects the viewer's pane.
+ *   frame straight into another's no `blur` either: the page selects the viewer's pane, or takes
+ *   the keyboard back from a hidden one.
  */
 export type ViewerMessage =
   | { session: SessionId; url: string }

@@ -16,8 +16,13 @@
 // to `shell.openExternal` (replaced in main), a page's own navigation or popup opens nothing, also
 // right after a click elsewhere, a local `target="_blank"` link opens in the viewer. A rewrite or a
 // rename over the file updates it; a new terminal theme redraws a linked page where it is; a URL
-// nothing listens on shows Mindal's error panel; copy copies the viewer's selection.
-import { copyFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+// nothing listens on shows Mindal's error panel; copy copies the viewer's selection. A markdown, an
+// HTML and a URL page are where the reader left them after another session was selected: after a
+// quick switch too, at the page's end in a split, and with the file rewritten meanwhile. A hidden
+// page that asks for the focus does not get the keyboard: it stays in the terminal, the search field
+// or the shown viewer that has it. A reloaded page whose picture comes late is at the reader's place,
+// and moves no reader who has scrolled meanwhile.
+import { copyFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -25,12 +30,14 @@ import { pathToFileURL } from 'node:url';
 import { expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import {
+  barText,
   expectTerminalText,
   knownViewer,
   launchApp,
   mac,
   mindal,
   mindalJson,
+  pressShortcut,
   PROMPT_AT_END_WRAPPED,
   readySelectedSession,
   removeTempDir,
@@ -1088,4 +1095,449 @@ test('a viewer keeps the keyboard when the window gets the focus while its page 
     await expect.poll(() => viewerState(window, shell)).toBeNull();
   }
   expect(lost).toEqual([]);
+});
+
+/**
+ * The app with scrollbars that take room, as they always do on Linux and Windows: over them
+ * Chromium does not bring back the position of a page that was taken out of layout, as it does
+ * with macOS's overlay scrollbars.
+ */
+function launchWithScrollbars(): Promise<LaunchedApp> {
+  return launchApp({ args: mac ? ['-AppleShowScrollBars', 'Always'] : [] });
+}
+
+/**
+ * A shown viewer page's scroll position once the window has drawn ten more frames: a page that jumps
+ * late has jumped. The app page counts them: a page without scripts runs no frame callbacks.
+ */
+async function scrollAfterFrames(window: Page, session: string): Promise<number> {
+  const frame = await frameOf(window, session);
+  await expect.poll(() => frame.evaluate(() => document.documentElement.getClientRects().length)).toBeGreaterThan(0);
+  await window.evaluate(async () => {
+    for (let left = 10; left > 0; left--) await new Promise((resolve) => requestAnimationFrame(resolve));
+  });
+  return scrollOf(window, session);
+}
+
+/** Turns the wheel over a session's viewer; the position once the page has come to rest (Linux and Windows glide there). */
+async function wheelDown(window: Page, session: string, by: number): Promise<number> {
+  const box = (await window.locator(`.pane[data-session="${session}"] .viewer-frame`).boundingBox())!;
+  await window.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  let last = await scrollOf(window, session);
+  await window.mouse.wheel(0, by);
+  await expect.poll(() => scrollOf(window, session)).not.toBe(last);
+  await expect
+    .poll(async () => {
+      const before = last;
+      last = await scrollAfterFrames(window, session);
+      return last === before;
+    })
+    .toBe(true);
+  return last;
+}
+
+/** Selects the session called `name` by a click on its row, and waits until `session`'s viewer is shown or hidden by it. */
+async function switchTo(window: Page, name: string, session: string, shown: boolean): Promise<void> {
+  await sessionRow(window, name).click();
+  await expect.poll(async () => (await viewerState(window, session))?.shown).toBe(shown);
+}
+
+/** The selected session, renamed `reader`, and a second one `other` in its workspace. */
+async function readerAndOther(app: LaunchedApp): Promise<{ id: string; workspace: string }> {
+  const id = await readySelectedSession(app);
+  const { workspace } = (await mindalJson<Session[]>(app.dataDir, ['session', 'list'])).find((s) => s.id === id)!;
+  expect((await mindal(app.dataDir, ['session', 'rename', id, 'reader'])).code).toBe(0);
+  expect((await mindal(app.dataDir, ['session', 'new', '--name', 'other', '--workspace', workspace])).code).toBe(0);
+  await expect(sessionRow(app.window, 'reader')).toBeVisible();
+  await expect(sessionRow(app.window, 'other')).toBeVisible();
+  return { id, workspace };
+}
+
+test('a page is where the reader left it after another session was selected: markdown, HTML with and without --js, a URL', async () => {
+  launched = await launchWithScrollbars();
+  const { window, dataDir } = launched;
+  const { id } = await readerAndOther(launched);
+  const dir = folder();
+  writeFiles(dir, { 'long.md': longPage('md', 'Markdown'), 'long.html': longPage('html', 'HTML') });
+  server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(longPage('html', 'Served'));
+  });
+  await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+  const cases = [
+    { page: 'markdown', open: [join(dir, 'long.md')], title: 'Markdown' },
+    { page: 'HTML', open: [join(dir, 'long.html')], title: 'HTML' },
+    { page: 'HTML --js', open: [join(dir, 'long.html'), '--js'], title: 'HTML' },
+    { page: 'URL', open: [`http://127.0.0.1:${(server.address() as AddressInfo).port}/`], title: 'Served' },
+  ];
+  const left: Record<string, number> = {};
+  const found: Record<string, number> = {};
+  for (const { page, open, title } of cases) {
+    const [target, ...more] = open;
+    await viewOpen(dataDir, id, target!, more);
+    await expect.poll(async () => (await viewerState(window, id))?.sandbox.includes('allow-scripts')).toBe(page === 'HTML --js' || page === 'URL');
+    await expect(viewerFrame(window, id).locator('h1')).toHaveText(title);
+
+    left[page] = await wheelDown(window, id, 1500);
+    expect(left[page]).toBeGreaterThan(1000);
+    await switchTo(window, 'other', id, false);
+    await switchTo(window, 'reader', id, true);
+    found[page] = await scrollAfterFrames(window, id);
+    if (page === 'markdown') await screenshot(window, 'viewer-place-kept');
+
+    // There and back at once, from a place of its own.
+    const quick = `${page}, quick switch`;
+    left[quick] = await wheelDown(window, id, 700);
+    await sessionRow(window, 'other').click();
+    await switchTo(window, 'reader', id, true);
+    found[quick] = await scrollAfterFrames(window, id);
+
+    expect((await mindal(dataDir, ['view', 'close', id])).code).toBe(0);
+    await expect.poll(() => viewerState(window, id)).toBeNull();
+  }
+  // All the pages together: a failure names every one that has moved.
+  expect(found).toEqual(left);
+});
+
+test('a page at its very end in a pane of a split is at its end after another session was selected', async () => {
+  launched = await launchWithScrollbars();
+  const { window, dataDir } = launched;
+  const { id, workspace } = await readerAndOther(launched);
+  // On the right: the pane on the left is hidden before it, which would widen it.
+  const right = await mindalJson<Session>(dataDir, ['session', 'new', '--workspace', workspace, '--name', 'right', '--split-of', id]);
+  await expect.poll(() => shownPanes(window)).toEqual([id, right.id]);
+  // The bar's row is there only while the pane is shown, and the paragraphs wrap at the pane's
+  // width: a hidden page of another height or width would end elsewhere.
+  expect((await mindal(dataDir, ['bar', 'set', right.id, '--items', JSON.stringify([{ type: 'text', text: 'a bar' }])])).code).toBe(0);
+  await expect.poll(() => barText(window, right.id)).toBe('a bar');
+  const dir = folder();
+  const paragraph = 'A paragraph long enough to take several lines in a pane that has half of the window. '.repeat(4);
+  writeFiles(dir, { 'report.md': ['# Report', ...Array.from({ length: 60 }, (_, i) => `${i}. ${paragraph}`)].join('\n\n') });
+  await viewOpen(dataDir, right.id, join(dir, 'report.md'));
+  await expect(viewerFrame(window, right.id).locator('h1')).toHaveText('Report');
+
+  const atEnd = await wheelDown(window, right.id, 100_000);
+  const below = async (): Promise<number> =>
+    (await frameOf(window, right.id)).evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY);
+  expect(Math.abs(await below())).toBeLessThanOrEqual(1);
+  await switchTo(window, 'other', right.id, false);
+  await switchTo(window, 'right', right.id, true);
+  await expect.poll(() => shownPanes(window)).toEqual([id, right.id]);
+  expect(await scrollAfterFrames(window, right.id)).toBe(atEnd);
+  expect(Math.abs(await below())).toBeLessThanOrEqual(1);
+});
+
+test('a markdown file rewritten while its session is hidden shows its new text at the reader’s place', async () => {
+  launched = await launchWithScrollbars();
+  const { window, dataDir } = launched;
+  const { id } = await readerAndOther(launched);
+  const dir = folder();
+  const file = join(dir, 'report.md');
+  writeFileSync(file, longPage('md', 'First'));
+  await viewOpen(dataDir, id, file);
+  const heading = viewerFrame(window, id).locator('h1');
+  await expect(heading).toHaveText('First');
+  const left = await wheelDown(window, id, 1500);
+  expect(left).toBeGreaterThan(1000);
+
+  await switchTo(window, 'other', id, false);
+  replaceFile(file, longPage('md', 'Second'));
+  await expect(heading).toHaveText('Second');
+  await switchTo(window, 'reader', id, true);
+  await expect(heading).toHaveText('Second');
+  // The place is set after the reload: it may come a moment after the text.
+  await expect.poll(() => scrollAfterFrames(window, id)).toBe(left);
+});
+
+test('a text file opened over a hidden page is out of layout until its session is shown', async () => {
+  launched = await launchWithScrollbars();
+  const { window, dataDir } = launched;
+  const { id } = await readerAndOther(launched);
+  const dir = folder();
+  writeFiles(dir, { 'long.md': longPage('md', 'Long'), 'main.ts': 'const first = 1;\n' });
+  await viewOpen(dataDir, id, join(dir, 'long.md'));
+  await expect(viewerFrame(window, id).locator('h1')).toHaveText('Long');
+  const laidOut = async (): Promise<boolean> => (await frameOf(window, id)).evaluate(() => document.documentElement.getClientRects().length > 0);
+  await switchTo(window, 'other', id, false);
+  expect(await laidOut()).toBe(true);
+
+  await viewOpen(dataDir, id, join(dir, 'main.ts'));
+  await expect.poll(async () => (await viewerState(window, id))?.label).toBe('main.ts');
+  await expect.poll(laidOut).toBe(false);
+  const pane = (await window.locator('#terminal-area').boundingBox())!;
+  await switchTo(window, 'reader', id, true);
+  await expect(viewerFrame(window, id).locator('.row .code')).toHaveText('const first = 1;');
+  expect((await window.locator(`.pane[data-session="${id}"] .viewer`).boundingBox())!.width).toBe(pane.width);
+});
+
+test('a click into a page leaves the keyboard to the session selected after it', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const { id } = await readerAndOther(launched);
+  const dir = folder();
+  writeFiles(dir, { 'long.md': longPage('md', 'Long') });
+  await viewOpen(dataDir, id, join(dir, 'long.md'));
+  await expect(viewerFrame(window, id).locator('h1')).toHaveText('Long');
+  const switches = {
+    row: () => sessionRow(window, 'other').click(),
+    key: () => sendKey(app, NEXT_SESSION),
+  };
+  for (const [by, switchAway] of Object.entries(switches)) {
+    await viewerFrame(window, id).locator('p').first().click();
+    await expect.poll(() => frameFocused(app)).toBe(true);
+    await switchAway();
+    await expect.poll(async () => (await viewerState(window, id))?.shown).toBe(false);
+    await expect.poll(() => frameFocused(app)).toBe(false);
+    const other = (await selectedSession(window))!;
+    await typeCommand(launched, `echo typed-after-${by}`);
+    await expectTerminalText(window, other, new RegExp(`\\ntyped-after-${by}`));
+    await switchTo(window, 'reader', id, true);
+  }
+});
+
+/** A page with a field that it focuses when it has loaded, and again whenever a test sets `ask`; `lost` counts the times the page lost the keyboard, `keys` holds the keys it got. */
+function askingPage(title: string): string {
+  return `<!doctype html><title>${title}</title><h1>${title}</h1><input id="field"><script>
+    var ask = false, lost = 0, keys = '';
+    const field = document.getElementById('field');
+    addEventListener('blur', () => lost++);
+    addEventListener('keydown', (event) => (keys += event.key));
+    addEventListener('load', () => field.focus());
+    setInterval(() => { if (ask) { ask = false; field.focus(); } }, 20);
+  </script>`;
+}
+
+test('a hidden page that asks for the focus leaves the keyboard where the user types', async () => {
+  launched = await launchApp();
+  const { app, window, dataDir } = launched;
+  const { id } = await readerAndOther(launched);
+  const dir = folder();
+  const file = join(dir, 'asking.html');
+  writeFileSync(file, askingPage('First'));
+  await viewOpen(dataDir, id, file, ['--js']);
+  const page = viewerFrame(window, id);
+  await expect(page.locator('h1')).toHaveText('First');
+  await switchTo(window, 'other', id, false);
+  const other = (await selectedSession(window))!;
+  const hidden = (): Promise<Frame> => frameOf(window, id);
+  const lost = async (): Promise<number> => (await hidden()).evaluate(() => (globalThis as unknown as { lost: number }).lost);
+  /** The hidden page asks for the focus by its timer; done when it has had the keyboard and lost it. */
+  const ask = async (): Promise<void> => {
+    const before = await lost();
+    await (await hidden()).evaluate(() => ((globalThis as unknown as { ask: boolean }).ask = true));
+    await expect.poll(lost).toBeGreaterThan(before);
+  };
+  /** Shows the page and hides it again: once it has taken the keyboard it is out of layout and cannot ask. */
+  const hideAgain = async (): Promise<void> => {
+    await switchTo(window, 'reader', id, true);
+    await switchTo(window, 'other', id, false);
+    await expect.poll(async () => (await hidden()).evaluate(() => document.hasFocus())).toBe(false);
+    await expect.poll(() => terminalFocused(window, other)).toBe(true);
+  };
+  const stolen = (): Promise<string> => page.locator('#field').inputValue();
+
+  // From the terminal, by the page's timer and at its load after its file was rewritten.
+  await expect.poll(() => terminalFocused(window, other)).toBe(true);
+  await ask();
+  await expect.poll(() => terminalFocused(window, other)).toBe(true);
+  await typeCommand(launched, 'echo typed-over-a-timer');
+  await expectTerminalText(window, other, /\ntyped-over-a-timer/);
+  await hideAgain();
+  replaceFile(file, askingPage('Second'));
+  await expect(page.locator('h1')).toHaveText('Second');
+  await expect.poll(lost).toBeGreaterThan(0);
+  await expect.poll(() => terminalFocused(window, other)).toBe(true);
+  await typeCommand(launched, 'echo typed-over-a-load');
+  await expectTerminalText(window, other, /\ntyped-over-a-load/);
+  expect(await selectedSession(window)).toBe(other);
+
+  // From a text field of the window: the search.
+  await hideAgain();
+  await pressShortcut(window, 'Meta+Shift+F', 'Control+Shift+F');
+  await window.keyboard.type('find ');
+  await ask();
+  await window.keyboard.type('me');
+  await expect(window.locator('input:focus')).toHaveValue('find me');
+  await window.keyboard.press('Escape');
+
+  await hideAgain();
+  // From a shown viewer's page, which the window hears nothing of: the next key shows it.
+  writeFileSync(join(dir, 'form.html'), askingPage('Form'));
+  await viewOpen(dataDir, other, join(dir, 'form.html'), ['--js']);
+  // No click: main watches the focus closely for a second after a press, and here none came.
+  await expect.poll(() => viewerFrame(window, other).locator('#field').evaluate((field) => document.hasFocus() && document.activeElement === field)).toBe(true);
+  await window.keyboard.type('one ');
+  await expect(viewerFrame(window, other).locator('#field')).toHaveValue('one ');
+  const before = await lost();
+  await (await hidden()).evaluate(() => ((globalThis as unknown as { ask: boolean }).ask = true));
+  await expect.poll(async () => (await hidden()).evaluate(() => document.hasFocus())).toBe(true);
+  await sendKey(app, { keyCode: 'Shift', modifiers: [] });
+  await expect.poll(lost).toBeGreaterThan(before);
+  // The page has the keys again; the caret in its field went with the focus (Chromium's own rule).
+  await expect.poll(() => viewerFrame(window, other).locator('html').evaluate(() => document.hasFocus())).toBe(true);
+  await window.keyboard.type('two');
+  await expect.poll(async () => (await frameOf(window, other)).evaluate(() => (globalThis as unknown as { keys: string }).keys)).toBe('one two');
+  expect(await selectedSession(window)).toBe(other);
+  expect(await stolen()).toBe('');
+});
+
+test('a hidden page that asks for the focus again whenever it loses it has the keyboard once at most', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const { id } = await readerAndOther(launched);
+  const dir = folder();
+  const script = `var lost = 0;
+    const field = document.getElementById('field');
+    addEventListener('blur', () => { lost++; setTimeout(() => field.focus(), 0); });`;
+  writeFiles(dir, { 'stubborn.html': `<!doctype html><title>Stubborn</title><h1>Stubborn</h1><input id="field"><script>${script}</script>` });
+  await viewOpen(dataDir, id, join(dir, 'stubborn.html'), ['--js']);
+  await expect(viewerFrame(window, id).locator('h1')).toHaveText('Stubborn');
+  await expect.poll(async () => (await viewerState(window, id))?.focused).toBe(true);
+  await viewerFrame(window, id).locator('#field').click();
+  await switchTo(window, 'other', id, false);
+  const other = (await selectedSession(window))!;
+  const frame = await frameOf(window, id);
+  const lost = (): Promise<number> => frame.evaluate(() => (globalThis as unknown as { lost: number }).lost);
+  // By the switch, then by the window, which takes the keyboard back.
+  await expect.poll(lost).toBe(2);
+  await expect.poll(() => terminalFocused(window, other)).toBe(true);
+  const text = 'every-key-of-this-long-line-arrives-in-the-terminal';
+  await window.keyboard.type(`echo ${text}`, { delay: 20 });
+  await window.keyboard.press('Enter');
+  await expectTerminalText(window, other, new RegExp(`\\n${text}`));
+  expect(await lost()).toBe(2);
+  expect(await viewerFrame(window, id).locator('#field').inputValue()).toBe('');
+});
+
+test('a hidden page larger than the window by now does not scroll the window', async () => {
+  launched = await launchWithScrollbars();
+  const { app, window, dataDir } = launched;
+  const { id } = await readerAndOther(launched);
+  const dir = folder();
+  writeFiles(dir, { 'long.html': longPage('html', 'Long') });
+  await viewOpen(dataDir, id, join(dir, 'long.html'), ['--js']);
+  await expect(viewerFrame(window, id).locator('h1')).toHaveText('Long');
+  await switchTo(window, 'other', id, false);
+  const other = (await selectedSession(window))!;
+  const height = await window.evaluate(() => innerHeight);
+  await app.evaluate(({ BrowserWindow }) => {
+    const main = BrowserWindow.getAllWindows()[0]!;
+    main.setSize(main.getSize()[0]!, 450);
+  });
+  await expect.poll(() => window.evaluate(() => innerHeight)).toBeLessThan(height - 200);
+  const places = async (): Promise<unknown> => [await window.locator('#titlebar').boundingBox(), await window.locator(`.pane[data-session="${other}"] .terminal-view`).boundingBox()];
+  await scrollAfterFrames(window, id);
+  const before = await places();
+  await (await frameOf(window, id)).evaluate(() => document.querySelector('p:last-of-type')!.scrollIntoView());
+  await expect.poll(() => scrollOf(window, id)).toBeGreaterThan(1000);
+  // The app's page hears of the page's scroll from another process: frames later, it has.
+  await scrollAfterFrames(window, id);
+  expect(await places()).toEqual(before);
+});
+
+/** Serves a picture that it holds back after `hold`; `releaseFirst` sends the one held longest, `release` all, and holds no more. */
+async function pictureServer(): Promise<{ url: string; hold(): void; releaseFirst(): void; release(): void; held(): number }> {
+  const bytes = readFileSync(join(repoRoot, 'resources', 'icon.png'));
+  let waiting: (() => void)[] | null = null;
+  server = createServer((_request, response) => {
+    const send = (): void => void response.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }).end(bytes);
+    if (waiting) waiting.push(send);
+    else send();
+  });
+  await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    hold: () => (waiting = []),
+    releaseFirst: () => waiting?.shift()?.(),
+    release: () => {
+      const held = waiting ?? [];
+      waiting = null;
+      for (const send of held) send();
+    },
+    held: () => waiting?.length ?? 0,
+  };
+}
+
+/** The first paragraph in view of a session's viewer page and where its top is. */
+async function topParagraph(window: Page, session: string): Promise<{ text: string; top: number }> {
+  return (await frameOf(window, session)).evaluate(() => {
+    const first = [...document.querySelectorAll('p')].find((p) => p.getBoundingClientRect().bottom > 0)!;
+    return { text: first.textContent!, top: Math.round(first.getBoundingClientRect().top) };
+  });
+}
+
+/** A long markdown page with two pictures under its heading. */
+function pageWithPictures(title: string, url: string): string {
+  return longPage('md', title).replace('\n\n', `\n\n![picture](${url}/${title}-1.png)\n\n![picture](${url}/${title}-2.png)\n\n`);
+}
+
+/** Whether a session's viewer page has loaded, with its pictures. */
+async function pageLoaded(window: Page, session: string): Promise<boolean> {
+  return (await frameOf(window, session)).evaluate(() => document.readyState === 'complete');
+}
+
+/** A page with pictures, scrolled to below them, then hidden; the reader's place in it. */
+async function hiddenBelowPictures(app: LaunchedApp, url: string): Promise<{ id: string; file: string; left: number; paragraph: { text: string; top: number } }> {
+  const { id } = await readerAndOther(app);
+  const file = join(folder(), 'report.md');
+  writeFileSync(file, pageWithPictures('First', url));
+  await viewOpen(app.dataDir, id, file);
+  await expect(viewerFrame(app.window, id).locator('h1')).toHaveText('First');
+  await expect.poll(() => pageLoaded(app.window, id)).toBe(true);
+  const left = await wheelDown(app.window, id, 3000);
+  const paragraph = await topParagraph(app.window, id);
+  expect(paragraph.text).toMatch(/^Paragraph \d+/);
+  await switchTo(app.window, 'other', id, false);
+  return { id, file, left, paragraph };
+}
+
+test('a reader who scrolls on in a reloaded page is not moved when its slow pictures come', async () => {
+  const pictures = await pictureServer();
+  launched = await launchWithScrollbars();
+  const { window } = launched;
+  const { id, file, left } = await hiddenBelowPictures(launched, pictures.url);
+  pictures.hold();
+  replaceFile(file, pageWithPictures('Second', pictures.url));
+  await expect(viewerFrame(window, id).locator('h1')).toHaveText('Second');
+  await expect.poll(() => pictures.held()).toBe(2);
+  await switchTo(window, 'reader', id, true);
+  await expect.poll(() => scrollAfterFrames(window, id)).toBe(left);
+
+  await wheelDown(window, id, 600);
+  const paragraph = await topParagraph(window, id);
+  expect(await pageLoaded(window, id)).toBe(false);
+  pictures.release();
+  await expect.poll(() => pageLoaded(window, id)).toBe(true);
+  await scrollAfterFrames(window, id);
+  expect(await topParagraph(window, id)).toEqual(paragraph);
+});
+
+test('a reader who does nothing is at their place once the slow pictures above it have come, also when the file changes meanwhile', async () => {
+  const pictures = await pictureServer();
+  launched = await launchWithScrollbars();
+  const { window } = launched;
+  const { id, file, left, paragraph } = await hiddenBelowPictures(launched, pictures.url);
+  // Each rewrite but the first comes while the page still waits for a picture, and the one that has
+  // come has moved the page.
+  for (const title of ['Second', 'Third', 'Fourth']) {
+    pictures.hold();
+    replaceFile(file, pageWithPictures(title, pictures.url));
+    await expect(viewerFrame(window, id).locator('h1')).toHaveText(title);
+    await expect.poll(() => scrollOf(window, id)).toBe(left);
+    await expect.poll(() => pictures.held()).toBe(2);
+    if (title === 'Fourth') break;
+    pictures.releaseFirst();
+    await expect.poll(() => scrollOf(window, id)).toBeGreaterThan(left + 100);
+  }
+  await switchTo(window, 'reader', id, true);
+  expect(await scrollAfterFrames(window, id)).toBe(left);
+  expect(await pageLoaded(window, id)).toBe(false);
+  // A modifier key alone is no input: it may begin a shortcut of the app's.
+  await viewerFrame(window, id).locator('html').press('Shift');
+  // Without the pictures the place is at another paragraph.
+  expect((await topParagraph(window, id)).text).not.toBe(paragraph.text);
+  pictures.release();
+  await expect.poll(() => pageLoaded(window, id)).toBe(true);
+  await expect.poll(() => scrollAfterFrames(window, id)).toBe(left);
+  expect(await topParagraph(window, id)).toEqual(paragraph);
 });

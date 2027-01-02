@@ -568,7 +568,8 @@ api.onOutput((message) => terminals.receive(message));
 api.onCommand(runCommand);
 api.onClaudeSearch((message) => claudeSearch.receive(message));
 // A viewer frame's local `target="_blank"` link (its own page), its page that failed to load, or
-// its frame that a mouse press gave the keyboard focus (its pane is selected).
+// its frame that has the keyboard focus by a mouse press, or got a key while another session is
+// selected: its pane is selected, or, when that is hidden, the keyboard is taken back.
 api.onViewer((message) => {
   if ('focused' in message) terminals.viewerFocused(message.session);
   else if ('url' in message) terminals.navigateViewer(message.session, message.url);

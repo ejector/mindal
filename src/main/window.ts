@@ -46,6 +46,8 @@ export interface MainWindowOptions {
   viewerSession: (url: string) => string | null;
   /** Whether the window's page shows a split now (`app.splitShown`): the pane keys off macOS. */
   splitShown: () => boolean;
+  /** The selected session, as the window's page last reported it (`app.viewState`). */
+  selectedSession: () => string | null;
 }
 
 /**
@@ -135,13 +137,11 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   // the page which session's viewer frame took it: a press in a viewer's frame sends the page no
   // `mousedown` (a press there gives `before-mouse-event` the frame's own coordinates, so the point
   // cannot tell the frame either).
-  const focusWatch = new FrameFocusWatch(
-    () => (contents.isDestroyed() ? null : viewerFrameOf(contents.focusedFrame)),
-    (frame) => {
-      const session = sessions.session(frame);
-      if (session !== null) sendViewer({ session, focused: true });
-    },
-  );
+  const focusedViewerFrame = (): number | null => (contents.isDestroyed() ? null : viewerFrameOf(contents.focusedFrame));
+  const focusWatch = new FrameFocusWatch(focusedViewerFrame, (frame) => {
+    const session = sessions.session(frame);
+    if (session !== null) sendViewer({ session, focused: true });
+  });
   contents.once('destroyed', () => focusWatch.stop());
   contents.on('before-mouse-event', (_event, mouse) => {
     if (mouse.type === 'mouseDown' || mouse.type === 'mouseUp') externalOpens.input(Date.now());
@@ -271,7 +271,15 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   // menu's roles act on the focused frame (copy copies the viewer's selection).
   contents.on('before-input-event', (event, input) => {
     if (!viewerFocused(contents)) return;
-    if (input.type === 'keyDown' || input.type === 'rawKeyDown') externalOpens.input(Date.now());
+    if (input.type === 'keyDown' || input.type === 'rawKeyDown') {
+      externalOpens.input(Date.now());
+      // A page's script can take the keyboard too, from a hidden pane as well. From another viewer's
+      // page it goes there without any event, here or in the app's page: the first key shows it. The
+      // app's page takes the keyboard back, or selects the viewer's pane when that is shown.
+      const frame = focusedViewerFrame();
+      const session = frame === null ? null : sessions.session(frame);
+      if (session !== null && session !== options.selectedSession()) sendViewer({ session, focused: true });
+    }
     const command = shortcutForInput(input, process.platform, options.splitShown());
     if (!command) return;
     event.preventDefault();
