@@ -14,6 +14,21 @@ export const screenshotDir = join(repoRoot, 'test-results', 'screenshots');
 export const windows = process.platform === 'win32';
 export const mac = process.platform === 'darwin';
 
+/**
+ * On a developer's Mac the app's windows are invisible and never take the focus
+ * (`background-windows.cjs`), so a run does not disturb the user. CI and
+ * `MINDAL_TEST_SHOW_WINDOWS=1` use real windows.
+ */
+export const hiddenWindows = mac && !process.env.CI && process.env.MINDAL_TEST_SHOW_WINDOWS !== '1';
+/** Why a test of the system's own focus or of full screen skips itself (`test.skip(hiddenWindows, …)`). */
+export const NEEDS_REAL_WINDOWS = 'takes the focus or the screen: runs in CI and with MINDAL_TEST_SHOW_WINDOWS=1';
+
+/**
+ * Electron's arguments that start the built app. Everything in the tests that starts it uses them,
+ * with Playwright or without: a plain `repoRoot` would show a window.
+ */
+export const APP_ARGS = [...(hiddenWindows ? ['-r', join(__dirname, 'background-windows.cjs')] : []), repoRoot];
+
 /** New Session and Split Session as Playwright presses them. */
 export const NEW_SESSION_KEY = mac ? 'Meta+T' : 'Control+Shift+T';
 export const SPLIT_KEY = mac ? 'Meta+Backslash' : 'Control+Shift+Digit5';
@@ -139,7 +154,7 @@ export async function launchApp(options: { dataDir?: string; env?: Record<string
   };
   let app: ElectronApplication;
   try {
-    app = await electron.launch({ args: [repoRoot, ...(options.args ?? [])], env: isolatedEnv(dataDir, options.env) });
+    app = await electron.launch({ args: [...APP_ARGS, ...(options.args ?? [])], env: isolatedEnv(dataDir, options.env) });
   } catch (error) {
     removeDataDir();
     throw error;

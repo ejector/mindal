@@ -12,12 +12,14 @@ import type { ClaudeSearchUpdate, Session, Workspace } from '../../src/core/prot
 import { CLAUDE_SEARCH_CHANNEL } from '../../src/preload/messages';
 import { claudeEnv } from '../test-env';
 import {
+  hiddenWindows,
   expectTerminalText,
   launchApp,
   literal,
   mac,
   mindal,
   mindalJson,
+  NEEDS_REAL_WINDOWS,
   pressShortcut,
   PROMPT_AT_END,
   readySelectedSession,
@@ -594,6 +596,7 @@ test('opened from a viewer’s page it takes the keyboard and keeps it; Escape g
 });
 
 test('stays open while another window has the focus, and has the keyboard when the window comes back', async () => {
+  test.skip(hiddenWindows, NEEDS_REAL_WINDOWS);
   const { app, window } = await prepare();
   const shell = (await selectedSession(window))!;
   type Scope = typeof globalThis & { mindalTestMain: Electron.BrowserWindow; mindalTestOther: Electron.BrowserWindow };

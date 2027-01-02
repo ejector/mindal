@@ -30,6 +30,7 @@ import { pathToFileURL } from 'node:url';
 import { expect, test, type ElectronApplication, type Frame, type Page } from '@playwright/test';
 import type { Session } from '../../src/core/protocol';
 import {
+  hiddenWindows,
   barText,
   expectTerminalText,
   knownViewer,
@@ -37,6 +38,7 @@ import {
   mac,
   mindal,
   mindalJson,
+  NEEDS_REAL_WINDOWS,
   pressShortcut,
   PROMPT_AT_END_WRAPPED,
   readySelectedSession,
@@ -866,6 +868,7 @@ test('a URL nothing listens on, one that refuses to be framed, or one redirected
 });
 
 test('the shown session is marked seen when the window comes back to the front while its viewer has the keyboard', async () => {
+  test.skip(hiddenWindows, NEEDS_REAL_WINDOWS);
   launched = await launchApp();
   const { app, window, dataDir } = launched;
   const shell = await readySelectedSession(launched);
@@ -1015,6 +1018,7 @@ test('keeps the scroll position when its file changes: markdown rewritten, HTML 
 });
 
 test('a viewer opened while another window has the focus has the keyboard once the window comes back', async () => {
+  test.skip(hiddenWindows, NEEDS_REAL_WINDOWS);
   launched = await launchApp();
   const { app, window, dataDir } = launched;
   const shell = await readySelectedSession(launched);
@@ -1050,6 +1054,7 @@ test('a viewer opened while another window has the focus has the keyboard once t
 });
 
 test('a viewer keeps the keyboard when the window gets the focus while its page loads', async () => {
+  test.skip(hiddenWindows, NEEDS_REAL_WINDOWS);
   launched = await launchApp();
   const { app, window } = launched;
   const shell = await readySelectedSession(launched);
