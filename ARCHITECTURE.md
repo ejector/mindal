@@ -1588,8 +1588,11 @@ SIGTERM/SIGINT/SIGHUP shuts the core down and exits 0.
   scrollbars take no room; it draws no frames and takes no clicks. `TerminalArea.show()` tells every
   leaving viewer before it hides the first pane, which would widen the others. A text page, a diff
   page, and a viewer opened while its pane is hidden are out of layout (`display: none`) until the
-  pane is shown. A hidden page's script can still ask for the focus and Chromium gives it: the window
-  takes the keyboard back (`TerminalArea.takeKeyboardBack`, at its `blur` or main's `{session,
+  pane is shown. `#terminal-area` has `overflow: clip`: in a window made smaller meanwhile the hidden
+  page sticks out of it, and its `scrollIntoView()` would otherwise scroll the app's `body`. A hidden
+  page's script can still ask for the focus and Chromium gives it: the window takes the page out of
+  layout (`ViewerView.stopKeeping`; its fields take no focus there, and it may lose its place), takes
+  the keyboard back (`TerminalArea.takeKeyboardBack`, at its `blur` or main's `{session,
   focused: true}`) and gives it to the element that had it, what is left around it, or the focused
   pane; a shown viewer's page that had it gets the keys back, but not the caret in a field of its own.
   Close Session (`runCommand

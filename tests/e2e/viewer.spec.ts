@@ -1318,12 +1318,20 @@ test('a hidden page that asks for the focus leaves the keyboard where the user t
   await expect(page.locator('h1')).toHaveText('First');
   await switchTo(window, 'other', id, false);
   const other = (await selectedSession(window))!;
-  const lost = async (): Promise<number> => (await frameOf(window, id)).evaluate(() => (globalThis as unknown as { lost: number }).lost);
+  const hidden = (): Promise<Frame> => frameOf(window, id);
+  const lost = async (): Promise<number> => (await hidden()).evaluate(() => (globalThis as unknown as { lost: number }).lost);
   /** The hidden page asks for the focus by its timer; done when it has had the keyboard and lost it. */
   const ask = async (): Promise<void> => {
     const before = await lost();
-    await (await frameOf(window, id)).evaluate(() => ((globalThis as unknown as { ask: boolean }).ask = true));
+    await (await hidden()).evaluate(() => ((globalThis as unknown as { ask: boolean }).ask = true));
     await expect.poll(lost).toBeGreaterThan(before);
+  };
+  /** Shows the page and hides it again: once it has taken the keyboard it is out of layout and cannot ask. */
+  const hideAgain = async (): Promise<void> => {
+    await switchTo(window, 'reader', id, true);
+    await switchTo(window, 'other', id, false);
+    await expect.poll(async () => (await hidden()).evaluate(() => document.hasFocus())).toBe(false);
+    await expect.poll(() => terminalFocused(window, other)).toBe(true);
   };
   const stolen = (): Promise<string> => page.locator('#field').inputValue();
 
@@ -1333,6 +1341,7 @@ test('a hidden page that asks for the focus leaves the keyboard where the user t
   await expect.poll(() => terminalFocused(window, other)).toBe(true);
   await typeCommand(launched, 'echo typed-over-a-timer');
   await expectTerminalText(window, other, /\ntyped-over-a-timer/);
+  await hideAgain();
   replaceFile(file, askingPage('Second'));
   await expect(page.locator('h1')).toHaveText('Second');
   await expect.poll(lost).toBeGreaterThan(0);
@@ -1342,6 +1351,7 @@ test('a hidden page that asks for the focus leaves the keyboard where the user t
   expect(await selectedSession(window)).toBe(other);
 
   // From a text field of the window: the search.
+  await hideAgain();
   await pressShortcut(window, 'Meta+Shift+F', 'Control+Shift+F');
   await window.keyboard.type('find ');
   await ask();
@@ -1349,6 +1359,7 @@ test('a hidden page that asks for the focus leaves the keyboard where the user t
   await expect(window.locator('input:focus')).toHaveValue('find me');
   await window.keyboard.press('Escape');
 
+  await hideAgain();
   // From a shown viewer's page, which the window hears nothing of: the next key shows it.
   writeFileSync(join(dir, 'form.html'), askingPage('Form'));
   await viewOpen(dataDir, other, join(dir, 'form.html'), ['--js']);
@@ -1357,9 +1368,8 @@ test('a hidden page that asks for the focus leaves the keyboard where the user t
   await window.keyboard.type('one ');
   await expect(viewerFrame(window, other).locator('#field')).toHaveValue('one ');
   const before = await lost();
-  const hidden = await frameOf(window, id);
-  await hidden.evaluate(() => ((globalThis as unknown as { ask: boolean }).ask = true));
-  await expect.poll(() => hidden.evaluate(() => document.hasFocus())).toBe(true);
+  await (await hidden()).evaluate(() => ((globalThis as unknown as { ask: boolean }).ask = true));
+  await expect.poll(async () => (await hidden()).evaluate(() => document.hasFocus())).toBe(true);
   await sendKey(app, { keyCode: 'Shift', modifiers: [] });
   await expect.poll(lost).toBeGreaterThan(before);
   // The page has the keys again; the caret in its field went with the focus (Chromium's own rule).
@@ -1368,4 +1378,58 @@ test('a hidden page that asks for the focus leaves the keyboard where the user t
   await expect.poll(async () => (await frameOf(window, other)).evaluate(() => (globalThis as unknown as { keys: string }).keys)).toBe('one two');
   expect(await selectedSession(window)).toBe(other);
   expect(await stolen()).toBe('');
+});
+
+test('a hidden page that asks for the focus again whenever it loses it has the keyboard once at most', async () => {
+  launched = await launchApp();
+  const { window, dataDir } = launched;
+  const { id } = await readerAndOther(launched);
+  const dir = folder();
+  const script = `var lost = 0;
+    const field = document.getElementById('field');
+    addEventListener('blur', () => { lost++; setTimeout(() => field.focus(), 0); });`;
+  writeFiles(dir, { 'stubborn.html': `<!doctype html><title>Stubborn</title><h1>Stubborn</h1><input id="field"><script>${script}</script>` });
+  await viewOpen(dataDir, id, join(dir, 'stubborn.html'), ['--js']);
+  await expect(viewerFrame(window, id).locator('h1')).toHaveText('Stubborn');
+  await expect.poll(async () => (await viewerState(window, id))?.focused).toBe(true);
+  await viewerFrame(window, id).locator('#field').click();
+  await switchTo(window, 'other', id, false);
+  const other = (await selectedSession(window))!;
+  const frame = await frameOf(window, id);
+  const lost = (): Promise<number> => frame.evaluate(() => (globalThis as unknown as { lost: number }).lost);
+  // By the switch, then by the window, which takes the keyboard back.
+  await expect.poll(lost).toBe(2);
+  await expect.poll(() => terminalFocused(window, other)).toBe(true);
+  const text = 'every-key-of-this-long-line-arrives-in-the-terminal';
+  await window.keyboard.type(`echo ${text}`, { delay: 20 });
+  await window.keyboard.press('Enter');
+  await expectTerminalText(window, other, new RegExp(`\\n${text}`));
+  expect(await lost()).toBe(2);
+  expect(await viewerFrame(window, id).locator('#field').inputValue()).toBe('');
+});
+
+test('a hidden page larger than the window by now does not scroll the window', async () => {
+  launched = await launchWithScrollbars();
+  const { app, window, dataDir } = launched;
+  const { id } = await readerAndOther(launched);
+  const dir = folder();
+  writeFiles(dir, { 'long.html': longPage('html', 'Long') });
+  await viewOpen(dataDir, id, join(dir, 'long.html'), ['--js']);
+  await expect(viewerFrame(window, id).locator('h1')).toHaveText('Long');
+  await switchTo(window, 'other', id, false);
+  const other = (await selectedSession(window))!;
+  const height = await window.evaluate(() => innerHeight);
+  await app.evaluate(({ BrowserWindow }) => {
+    const main = BrowserWindow.getAllWindows()[0]!;
+    main.setSize(main.getSize()[0]!, 450);
+  });
+  await expect.poll(() => window.evaluate(() => innerHeight)).toBeLessThan(height - 200);
+  const places = async (): Promise<unknown> => [await window.locator('#titlebar').boundingBox(), await window.locator(`.pane[data-session="${other}"] .terminal-view`).boundingBox()];
+  await scrollAfterFrames(window, id);
+  const before = await places();
+  await (await frameOf(window, id)).evaluate(() => document.querySelector('p:last-of-type')!.scrollIntoView());
+  await expect.poll(() => scrollOf(window, id)).toBeGreaterThan(1000);
+  // The app's page hears of the page's scroll from another process: frames later, it has.
+  await scrollAfterFrames(window, id);
+  expect(await places()).toEqual(before);
 });

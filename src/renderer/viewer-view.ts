@@ -149,8 +149,12 @@ export class ViewerView {
     }
   }
 
-  /** The viewer takes its size from its pane again, and goes out of layout with it. */
-  private stopKeeping(): void {
+  /**
+   * The viewer takes its size from its pane again, and goes out of layout with a hidden one. So does
+   * a hidden page that took the keyboard (`TerminalArea`): out of layout its fields take no focus. It
+   * may lose its place.
+   */
+  stopKeeping(): void {
     this.element.classList.remove('kept');
     this.element.style.width = '';
     this.element.style.height = '';

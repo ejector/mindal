@@ -687,8 +687,11 @@ body.sidebar-resizing * {
   flex-direction: column;
 }
 
-/* The panes shown side by side, left to right (CSS order), with a divider between neighbours. */
+/* The panes shown side by side, left to right (CSS order), with a divider between neighbours. A
+   hidden page that stays laid out may be larger than the area by now (the window made smaller): it is
+   clipped, and not by `hidden`, or the page's `scrollIntoView()` would scroll the area or the body. */
 #terminal-area {
+  overflow: clip;
   flex: 1;
   min-width: 0;
   min-height: 0;

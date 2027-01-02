@@ -500,7 +500,10 @@ export class TerminalArea {
   /** The font, size and theme every view takes (new views too). */
   private look: TerminalLook = DEFAULT_LOOK;
   private readonly modifier = new LinkModifier();
-  /** What last lost the keyboard focus in this page: the element and those around it, innermost first. */
+  /**
+   * What last lost the keyboard focus in this page: the element and those around it, innermost
+   * first. Empty while a shown viewer's page has the focus.
+   */
   private lastFocused: EventTarget[] = [];
   private readonly empty: HTMLDivElement;
   /** Refits the shown terminals once per frame after a size change. */
@@ -816,23 +819,27 @@ export class TerminalArea {
         const active = document.activeElement;
         for (const pane of this.panes.values()) {
           if (!pane.viewer?.isFrame(active)) continue;
-          if (pane.shown) this.options.activate(pane.view.session);
-          else this.takeKeyboardBack();
+          if (pane.shown) {
+            this.lastFocused = [];
+            this.options.activate(pane.view.session);
+          } else this.takeKeyboardBack(pane);
         }
       }, 0);
     });
   }
 
   /**
-   * Takes the keyboard back from a hidden viewer's page, whose script asked for the focus: to the
+   * Takes the keyboard back from a hidden pane's page, whose script asked for the focus, and takes
+   * the page out of layout: a field of it could take the focus again at once, and go on doing so
+   * (`window.focus()` still can; Chromium has no way to refuse it). The focus goes to the
    * element that had it (a terminal, a text field), or what is left around it (the sidebar's list,
-   * when a rename ended by losing the focus), else to the focused pane. So it goes when a shown
-   * viewer's page had it: its frame is still the active element then.
+   * when a rename ended by losing the focus), else to the focused pane, as when a shown viewer's
+   * page had it.
    */
-  private takeKeyboardBack(): void {
-    const hadIt = this.shownPanes().some((pane) => pane.viewer?.isFrame(document.activeElement)) ? [] : this.lastFocused;
+  private takeKeyboardBack(pane: Pane): void {
+    pane.viewer?.stopKeeping();
     window.focus();
-    for (const element of hadIt) {
+    for (const element of this.lastFocused) {
       if (element === document.body) break;
       if (!(element instanceof HTMLElement)) continue;
       element.focus();
@@ -852,7 +859,7 @@ export class TerminalArea {
     const pane = this.panes.get(session);
     if (!pane?.viewer) return;
     if (pane.shown) this.options.activate(session);
-    else if (document.activeElement instanceof HTMLIFrameElement) this.takeKeyboardBack();
+    else if (document.activeElement instanceof HTMLIFrameElement) this.takeKeyboardBack(pane);
   }
 
   /** Shows one of a viewer's own pages in it (`VIEWER_CHANNEL`: a local `target="_blank"` link). */
