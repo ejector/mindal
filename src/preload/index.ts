@@ -6,6 +6,7 @@ import { COMMAND_CHANNEL, isAppCommand, type AppCommand } from './commands';
 import {
   ACK_CHANNEL,
   BADGE_CHANNEL,
+  CLAUDE_SEARCH_CHANNEL,
   EVENT_CHANNEL,
   INVOKE_CHANNEL,
   OUTPUT_CHANNEL,
@@ -15,6 +16,7 @@ import {
   viewerMessage,
   WINDOW_STATE_CHANNEL,
   type BadgeMessage,
+  type ClaudeSearchMessage,
   type InvokeReply,
   type OutputMessage,
   type SelectMessage,
@@ -68,6 +70,10 @@ const api: MindalApi = {
     listen<ViewerMessage>(VIEWER_CHANNEL, (message) => {
       const checked = viewerMessage(message);
       if (checked) listener(checked);
+    }),
+  onClaudeSearch: (listener) =>
+    listen<ClaudeSearchMessage>(CLAUDE_SEARCH_CHANNEL, (message) => {
+      if (message && typeof message === 'object' && typeof message.search === 'number') listener(message);
     }),
   ack(session, chars) {
     ipcRenderer.send(ACK_CHANNEL, session, chars);

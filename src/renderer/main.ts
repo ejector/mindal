@@ -16,6 +16,7 @@ import {
 } from '../preload/messages';
 import { settingsMessage, settingsProperties, TerminalZoom } from './app-settings';
 import { drawBadge } from './badge-image';
+import { ClaudeSearchView, type ClaudeSearchDebug } from './claude-search-view';
 import { showPopupMenu } from './popup-menu';
 import { nextAttention, sessionByNumber, shouldMarkSeen, stepSession } from './navigation';
 import { commandFor } from './shortcuts';
@@ -379,6 +380,24 @@ async function openClaude(method: string, args: Record<string, unknown>): Promis
   actions.selectSession(session);
 }
 
+/** Search Claude Conversations…: over the window, its field keeps the keyboard while it is open. */
+const claudeSearch = new ClaudeSearchView(terminalElement, {
+  search: (request) => {
+    api.invoke('app.searchClaude', { ...request }).catch(() => claudeSearch.receive({ search: request.search, failed: true }));
+  },
+  async open(claude) {
+    const opened = await run<{ session: SessionId }>('app.openClaude', { claude, workspace: state.selectedWorkspace });
+    if (!opened) return null;
+    await whenKnown(opened.session);
+    return opened.session;
+  },
+  opened(session) {
+    actions.reveal(session);
+    actions.selectSession(session);
+  },
+  focusTerminal: () => terminals.focus(),
+});
+
 const sidebar = new Sidebar(
   sidebarElement,
   state,
@@ -426,8 +445,8 @@ state.onChange(() => {
   for (const id of ids) terminals.setViewer(id, state.session(id)?.viewer ?? null);
   // The selected session's split side by side (or the session alone), the selected session's
   // pane focused. A newly focused pane takes the keyboard, unless the user is working in the
-  // sidebar.
-  if (terminals.show(state.panes(), state.selected) && !sidebar.hasFocus()) terminals.focus();
+  // sidebar or in the search.
+  if (terminals.show(state.panes(), state.selected) && !sidebar.hasFocus() && !claudeSearch.isOpen) terminals.focus();
   markShownSeen(false);
   reportView();
   reportSplitShown();
@@ -474,6 +493,11 @@ function runCommand(command: AppCommand): void {
       void actions.newSession();
       break;
     case 'session.close': {
+      // The open search is what the key closes, and nothing under it.
+      if (claudeSearch.isOpen) {
+        claudeSearch.close();
+        break;
+      }
       // The focused pane's viewer goes first, as agterm's ⌘W closes an overlay.
       const viewer = terminals.focusedViewer();
       if (viewer !== null) void closeViewer(viewer);
@@ -532,6 +556,9 @@ function runCommand(command: AppCommand): void {
       // Opens the settings window, or brings it forward (the menu item does the same in main).
       void run('app.openSettings');
       break;
+    case 'claude.search':
+      claudeSearch.open();
+      break;
   }
 }
 
@@ -539,6 +566,7 @@ function runCommand(command: AppCommand): void {
 api.onEvent((message) => (message.event === 'settings.changed' ? applySettings(message.data) : state.apply(message)));
 api.onOutput((message) => terminals.receive(message));
 api.onCommand(runCommand);
+api.onClaudeSearch((message) => claudeSearch.receive(message));
 // A viewer frame's local `target="_blank"` link (its own page), its page that failed to load, or
 // its frame that a mouse press gave the keyboard focus (its pane is selected).
 api.onViewer((message) => {
@@ -629,6 +657,8 @@ Object.defineProperty(window, 'mindalDebug', {
     link: (session: SessionId): LinkDebug | null => terminals.view(session)?.links.debug ?? null,
     /** The text selected in a session's terminal, '' without a selection. */
     selection: (session: SessionId): string => terminals.view(session)?.terminal.getSelection() ?? '',
+    /** The search in Claude conversations: open or not, its words, status text and active row. */
+    claudeSearch: (): ClaudeSearchDebug => claudeSearch.debug(),
   },
 });
 

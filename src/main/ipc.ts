@@ -9,6 +9,7 @@ import { toErrorPayload } from '../core/protocol';
 import type { Params } from '../core/model';
 import {
   ACK_CHANNEL,
+  CLAUDE_SEARCH_CHANNEL,
   EVENT_CHANNEL,
   INVOKE_CHANNEL,
   OUTPUT_CHANNEL,
@@ -48,7 +49,7 @@ export interface IpcOptions {
   runMenuItem?: (id: string, contents: WebContents, window: BrowserWindow | null) => boolean;
   /** The state of a request's window (`windowOf`) for its title bar. */
   windowState?: (window: BrowserWindow | null) => WindowStateMessage;
-  /** Holds `app.claudeSessions` back until it settles (tests only, `BridgeOptions.claudeSessionsGate`). */
+  /** Holds `app.claudeSessions` and `app.openClaude` back until it settles (tests only, `BridgeOptions.claudeSessionsGate`). */
   claudeSessionsGate?: () => Promise<void>;
   /**
    * The close confirmation over a request's window (`windowOf`): resolves with the index of the
@@ -86,6 +87,7 @@ export function setupIpc(options: IpcOptions): () => void {
       sendEvent: (message) => send(EVENT_CHANNEL, message),
       events: own?.events,
       sendOutput: (message) => send(OUTPUT_CHANNEL, message),
+      sendClaudeSearch: (message) => send(CLAUDE_SEARCH_CHANNEL, message),
       pickFolder: () => options.pickFolder(options.windowOf(contents)),
       openExternal: (url) => shell.openExternal(url),
       openSettings: options.openSettings,

@@ -122,6 +122,10 @@ describe('commandFor', () => {
     expect(mac(key('Comma', { metaKey: true }, ','))).toEqual({ command: 'settings.open' });
     expect(mac(key('Comma', { metaKey: true, shiftKey: true }, '<'))).toBeNull();
     expect(mac(key('Comma', { ctrlKey: true }, ','))).toBeNull();
+    // Search Claude Conversations…: VS Code's Find in Files; Cmd+F and Ctrl+F stay free.
+    expect(mac(key('KeyF', { metaKey: true, shiftKey: true }, 'F'))).toEqual({ command: 'claude.search' });
+    expect(mac(key('KeyF', { metaKey: true }))).toBeNull();
+    expect(mac(key('KeyF', { ctrlKey: true, shiftKey: true }, 'F'))).toBeNull();
   });
 
   it('maps the design doc table on Windows and Linux', () => {
@@ -158,6 +162,9 @@ describe('commandFor', () => {
       expect(other(key('Comma', { ctrlKey: true, shiftKey: true }, '<'))).toBeNull();
       expect(other(key('Comma', { altKey: true }, ','))).toBeNull();
       expect(other(key('Comma', { metaKey: true }, ','))).toBeNull();
+      // Search Claude Conversations…: readline's Ctrl+F stays the program's.
+      expect(other(key('KeyF', { ctrlKey: true, shiftKey: true }, 'F'))).toEqual({ command: 'claude.search' });
+      expect(other(key('KeyF', { ctrlKey: true }))).toBeNull();
     }
   });
 
@@ -212,6 +219,8 @@ describe('isAppShortcut', () => {
     expect(isAppShortcut(key('Comma', { ctrlKey: true }, ','), 'linux')).toBe(true);
     expect(isAppShortcut(key('Comma', { ctrlKey: true }, ','), 'win32')).toBe(true);
     expect(isAppShortcut(key('Comma', {}, ','), 'linux')).toBe(false);
+    expect(isAppShortcut(key('KeyF', { ctrlKey: true, shiftKey: true }, 'F'), 'win32')).toBe(true);
+    expect(isAppShortcut(key('KeyF', { ctrlKey: true }), 'win32')).toBe(false);
   });
 
   it('lets Alt+Left/Right through to the menu on Windows and Linux only while a split is shown', () => {
@@ -264,6 +273,7 @@ describe('isAppCommand', () => {
     expect(isAppCommand({ command: 'view.zoomIn' })).toBe(true);
     expect(isAppCommand({ command: 'session.reopen' })).toBe(true);
     expect(isAppCommand({ command: 'settings.open' })).toBe(true);
+    expect(isAppCommand({ command: 'claude.search' })).toBe(true);
     expect(isAppCommand({ command: 'settings.open', number: 1 })).toBe(false);
     expect(isAppCommand({ command: 'view.zoomReset', number: 1 })).toBe(false);
     expect(isAppCommand({ command: 'session.number', number: 10 })).toBe(false);

@@ -55,7 +55,7 @@ let openPopup: { dismiss(): void } | null = null;
 let pendingFocus: Element | null = null;
 
 /** Whether no element has the keyboard focus (the page's body has it). */
-function focusIsNowhere(): boolean {
+export function focusIsNowhere(): boolean {
   const active = document.activeElement;
   return active === null || active === document.body;
 }

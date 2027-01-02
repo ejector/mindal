@@ -1,6 +1,6 @@
 // The messages between main and the window (IPC): channel names and payload shapes. Shared by
 // main (`src/main/ipc.ts`, `src/main/bridge.ts`), the preload and the renderer (types only).
-import type { ErrorPayload, Session, SessionId, SettingsProblem, SettingsState, Workspace } from '../core/types';
+import type { ClaudeSearchUpdate, ErrorPayload, Session, SessionId, SettingsProblem, SettingsState, Workspace } from '../core/types';
 
 /** Renderer → main request (`ipcRenderer.invoke`): `(method, params)` → `InvokeReply`. */
 export const INVOKE_CHANNEL = 'mindal:invoke';
@@ -190,6 +190,12 @@ export type ViewerMessage =
   | { session: SessionId; url: string }
   | { session: SessionId; failed: { url: string; error: string } }
   | { session: SessionId; focused: true };
+
+/** Main → renderer: a `ClaudeSearchMessage`, results of the search `app.searchClaude` started. */
+export const CLAUDE_SEARCH_CHANNEL = 'mindal:claude-search';
+
+/** How far the search with the number `search` is, or that it could not be done. */
+export type ClaudeSearchMessage = ({ search: number } & ClaudeSearchUpdate) | { search: number; failed: true };
 
 const VIEWER_FRAME_PREFIX = 'mindal-viewer:';
 

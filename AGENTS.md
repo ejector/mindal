@@ -54,6 +54,9 @@ read them and wait for their statuses, which the sidebar shows, and to show the 
 - Move a session to another workspace (`mindal session move --to-workspace`, the sidebar's Move to
   Workspace submenu, drops on another workspace, what `MINDAL_WORKSPACE_ID` means after a move) plan
   and decisions: [`docs/plans/2026-12-29-move-to-workspace.md`](docs/plans/2026-12-29-move-to-workspace.md)
+- Search in Claude conversations (Search Claude Conversations…, Cmd/Ctrl+Shift+F: the text of every
+  project's conversations read into memory, opening a found one in its folder's workspace) plan and
+  decisions: [`docs/plans/2026-12-29-claude-search.md`](docs/plans/2026-12-29-claude-search.md)
 - How it is built: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 
 ## Conventions
@@ -172,6 +175,13 @@ src/
                         writes (plain Node; `startCore`'s `claudeConfigDir`, `Core.claudeSessions`);
                         the running background Claude sessions from `<config>/sessions/*.json`
                         (`backgroundClaudeJobs`, `Core.backgroundClaudeJobs`)
+    claude-search-query.ts  the words of a search in Claude conversations: `parseSearch`,
+                        `matchConversation` with the piece of text a result shows (no Node
+                        APIs: the renderer imports it)
+    claude-search.ts    the search in the conversations of every project: what counts as said
+                        (`saidIn`), `ClaudeSearch` (reads through claude-sessions.ts, keeps the
+                        text in memory for 5 minutes, never writes; `Core.searchClaude`,
+                        `Core.claudeFolder`)
     claude-id.ts        isClaudeSessionId: a Claude session id is a UUID (no Node APIs)
     viewer-target.ts    what the viewer shows: a target's kind (`viewerKind`: markdown, HTML,
                         http(s) URL) and its error (no Node APIs; the CLI imports it)
@@ -213,6 +223,8 @@ src/
                         app-page.ts (the app's pages, the main window's and the settings
                         window's, and the web permissions they are granted, no Electron),
                         bridge.ts (the window's side of the core, no Electron imports),
+                        claude-workspace.ts (the workspace a found Claude conversation opens
+                        in, folders' real paths without waiting for a dead share, no Electron),
                         tray.ts, lifecycle.ts (close/tray/quit/crash rules, no Electron
                         values), attention.ts (when a notification shows, its text, the
                         badge's number; `AttentionWatch`, no Electron values),
@@ -266,6 +278,9 @@ src/
                         context-menu.ts (the sidebar's context menu items, the Split With,
                         Move to Workspace and Claude sessions submenus and the popup's state, no DOM),
                         popup-menu.ts (the page-drawn context menu's DOM),
+                        claude-search-model.ts (the search in Claude conversations: query
+                        numbers, rows, the active row, the status text; no DOM),
+                        claude-search-view.ts (its panel's DOM, keys and focus),
                         drag-order.ts (where a dragged sidebar row lands: the final position
                         among siblings, or a place in another workspace, no DOM),
                         tree.ts (the session tree's rows: depth, fold, hidden, a folded
@@ -391,7 +406,7 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   `PtyBackend` (`tests/unit/bridge.test.ts`), and the renderer's DOM-free modules (`state.ts`,
   `output-gate.ts`, `navigation.ts`, `shortcuts.ts`, `title.ts`, `menu-model.ts`,
   `context-menu.ts`, `wheel.ts`, `sidebar-width.ts`, `column-pacer.ts`, `app-settings.ts`, `drag-order.ts`, `tree.ts`, `activity.ts`,
-  `split-layout.ts`, `viewer.ts`, `keyboard-hold.ts`, `link-text.ts`, `path-answers.ts`, `settings-form.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
+  `split-layout.ts`, `viewer.ts`, `keyboard-hold.ts`, `link-text.ts`, `path-answers.ts`, `settings-form.ts`, `claude-search-model.ts`); the notification and badge rules (`src/main/attention.ts`), the menu
   template and the page menu's description (`src/main/menu.ts`, `pageMenu()` over plain
   `MenuLike` data with Electron's role labels filled in) without Electron, the window options
   per OS (`src/main/title-bar.ts`), and the lifecycle rules (`src/main/lifecycle.ts`). Renderer modules
@@ -485,12 +500,29 @@ The plan says which task implements each module; `ARCHITECTURE.md` marks what is
   everywhere. An already open Claude session is made by `mindal bar report` fed a status line
   JSON with `session_id` under `claudeEnv()` while a program runs in that session. The menu's
   `Loading…` is seen with `MINDAL_TEST_CLAUDE_SESSIONS_GATE=<file>` (honoured only when the app is
-  not packaged): `app.claudeSessions` answers once the test creates that file. `openByHover()`
+  not packaged): `app.claudeSessions` answers once the test creates that file (`app.openClaude`, the
+  opening of a found conversation, waits for it too). `openByHover()`
   waits until `Loading…` is gone, so tests that read the rows do not race the listing. Unit tests:
   `tests/unit/claude-sessions.test.ts` (the files), `tests/unit/bridge-claude.test.ts`
   (`app.claudeSessions` with its gate / `app.resumeClaude` over a fake PTY), and the submenu cases
   of `context-menu.test.ts` (`Loading…`, `setSubmenuItems`, `fillClaudeSubmenu`) and
   `menu-model.test.ts`.
+- Claude search E2E (`tests/e2e/claude-search.spec.ts`): conversations with invented texts written
+  into a temp `CLAUDE_CONFIG_DIR` before the launch (never a real conversation), their files hashed
+  and compared after every test (a test that changes one updates its hash), and a fake `claude` first
+  on `PATH` that prints `FAKE-CLAUDE <args> in <folder>`, then `READ <line>` for what is typed into
+  it (tests that run it skip on Windows). The rows and the status belong to the older query until
+  `mindalDebug.claudeSearch().stale` is false: wait for that (`settled()`, `search()`) before reading
+  them. That the keyboard is in the field is checked by typing: the text is in the field and in no
+  terminal. Rows arriving at a chosen moment are updates sent from main on `CLAUDE_SEARCH_CHANNEL`
+  (`webContents.send` through `app.evaluate`) with the number of the window's last search, which
+  `recordUpdates()` / `latestUpdate()` read; other numbers are ignored. An opening is held back with
+  `MINDAL_TEST_CLAUDE_SESSIONS_GATE`. Playwright's presses reach the page on a drag region too, the
+  user's do not: check `-webkit-app-region` (`titleDrags()`). The window losing the focus is a second
+  `BrowserWindow` with the focus emulation off, as in the viewer E2E. Unit tests:
+  `tests/unit/claude-search-query.test.ts`, `claude-search.test.ts` (generated files in a temp
+  folder), `claude-search-model.test.ts`, `claude-workspace.test.ts`, and `app.searchClaude` /
+  `app.openClaude` in `bridge-claude.test.ts`.
 - Codex E2E (`tests/e2e/codex-status.spec.ts`, skipped on Windows): a data folder of the test's
   own with `settings.yaml` (`notifications.statuses: [blocked, done]`) written before
   `launchApp({ dataDir })`; `mindal setup codex` through the app's shim writes

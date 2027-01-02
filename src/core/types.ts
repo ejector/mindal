@@ -24,6 +24,33 @@ export interface ClaudeSessionOffer extends ClaudeSessionRow {
   open: SessionId | null;
 }
 
+/** A conversation found by the search in Claude conversations. */
+export interface ClaudeSearchRow extends ClaudeSessionRow {
+  /** The conversation's project folder as shown (`~` for the home folder); null when it is unknown. */
+  folder: string | null;
+  /** Whether that folder no longer exists. */
+  deleted: boolean;
+  /** Who said the text of the snippet. */
+  who: 'user' | 'claude';
+  /** One line of text around the found words. */
+  snippet: string;
+  /** The found words in `snippet`: sorted disjoint `[start, end)` offsets. */
+  marks: [number, number][];
+}
+
+/** How far a search in Claude conversations is: the rows to show so far, not only the new ones. */
+export interface ClaudeSearchUpdate {
+  /** Conversations with all the words in one message first, each group newest first; at most 200. */
+  rows: ClaudeSearchRow[];
+  /** All the conversations found, also those past the 200 rows. */
+  found: number;
+  /** Conversations searched so far, of `total` (0 until they are listed). */
+  read: number;
+  total: number;
+  /** Whether this is the search's last update. */
+  done: boolean;
+}
+
 export const STATUS_STATES = ['working', 'blocked', 'done', 'error', 'idle'] as const;
 export type StatusState = (typeof STATUS_STATES)[number];
 
