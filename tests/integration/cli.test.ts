@@ -50,6 +50,10 @@ async function jsonError(args: string[]): Promise<{ exit: number | null; code: s
   return { exit: result.code, ...parsed.error };
 }
 
+it('is bundled without the text page and highlight.js', () => {
+  expect(readFileSync(CLI, 'utf8')).not.toMatch(/hljs-|highlight\.js/);
+});
+
 let core: RunCore | undefined;
 
 beforeAll(async () => {
@@ -869,6 +873,8 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     writeFileSync(join(pages, 'plan.md'), '# Plan\n');
     writeFileSync(join(pages, 'report.html'), '<h1>Report</h1>');
     writeFileSync(join(pages, 'log.txt'), 'log');
+    writeFileSync(join(pages, 'tool'), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0, 0]));
+    writeFileSync(join(pages, 'pic.png'), 'x');
 
     // A relative path is taken from the CLI's folder; the text output is the kind and the target.
     expect(await ok(['view', 'open', id, 'plan.md'], { cwd: pages })).toBe(`markdown ${join(pages, 'plan.md')}`);
@@ -879,6 +885,10 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
     expect(again).toEqual({ kind: 'markdown', target: join(pages, 'plan.md'), js: false, revision: 2, line: null, column: null });
     // Another target replaces it.
     expect(await json(['view', 'open', id, join(pages, 'report.html'), '--js'])).toEqual({ kind: 'html', target: join(pages, 'report.html'), js: true, revision: 1, line: null, column: null });
+    // A text file, at a line and again without one.
+    const text = { kind: 'text', target: join(pages, 'log.txt'), js: false };
+    expect(await json(['view', 'open', id, join(pages, 'log.txt'), '--line', '1:2'])).toEqual({ ...text, revision: 1, line: 1, column: 2 });
+    expect(await json(['view', 'open', id, join(pages, 'log.txt')])).toEqual({ ...text, revision: 2, line: null, column: null });
     expect(await ok(['view', 'open', id, 'http://127.0.0.1:9'])).toBe('url http://127.0.0.1:9/');
     listed = await json<Session[]>(['session', 'list', '--workspace', ws.id]);
     expect(listed[0]!.viewer).toEqual({ kind: 'url', target: 'http://127.0.0.1:9/', js: false, revision: 1, line: null, column: null });
@@ -896,11 +906,16 @@ describe.runIf(posix)('mindal CLI against run-core', () => {
       expect(result.stderr).toMatch(message);
     };
     await refused([id, 'missing.md'], /^mindal: File not found: .*missing\.md\nRun 'mindal view open --help' for usage\.\n$/);
-    await refused([id, 'log.txt'], /cannot show log\.txt: the viewer shows markdown files/);
+    await refused([id, 'tool'], /^mindal: cannot show .*tool: it is not a text file; the viewer shows markdown files/);
+    await refused([id, 'pic.png'], /a picture, sound or video opens only by a click on its path/);
+    await refused([id, 'log.txt:42'], /to open log\.txt at that line: log\.txt --line 42/);
+    await refused([id, 'log.txt:0'], /\(open log\.txt without the position\)/);
+    await refused([id, 'log.txt', '--line', '0'], /--line must be/);
+    await refused([id, 'plan.md', '--line', '3'], /--line applies to text files only/);
     await refused([id, 'ftp://example.com/plan.md'], /cannot show ftp:\/\/example\.com\/plan\.md/);
     await refused([id, 'plan.md', '--js'], /--js applies to HTML files only/);
-    await refused([id, 'sub'], /cannot show sub/);
-    expect(await jsonError(['view', 'open', id, join(pages, 'log.txt')])).toMatchObject({ exit: 2, code: 'invalid_params' });
+    await refused([id, 'sub'], /Not a file: .*sub/);
+    expect(await jsonError(['view', 'open', id, join(pages, 'tool')])).toMatchObject({ exit: 2, code: 'invalid_params' });
     expect(await jsonError(['view', 'open', 's_zzzz', join(pages, 'plan.md')])).toMatchObject({ exit: 3, code: 'not_found' });
     expect(await jsonError(['view', 'open', 'ghost', join(pages, 'plan.md'), '--workspace', 'view-ws'])).toMatchObject({ exit: 3, code: 'not_found' });
     expect(await jsonError(['view', 'close', 's_zzzz'])).toMatchObject({ exit: 3, code: 'not_found' });

@@ -574,11 +574,15 @@ describe('WindowBridge', () => {
     it('opens a file in the viewer over the session; Open in Browser is refused for it', async () => {
       const { bridge, session, work, shown, opened, viewer } = await setupPaths();
       expect(await bridge.invoke('app.openPath', { session: session.id, path: 'main.ts', line: 42, column: 7 })).toEqual({ ok: true });
-      expect(viewer()).toEqual({ kind: 'file', target: join(work, 'main.ts'), js: false, revision: 1, line: 42, column: 7 });
+      expect(viewer()).toEqual({ kind: 'text', target: join(work, 'main.ts'), js: false, revision: 1, line: 42, column: 7 });
       // A script is shown as text, never opened by its address: that would run it.
       await bridge.invoke('app.openPath', { session: session.id, path: 'tool.command', line: null, column: null });
-      expect(viewer()).toMatchObject({ kind: 'file', target: join(work, 'tool.command'), line: null });
+      expect(viewer()).toMatchObject({ kind: 'text', target: join(work, 'tool.command'), line: null });
       await expect(bridge.invoke('app.openViewer', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params', message: expect.stringContaining('cannot be opened in the browser') });
+      writeFileSync(join(work, 'pic.png'), 'x');
+      await bridge.invoke('app.openPath', { session: session.id, path: 'pic.png' });
+      expect(viewer()).toMatchObject({ kind: 'file' });
+      await expect(bridge.invoke('app.openViewer', { session: session.id })).rejects.toMatchObject({ code: 'invalid_params' });
       expect([shown, opened]).toEqual([[], []]);
     });
 
@@ -608,12 +612,12 @@ describe('WindowBridge', () => {
       expect(worker.userInput).toBe('locked');
       expect(await bridge.invoke('app.findPaths', { session: worker.id, paths: ['main.ts'] })).toEqual({ found: ['file'] });
       await bridge.invoke('app.openPath', { session: worker.id, path: 'main.ts' });
-      expect(core.model.getSession(worker.id)).toMatchObject({ userInput: 'locked', viewer: { kind: 'file' } });
+      expect(core.model.getSession(worker.id)).toMatchObject({ userInput: 'locked', viewer: { kind: 'text' } });
       pty.kill();
       await vi.waitFor(() => expect(core.model.getSession(session.id)!.state).toBe('exited'));
       expect(await bridge.invoke('app.findPaths', { session: session.id, paths: ['main.ts'] })).toEqual({ found: ['file'] });
       await bridge.invoke('app.openPath', { session: session.id, path: 'main.ts' });
-      expect(core.model.getSession(session.id)!.viewer).toMatchObject({ kind: 'file', target: join(work, 'main.ts') });
+      expect(core.model.getSession(session.id)!.viewer).toMatchObject({ kind: 'text', target: join(work, 'main.ts') });
     });
   });
 
@@ -634,7 +638,7 @@ describe('WindowBridge', () => {
     expect(opened).toEqual(['http://127.0.0.1:3000/', 'http://127.0.0.1:3000/mine']);
   });
 
-  it("reloads every file viewer's frame in place, whatever page it shows, when the terminal theme changes", async () => {
+  it("reloads every file viewer's frame in place, whatever page it shows, but a text page's, when the terminal theme changes", async () => {
     const frames: Array<{ url: string; session: string | null; reloads: number }> = [];
     const handles = () => frames.map((frame) => ({ url: frame.url, session: frame.session, reload: async () => (frame.reloads++, true) }));
     const { bridge, core, session, root } = await setup({ viewerFrames: handles });
@@ -647,20 +651,25 @@ describe('WindowBridge', () => {
     await bridge.invoke('view.open', { session: session.id, target: join(docs, 'plan.md') });
     await bridge.invoke('view.open', { session: other, target: join(docs, 'report.html') });
     await bridge.invoke('view.open', { session: web, target: 'http://127.0.0.1:3000/' });
+    // A text page takes the new theme itself.
+    const text = core.model.createSession({ workspace: core.model.listWorkspaces()[0]!.id }).id;
+    writeFileSync(join(docs, 'main.ts'), 'export {};');
+    await bridge.invoke('view.open', { session: text, target: join(docs, 'main.ts') });
     const planUrl = ((await bridge.invoke('app.viewerFrame', { session: session.id })) as { url: string }).url;
     const reportUrl = ((await bridge.invoke('app.viewerFrame', { session: other })) as { url: string }).url;
     // The markdown viewer after a link to another page, the HTML viewer on a linked markdown file.
     frames.push({ url: planUrl.replace(/plan\.md$/, 'other.md'), session: session.id, reloads: 0 });
     frames.push({ url: reportUrl.replace(/report\.html$/, 'notes.md'), session: other, reloads: 0 });
     frames.push({ url: 'http://127.0.0.1:3000/', session: web, reloads: 0 });
+    frames.push({ url: ((await bridge.invoke('app.viewerFrame', { session: text })) as { url: string }).url, session: text, reloads: 0 });
     const revisions = () => core.model.listSessions().map((s) => s.viewer?.revision);
     const before = revisions();
     // Settings without a new theme reload nothing.
     core.model.setSettings(core.model.getSettings());
-    expect(frames.map((frame) => frame.reloads)).toEqual([0, 0, 0]);
+    expect(frames.map((frame) => frame.reloads)).toEqual([0, 0, 0, 0]);
     core.model.setSettings({ ...core.model.getSettings(), terminalTheme: { ...LIGHT_THEME } });
     // The file viewers' frames are reloaded where they are; no revision bump sends them back.
-    expect(frames.map((frame) => frame.reloads)).toEqual([1, 1, 0]);
+    expect(frames.map((frame) => frame.reloads)).toEqual([1, 1, 0, 0]);
     expect(revisions()).toEqual(before);
   });
 

@@ -177,15 +177,15 @@ click does what it always did.
 - An `http://` or `https://` address opens in your default browser.
 - A path opens in a viewer over that session (see
   [Showing pages over a session](#showing-pages-over-a-session)): markdown rendered, an HTML page
-  (without its scripts), text (source code, logs, settings), pictures, sound and video. Any other
-  file, markdown over 8 MB, other text over 10 MB and folders are only shown in Finder (or your
-  system's file manager), never opened or run.
+  (without its scripts), text (source code, logs, settings) with line numbers, pictures, sound and
+  video. Any other file and folders are only shown in Finder (or your system's file manager), never
+  opened or run.
 - Only paths of files and folders that exist are links. Absolute, `~/…` and relative paths and
   bare file names work; a relative one is looked up in the session's current folder, then in the
   root of its git repository, then in the workspace's folder. A folder needs a separator (`src/`).
 - A position after the path is part of the link (`src/main.ts:42:7`, `main.ts(42,7)`,
-  `"main.py", line 42`); the viewer names the line at its top (`main.ts:42`) but does not scroll
-  to it yet.
+  `"main.py", line 42`): a text file opens there, the line marked. Rendered markdown and HTML open
+  at their top.
 - A link wrapped over several rows is one link; a program's own line break ends it.
 - It works in programs that use the mouse too (Claude Code's fullscreen mode, vim): they do not
   get the click that opens a link.
@@ -235,7 +235,7 @@ name). Every command takes `--json` (machine-readable output; errors as
 | `mindal session unsplit <s>` | take a session out of its split; it keeps running, and a split left with one session ends |
 | `mindal session join <s> --split-of <t>` | show an open session side by side with `<t>`: it goes right after `<t>` in its split (or into a new split of the two) and the widths become equal; a session in another split leaves it. Its sidebar place, parent and lock stay |
 | `mindal session select <s>` | select a session in the window (its parents unfold; a hidden window is shown without taking the focus) |
-| `mindal view open <s> <file\|url> [--js]` | show a markdown file, an HTML file or an `http(s)` URL over the session's terminal (see [Showing pages over a session](#showing-pages-over-a-session)); a relative path is taken from the current folder; `--js` runs an HTML file's own scripts. Another `view open` replaces the session's viewer; prints its kind and target |
+| `mindal view open <s> <file\|url> [--line n[:column]] [--js]` | show a markdown file, an HTML file, any other text file (code, a log) or an `http(s)` URL over the session's terminal (see [Showing pages over a session](#showing-pages-over-a-session)); a relative path is taken from the current folder; `--line` scrolls to a line of a text file and marks it; `--js` runs an HTML file's own scripts. Another `view open` replaces the session's viewer; prints its kind and target |
 | `mindal view close <s>` | close the session's viewer; succeeds also when it shows none |
 | `mindal status set <s> <working\|blocked\|done\|error\|idle> [--msg text]` | set a session's status (shown in the sidebar); the message shows as a dim line under the session's name (none for `idle`), until a status set without `--msg` (or with `--msg ''`), the end of the agent's turn, a new prompt, Claude Code ending, or the user opening a `done` session or an agent writing into it clears it |
 | `mindal bar set <s> --items '<json>'` | set the line the window shows under the session's terminal: a JSON array of `text`, `meter`, `countdown`, `time`, `separator` and `spacer` items (a spacer takes the line's free width; a meter with `"style": "graphic"` is drawn as a bar instead of `▰▱`; `mindal bar set --help` lists their fields) |
@@ -256,15 +256,41 @@ not found or ambiguous, `4` Mindal is not running.
 ## Showing pages over a session
 
 An agent can show you a page over a session's terminal with `mindal view open <s> <file|url>`: a
-report, a plan or a diff it wrote for you, or the page of a dev server it started. A click on a
+report, a plan or a diff it wrote for you, code or a log at a line (`--line 42`), or the page of a
+dev server it started. A click on a
 file's path in the terminal opens it here too (see
 [Links in the terminal](#links-in-the-terminal)).
 
 - What shows: a markdown file (`.md`, `.markdown`) rendered in the terminal theme's colours
   (tables, code blocks, pictures; raw HTML in the file shows as text, and a fenced `diff` block
-  colours its added and removed lines); an HTML file (`.html`, `.htm`) as it is authored; an
-  `http://` or `https://` URL as a web page. `mindal view open` refuses other files; a path
-  clicked in the terminal also shows text, pictures, sound and video.
+  colours its added and removed lines); an HTML file (`.html`, `.htm`) as it is authored; any other
+  text file (source code, settings, logs, diffs, and markdown over 8 MB) as text; an `http://` or
+  `https://` URL as a web page. A path clicked in the terminal also shows pictures, sound and video;
+  `mindal view open` refuses those, and both refuse other binary files.
+- Text shows read-only in the terminal's font and theme, with line numbers, which are never copied.
+  Files up to 1 MB are highlighted by their name or `#!` line. A line given by `--line 42:7` or a
+  click on `main.ts:42:7` is scrolled to the middle and marked, its column too; the same file
+  opened again goes to the new line, or stays where it is without one. Long lines scroll sideways;
+  the Wrap button at the bottom, or the `w` key, wraps them at the pane's width and back.
+  Text is read as UTF-8, or as UTF-16 with a byte order mark.
+- Search in text: ⌘F on macOS, Ctrl+F on Windows and Linux, or the Find button at the bottom. Upper
+  and lower case are the same. Every match is marked, and the count says which one you are at.
+  Typing goes to the first match from the top of the view on, in a log at its end to the last one;
+  Enter and Shift+Enter (also ⌘G and ⌘⇧G, F3 and Shift+F3, which open the field too) go to the
+  next and the previous one. Going to a match pauses a followed log. Esc closes the field. Of a
+  large file shown in part, that part is searched, and the count says so. Rendered markdown, HTML
+  pages and web pages have no search: Mindal runs nothing in them, and ⌘F / Ctrl+F there is the
+  page's own key.
+- A log opens at its end and follows the file: new lines show within about a second. A log is told
+  by its name: `.log`, `.out`, `.output` or `.err`, also with a rotation's ending (`app.log.1`,
+  `app.log.2026-12-29`), and `syslog`, `*_log`, `*-log`. Scrolling up pauses: the text stays still,
+  and the line at the bottom counts the new lines. Resume, the End key or scrolling to the end
+  follows again. A log opened at a line starts paused. Any other text opens at its top and is
+  followed once you scroll to its end.
+- A file of any size opens. Up to 50 MB and 500,000 lines it is shown whole. Of a larger one you see
+  a part of that size, with its true line numbers and a note at the bottom: a log's last part,
+  another file's first part, or the part around the given line. Go to end (or the End key) goes to
+  the file's real end and follows it from there.
 - The viewer covers the session's terminal; the session bar under it stays. The terminal keeps
   running and keeps its size underneath. In a split it covers only that session's pane: the
   other panes stay usable. A viewer opened on a session you are not looking at shows when you
@@ -286,22 +312,24 @@ file's path in the terminal opens it here too (see
   in your default browser. A file page can load the files in its own folder and below (pictures,
   CSS, fonts) and web resources (a CDN stylesheet or font), never a local file outside that folder
   (when that folder is the root or your home folder, only the file itself).
-- A file viewer follows its file: when the agent rewrites it, the page reloads within about a
-  second, keeping its scroll position. A URL page is not reloaded on its own (a dev server
+- A file viewer follows its file: when the agent rewrites it, the page shows it within about a
+  second, keeping its scroll position. When a text file is deleted, its text stays, with a note,
+  until the file is back. A URL page is not reloaded on its own (a dev server
   reloads its page itself). A URL that cannot be reached, a site that refuses to be shown in a
   frame, or a page that redirects to another site (another host or port, or `http` to `https`)
   shows an error in the viewer; Open in Browser still works.
 - Isolation: the page runs in a sandboxed frame with an origin of its own, with no access to
   Mindal or the app's page. An HTML file's own scripts run only with `--js`; a URL page runs its
-  scripts with its server's origin, as in a browser tab.
+  scripts with its server's origin, as in a browser tab. A text file shows in a page of Mindal's
+  own, which can read that file alone.
 - A viewer lives only while Mindal runs: it shows again after the window reloads, but goes away
   when its session closes and is not kept across a restart or brought back by reopening the
   session.
 
 Agents learn the command from the skill (`mindal skill show`). After upgrading from a Mindal
-without the viewer, run `mindal setup claude` again: the installed skill's description then names
-showing pages, so Claude Code loads the skill when you ask it to show you a report, a plan or a
-page.
+without the viewer, or with one that showed no code and logs, run `mindal setup claude` again: the
+installed skill's description then names them, so Claude Code loads the skill when you ask it to show
+you a report, a plan, a page, a line of code or a log.
 
 ## Agent statuses
 
@@ -672,6 +700,9 @@ The OS decides whether the notifications show. Allow them in:
 | Fold / unfold a session's children | Left / Right (sidebar focused) | Left / Right (sidebar focused) |
 | Copy / paste | ⌘C / ⌘V | Ctrl+Shift+C / Ctrl+Shift+V |
 | Open the link under the pointer | ⌘-click | Ctrl+click |
+| Find in a text page of the viewer | ⌘F | Ctrl+F |
+| Next / previous match there | ⌘G / ⌘⇧G, or Enter / Shift+Enter in the field | F3 / Shift+F3, or Enter / Shift+Enter in the field |
+| Wrap long lines there | w | w |
 | Rename the selected sidebar item | Enter (sidebar focused) | F2 (sidebar focused) |
 | Settings… | ⌘, | Ctrl+, |
 | Quit | ⌘Q | Ctrl+Shift+Q |
@@ -679,7 +710,8 @@ The OS decides whether the notifications show. Allow them in:
 Close Session closes the focused pane's viewer (see
 [Showing pages over a session](#showing-pages-over-a-session)) instead of the session when it shows
 one. While a viewer's page has the keyboard focus, the shortcuts above work as from the terminal,
-except that copy and paste act on the page.
+except that copy and paste act on the page. The keys for finding and wrapping belong to a text page
+alone (code, a log): in a terminal they go to its program.
 
 Shift+Enter sends `ESC CR` to the program in the session, on every OS: a new line in Claude
 Code's prompt (the bytes Claude Code's `/terminal-setup` binds to Shift+Enter in VS Code). In a
@@ -748,6 +780,8 @@ have not been run:
 - restarting programs (`restore.enabled`) on Windows;
 - links in the terminal on Linux and Windows: Ctrl+click, showing a file in the file manager,
   links in rows that Windows' console wraps, and Git Bash, WSL, Cygwin and network paths;
+- code and logs in the viewer on Linux and Windows: Ctrl+F and F3, a log that is rotated or replaced
+  while it is followed, and the UTF-16 logs PowerShell writes;
 - the Windows named pipe's access rules;
 - statuses that a running Codex states itself, and those of either agent on Linux and Windows.
 

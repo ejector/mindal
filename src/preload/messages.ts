@@ -208,6 +208,13 @@ export function viewerFrameName(session: SessionId): string {
   return `${VIEWER_FRAME_PREFIX}${session}`;
 }
 
+/**
+ * What the window posts to a page of Mindal's own in a viewer's frame (a text page): the search's key
+ * was pressed in the viewer's strip; its pane is about to be hidden; its pane is shown again, which
+ * the page cannot tell reliably itself. Nothing secret: the frame's origin has no name to post to.
+ */
+export type ViewerPageMessage = 'find' | 'hidden' | 'shown';
+
 /** The session a viewer frame's name names (`viewerFrameName`), or null for any other name. */
 export function sessionOfFrameName(name: string): SessionId | null {
   return name.startsWith(VIEWER_FRAME_PREFIX) && name.length > VIEWER_FRAME_PREFIX.length ? name.slice(VIEWER_FRAME_PREFIX.length) : null;

@@ -20,7 +20,8 @@ export function settingsProperties(state: SettingsState): [string, string][] {
     // the theme's background around the terminal.
     ['--terminal-font', values.terminal['font-family']],
     ['--terminal-bg', state.terminalTheme.background],
-    // The colour scheme Chromium draws a clicked text file in (`styles.css`).
+    // The colour scheme of the frame of a text page or a clicked picture: with another one Chromium
+    // would lay white under it (`styles.css`).
     ['--terminal-color-scheme', isLightTheme(state.terminalTheme) ? 'light' : 'dark'],
   ];
 }

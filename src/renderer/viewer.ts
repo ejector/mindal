@@ -4,14 +4,21 @@
 import type { Viewer } from '../core/types';
 
 /**
- * The strip's name: a file's base name (POSIX or Windows separators) with the clicked line
- * (`main.ts:42`), or the URL. Never the frame's own URL, whose host is the viewer's secret token.
+ * The strip's name: a file's base name (POSIX or Windows separators) with the line it was opened
+ * at (`main.ts:42`), or the URL. Never the frame's own URL, whose host is the viewer's secret token.
  */
 export function viewerLabel(viewer: Viewer): string {
   if (viewer.kind === 'url') return viewer.target;
   const parts = viewer.target.split(/[\\/]/).filter((part) => part !== '');
   const name = parts[parts.length - 1] ?? viewer.target;
   return viewer.line === null ? name : `${name}:${viewer.line}`;
+}
+
+/** The tooltip of the strip's name: the whole target, and what a click on it does (`loadsAgain`). */
+export function viewerTooltip(viewer: Viewer): string {
+  if (viewer.kind === 'url') return viewer.target;
+  if (viewer.kind !== 'text') return `${viewer.target}\nShow this file again`;
+  return viewer.line === null ? viewer.target : `${viewer.target}\nGo to line ${viewer.line} again`;
 }
 
 /** Whether the strip offers Open in Browser: HTML files and URLs (a browser shows markdown as text). */
@@ -21,12 +28,14 @@ export function opensInBrowser(viewer: Viewer): boolean {
 
 /**
  * The frame's `sandbox` attribute. A file page gets an opaque origin of its own (no
- * `allow-same-origin`), popups only to hand them to main, and scripts only with `--js`. A URL page
+ * `allow-same-origin`), popups only to hand them to main, and scripts only with `--js`. The text
+ * page (`text`) is Mindal's own: its script runs, and it opens nothing. A URL page
  * keeps its server's origin and runs its scripts, as in a browser tab; that origin is never the
  * app page's (the core refuses it).
  */
 export function frameSandbox(viewer: Viewer): string {
   if (viewer.kind === 'url') return 'allow-scripts allow-same-origin allow-forms allow-popups';
+  if (viewer.kind === 'text') return 'allow-scripts';
   return viewer.js ? 'allow-popups allow-scripts' : 'allow-popups';
 }
 
@@ -46,8 +55,18 @@ export function viewerChange(before: Viewer | null, after: Viewer | null): Viewe
 }
 
 /**
+ * Whether a viewer's page is loaded again at a new revision, or by a click on the strip's name. A
+ * text page follows its file itself, so it is loaded only to go to the viewer's line; without one
+ * it stays where it is, unless its load failed.
+ */
+export function loadsAgain(viewer: Viewer, failed: boolean): boolean {
+  return viewer.kind !== 'text' || viewer.line !== null || failed;
+}
+
+/**
  * The opened file's URL loaded again after a change while the frame shows another page (after a
- * link): `?r=<revision>` makes it a new URL (the scheme's handler ignores the query).
+ * link): `?r=<revision>` makes it a new URL. The scheme's handler ignores `r`; a text viewer, whose
+ * page asks main by queries of its own (`textAnswer`), is never loaded by this URL.
  */
 export function revisionUrl(url: string, revision: number): string {
   const parsed = new URL(url);

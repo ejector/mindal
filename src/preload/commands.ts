@@ -96,6 +96,16 @@ export const DEVTOOLS_ACCELERATOR = { mac: 'Alt+Cmd+I', other: 'Ctrl+Shift+I' } 
 /** Quitting the app (Ctrl+Q belongs to the programs on Windows and Linux, like Ctrl+W and Ctrl+M). */
 export const QUIT_ACCELERATOR = { mac: 'Cmd+Q', other: 'Ctrl+Shift+Q' } as const;
 
+/**
+ * The keys of the search in the viewer's text page. They are no app shortcuts: in a terminal they
+ * belong to the program.
+ */
+export const FIND_ACCELERATORS = {
+  find: { mac: 'Cmd+F', other: 'Ctrl+F' },
+  next: { mac: 'Cmd+G', other: 'F3' },
+  previous: { mac: 'Shift+Cmd+G', other: 'Shift+F3' },
+} as const;
+
 /** The accelerator of `entry` on `platform` (a Node `process.platform` value). */
 export function acceleratorFor(entry: { mac: string; other: string }, platform: string): string {
   return platform === 'darwin' ? entry.mac : entry.other;

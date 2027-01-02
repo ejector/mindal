@@ -904,7 +904,7 @@ body.pane-resizing * {
   position: relative;
 }
 
-/* Markdown is drawn in the terminal theme's colours; an HTML or web page as a browser draws it,
+/* Markdown and text are drawn in the terminal theme's colours; an HTML or web page as a browser draws it,
    on white unless it sets its own background. */
 .viewer-frame {
   position: absolute;
@@ -949,8 +949,9 @@ body.pane-resizing * {
   background: #fff;
 }
 
-/* A clicked text file sets no colours: Chromium draws it in its frame's colour scheme, on the
-   frame's background. */
+/* The text page and a clicked picture, on the frame's background until they load: with another
+   colour scheme than its page's Chromium would lay white under it. */
+.viewer[data-kind='text'] .viewer-frame,
 .viewer[data-kind='file'] .viewer-frame {
   color-scheme: var(--terminal-color-scheme, dark);
 }

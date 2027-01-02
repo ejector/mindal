@@ -217,29 +217,57 @@ function timeoutMs(ctx: Context, help: string): number | undefined {
   return ms;
 }
 
+/** What `view open` asks for: `view.open`'s parameters but the session. */
+export interface ViewTarget {
+  target: string;
+  js: boolean;
+  line?: number;
+  column?: number;
+}
+
+/** What `--line` takes: `<line>[:<column>]`, whole numbers from 1. */
+const POSITION = /^0*([1-9]\d{0,14})(?::0*([1-9]\d{0,14}))?$/;
+
 /**
- * The target and `js` of `view open`, checked before connecting (`UsageError` otherwise): a URL
- * (`<scheme>://…`) must be http(s); anything else is a path, made absolute against `cwd`, of a
- * markdown or HTML file that exists; `--js` goes with an HTML file only.
+ * The target, `js` and position of `view open`, checked before connecting (`UsageError` otherwise):
+ * a URL (`<scheme>://…`) must be http(s); anything else is a path, made absolute against `cwd`, of a
+ * file that exists (the core tells whether it is text); `--js` goes with an HTML file only,
+ * `--line <n>[:<column>]` with a text file only. The path is taken literally: a missing `a.ts:42`
+ * next to an `a.ts` gets a hint.
  */
-export function viewTarget(given: string, js: boolean, cwd: string): { target: string; js: boolean } {
+export function viewTarget(given: string, js: boolean, cwd: string, line?: string): ViewTarget {
   const help = 'mindal view open';
   if (given.trim() === '') throw new UsageError('<target> needs a file or a URL', help);
   const url = isUrlTarget(given);
   const target = url ? given : resolve(cwd, given);
   const kind = viewerKind(target);
-  if (kind === null) throw new UsageError(viewerKindError(given), help);
+  if (url && kind === null) throw new UsageError(viewerKindError(given), help);
   if (js && kind !== 'html') throw new UsageError('--js applies to HTML files only', help);
+  const position = line === undefined ? null : POSITION.exec(line);
+  if (line !== undefined && !position) throw new UsageError(`--line must be <line> or <line>:<column>, whole numbers from 1: ${line}`, help);
+  if (position && kind !== null) throw new UsageError('--line applies to text files only, not to markdown, HTML and URLs', help);
   if (!url) {
-    let isFile: boolean;
-    try {
-      isFile = statSync(target).isFile();
-    } catch {
-      throw new UsageError(`File not found: ${target}`, help);
-    }
+    const isFile = isFileAt(target);
+    if (isFile === null) throw new UsageError(`File not found: ${target}${positionHint(given, cwd)}`, help);
     if (!isFile) throw new UsageError(`Not a file: ${target}`, help);
   }
-  return { target, js };
+  return { target, js, ...(position && { line: Number(position[1]) }), ...(position?.[2] && { column: Number(position[2]) }) };
+}
+
+/** Whether a path is a regular file; null when nothing is there. */
+function isFileAt(path: string): boolean | null {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return null;
+  }
+}
+
+/** For a missing `<file>:<line>[:<column>]` whose file exists: how to open it, else ''. */
+function positionHint(given: string, cwd: string): string {
+  const [, file, line] = /^(.+?):(\d+(?::\d+)?)$/.exec(given) ?? [];
+  if (!file || !line || !isFileAt(resolve(cwd, file))) return '';
+  return viewerKind(file) === null && POSITION.test(line) ? ` (to open ${file} at that line: ${file} --line ${line})` : ` (open ${file} without the position)`;
 }
 
 function silent(json: unknown): Output {
@@ -1115,29 +1143,38 @@ export const COMMANDS: Command[] = [
   {
     noun: 'view',
     verb: 'open',
-    summary: "Show a markdown file, an HTML file or a web page over a session's terminal",
+    summary: "Show a file (markdown, HTML, code, a log) or a web page over a session's terminal",
     details: [
       'The viewer covers the session\'s terminal in the window (only its pane in a split) until the',
       'user closes it (its Close button, or Close Session while its pane is the focused one) or',
       '`mindal view close` does; the terminal underneath keeps running and keeps its size. The',
       'window selection does not change (`mindal session select` shows the session).',
       '<target> is a markdown file (.md, .markdown; rendered in the terminal theme\'s colours), an',
-      'HTML file (.html, .htm) or an http:// or https:// URL (e.g. a dev server). A relative path is',
-      'taken from the current folder. A file page can load and link the files in its own folder and',
-      'below, and web resources; its own scripts run only with --js (HTML files only). A file viewer',
-      'reloads when its file changes; a URL page runs its scripts and is reloaded only by `view open`',
-      'with the same URL. A session has one viewer: another `view open` replaces it. Viewers are',
-      'not kept across a restart. Prints the viewer\'s kind and target (with --json, the viewer',
-      '{kind, target, js, revision, line, column}, where `js` is true only for an HTML file opened',
-      'with --js: a URL page runs its scripts all the same; `line` and `column` are null for a',
-      'viewer opened by `view open`).',
+      'HTML file (.html, .htm), any other text file (source code, config, a log, a diff; shown with',
+      'line numbers and highlighting) or an http:// or https:// URL (e.g. a dev server). A relative',
+      'path is taken from the current folder and literally: a line goes into --line, not into the',
+      'path. Pictures, sound, video and other binary files are refused. A log opens at its end (or',
+      'paused at --line) and follows the file until the user scrolls up; a log is a file named *.log,',
+      '*.out, *.output or *.err (also rotated: app.log.1), syslog, *_log or *-log. A markdown or HTML',
+      'page can load and link the files in its own folder and below, and web resources; its own scripts',
+      'run only with --js (HTML files only). A viewer follows its file\'s changes; a URL page runs its',
+      'scripts and is reloaded only by `view open` with the same URL. A session has one viewer:',
+      'another `view open` replaces it; the same text file again goes to the new --line, or stays',
+      'where it is without one. Viewers are not kept across a restart. Prints the viewer\'s kind',
+      '(markdown, html, text or url) and target (with --json, the viewer {kind, target, js, revision,',
+      'line, column}, where `js` is true only for an HTML file opened with --js: a URL page runs its',
+      'scripts all the same; `line` and `column` are null without --line).',
       ...SESSION_REF_DETAILS,
     ],
-    args: [SESSION_ARG, { name: 'target', help: 'a markdown or HTML file, or an http:// or https:// URL' }],
-    options: [SESSION_WORKSPACE, { name: 'js', help: "run the HTML file's own scripts (HTML files only)" }],
+    args: [SESSION_ARG, { name: 'target', help: 'a markdown, HTML or text file, or an http:// or https:// URL' }],
+    options: [
+      SESSION_WORKSPACE,
+      { name: 'line', value: 'n[:column]', help: 'scroll to this line, from 1, and mark it (text files only)' },
+      { name: 'js', help: "run the HTML file's own scripts (HTML files only)" },
+    ],
     run: async (ctx) => {
-      const { target, js } = viewTarget(ctx.args.target!, ctx.options.js === true, ctx.cwd);
-      const session = (await ctx.call('view.open', { ...sessionRef(ctx), target, js })) as Session;
+      const opened = viewTarget(ctx.args.target!, ctx.options.js === true, ctx.cwd, stringOption(ctx, 'line'));
+      const session = (await ctx.call('view.open', { ...sessionRef(ctx), ...opened })) as Session;
       const viewer = session.viewer;
       return { json: viewer, text: viewer ? `${viewer.kind} ${viewer.target}` : null };
     },

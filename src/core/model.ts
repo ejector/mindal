@@ -1671,8 +1671,9 @@ export class Model {
    * target first (the file exists, the URL's scheme, a refused origin); here only the shape: `kind`
    * one of `VIEWER_KINDS`, `target` not empty, `js` a boolean and true only for `html`, the position
    * a file's (`filePosition`). The same target with the same `js` keeps the viewer with
-   * `revision + 1` (the page is loaded again) and takes the new position, none included; anything
-   * else replaces it with a new viewer at revision 1. Emits `session.viewer`.
+   * `revision + 1` (the page is loaded again; a `text` page only to go to a line or after a failed
+   * load) and takes the new position, none included; anything else replaces it with a new
+   * viewer at revision 1. Emits `session.viewer`.
    */
   openViewer(params: Params): Session {
     const s = this.findSession(params);

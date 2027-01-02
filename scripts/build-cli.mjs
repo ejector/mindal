@@ -3,6 +3,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
+import { pageScriptEsbuild } from './page-script.mjs';
 
 /** `import text from './file?raw'` (as in Vite): the file's content as a string. */
 const rawPlugin = {
@@ -21,7 +22,7 @@ const common = {
   sourcemap: true,
   logLevel: 'warning',
   external: ['electron', 'node-pty', '@xterm/headless', '@xterm/addon-serialize'],
-  plugins: [rawPlugin],
+  plugins: [rawPlugin, pageScriptEsbuild],
 };
 
 await build({

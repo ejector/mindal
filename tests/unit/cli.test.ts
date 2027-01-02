@@ -349,11 +349,18 @@ describe('view open and view close', () => {
     expect(viewTarget('https://example.com/a?b#c', false, pages).target).toBe('https://example.com/a?b#c');
   });
 
-  it('refuses a missing file, a folder, another kind, another scheme and --js off an HTML file', () => {
-    const fails = (given: string, js: boolean, message: string | RegExp): void => {
+  it('takes any other file as text, whose content the core checks, and a line in it', () => {
+    const target = join(pages, 'log.txt');
+    expect(viewTarget('log.txt', false, pages)).toEqual({ target, js: false });
+    expect(viewTarget('log.txt', false, pages, '42')).toEqual({ target, js: false, line: 42 });
+    expect(viewTarget('log.txt', false, pages, '42:7')).toEqual({ target, js: false, line: 42, column: 7 });
+  });
+
+  it('refuses a missing file, a folder, another scheme, --js off an HTML file and --line off a text file', () => {
+    const fails = (given: string, js: boolean, message: string | RegExp, line?: string): void => {
       let error: unknown;
       try {
-        viewTarget(given, js, pages);
+        viewTarget(given, js, pages, line);
       } catch (caught) {
         error = caught;
       }
@@ -362,8 +369,15 @@ describe('view open and view close', () => {
       expect((error as UsageError).message).toMatch(message);
     };
     fails('missing.md', false, `File not found: ${join(pages, 'missing.md')}`);
-    fails('log.txt', false, /^cannot show log\.txt: the viewer shows markdown files \(\.md, \.markdown\), HTML files \(\.html, \.htm\) and http:\/\/ or https:\/\/ URLs$/);
-    fails('sub', false, /cannot show sub/);
+    fails('sub', false, `Not a file: ${join(pages, 'sub')}`);
+    fails('log.txt', true, '--js applies to HTML files only');
+    for (const line of ['0', 'x', '', '3:', '3:0', '-1', '1.5', '3:4:5', '9'.repeat(20)]) fails('log.txt', false, /^--line must be <line> or <line>:<column>, whole numbers from 1: /, line);
+    for (const given of ['plan.md', 'report.html', 'http://127.0.0.1:3000/']) fails(given, false, /^--line applies to text files only/, '3');
+    // A position in the path: the path is taken literally, the error says what to do.
+    fails('log.txt:42', false, `File not found: ${join(pages, 'log.txt:42')} (to open log.txt at that line: log.txt --line 42)`);
+    fails('log.txt:42:7', false, /log\.txt --line 42:7\)$/);
+    fails('plan.md:42', false, /\(open plan\.md without the position\)$/);
+    fails('none.txt:42', false, /none\.txt:42$/);
     fails('ftp://example.com/plan.md', false, /cannot show ftp:\/\/example\.com\/plan\.md/);
     fails('file:///tmp/plan.md', false, /cannot show file:/);
     fails('http://', false, /cannot show http:\/\//);
@@ -379,7 +393,7 @@ describe('view open and view close', () => {
   it('checks the target before connecting and sends view.open with the absolute target', async () => {
     for (const argv of [
       ['view', 'open', 's_ab12', 'missing.md'],
-      ['view', 'open', 's_ab12', 'log.txt'],
+      ['view', 'open', 's_ab12', 'log.txt', '--line', '0'],
       ['view', 'open', 's_ab12', 'ftp://example.com/'],
       ['view', 'open', 's_ab12', 'plan.md', '--js'],
     ]) {
@@ -393,6 +407,8 @@ describe('view open and view close', () => {
     expect(opened.output).toEqual({ json: viewer, text: `markdown ${join(pages, 'plan.md')}` });
     const html = await viewRun(['view', 'open', 's_ab12', 'report.html', '--js']);
     expect(html.calls[0]!.params).toEqual({ session: 's_ab12', target: join(pages, 'report.html'), js: true });
+    const text = await viewRun(['view', 'open', 's_ab12', 'log.txt', '--line', '3:2']);
+    expect(text.calls[0]!.params).toEqual({ session: 's_ab12', target: join(pages, 'log.txt'), js: false, line: 3, column: 2 });
   });
 
   it('sends view.close and prints nothing (null with --json)', async () => {
@@ -402,9 +418,9 @@ describe('view open and view close', () => {
   });
 
   it('describes the commands in the help', () => {
-    expect(commandHelp(command(['view', 'open', 's', 't']).command)).toContain('Usage: mindal view open <s> <target> [--workspace <W>] [--js] [--json]');
+    expect(commandHelp(command(['view', 'open', 's', 't']).command)).toContain('Usage: mindal view open <s> <target> [--workspace <W>] [--line <n[:column]>] [--js] [--json]');
     expect(commandHelp(command(['view', 'close', 's']).command)).toContain('Usage: mindal view close <s> [--workspace <W>] [--json]');
-    expect(parseArgs(['view', '--help'])).toMatchObject({ kind: 'help', text: expect.stringMatching(/open\s+Show a markdown file/) });
+    expect(parseArgs(['view', '--help'])).toMatchObject({ kind: 'help', text: expect.stringMatching(/open\s+Show a file/) });
   });
 });
 

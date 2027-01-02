@@ -3,8 +3,8 @@
 You are running inside Mindal, a terminal whose sidebar lists workspaces and their sessions
 (terminal tabs). The `mindal` CLI lets you create workspaces and sessions, type into them, press
 keys, read their output, start other Claude Code (or Codex) agents in them and wait for their
-status, and show the user a page (a markdown or HTML file, a dev server's page) over a session's
-terminal. The user sees every session and its status in the sidebar.
+status, and show the user a page (a markdown or HTML file, code, a log, a dev server's page) over a
+session's terminal. The user sees every session and its status in the sidebar.
 
 Inside a Mindal session `mindal` is on PATH, and `MINDAL_SESSION_ID` is your own session's ID.
 `MINDAL_WORKSPACE_ID` is only the workspace your session started in: when your session is moved to
@@ -274,36 +274,51 @@ S=$(mindal session new --split-of "$MINDAL_SESSION_ID" --name tester)
 
 ## Showing a page to the user
 
-The window can show a page over a session's terminal: a markdown file (rendered), an HTML file or
-a web page (e.g. your dev server). Use it when the user should read or look at something you
-made for them: a report, a plan, a summary of findings, a diff to review, the page of a dev server
-you started. Not for every file you touch: the page covers the terminal until it is closed.
+The window can show a page over a session's terminal: a markdown file (rendered), an HTML file,
+source code or a log, or a web page (e.g. your dev server). Use it when the user should read or
+look at something: a report, a plan or a summary of findings you wrote, a diff to review, the line
+of code a question is about, the log of a failed run, the page of a dev server you started. Not for
+every file you touch: the page covers the terminal until it is closed.
 
 ```sh
 mindal view open "$MINDAL_SESSION_ID" report.md      # a relative path is taken from your folder
 mindal view open "$MINDAL_SESSION_ID" out/index.html --js
+mindal view open "$MINDAL_SESSION_ID" src/main.ts --line 42      # code, a log: at line 42, marked
 mindal view open "$MINDAL_SESSION_ID" http://localhost:5173/
 mindal view close "$MINDAL_SESSION_ID"
 ```
 
 - Kinds: `.md` and `.markdown` files (CommonMark with tables, strikethrough and fenced code, in
   the terminal theme's colours; raw HTML in the file shows as text), `.html` and `.htm` files,
-  and `http://` / `https://` URLs. Anything else (a `.txt`, a log, a source file, an `ftp://`
-  URL), a missing file and `--js` with anything but an HTML file are refused with exit code 2;
-  an unknown session gives 3. To show a log, source code or a diff, write it into a markdown
-  file in a fenced block; a ```` ```diff ```` block colours its added and removed lines.
+  any other text file (source code, config, a log, a `.diff`), and `http://` / `https://` URLs. A
+  picture, sound, video or another binary file, an `ftp://` URL, a missing file and `--js` with
+  anything but an HTML file are refused with exit code 2; an unknown session gives 3.
+- A text file shows as it is, read-only, with line numbers, highlighted by its name. `--line
+  <n>[:<column>]` (from 1; text files only) scrolls to a line and marks it. Give the line there,
+  not in the path: `src/main.ts:42` names no file. To show several places, or a diff with your
+  words around it, write a markdown file; a ```` ```diff ```` block colours its added and removed
+  lines.
+- A log opens at its end and follows the file while it grows, until the user scrolls up: open it
+  once, while the program writes it. A log is a file named `*.log`, `*.out`, `*.output`
+  or `*.err` (rotated ones too), `syslog`, `*_log` or `*-log`; name the output you want followed so.
+  With `--line` it opens there, paused. A file of any size opens; over 50 MB or 500,000 lines the
+  page holds a part: a log's last one, another file's first one, or the one around `--line`.
+- The user can search a text page (⌘F on macOS, Ctrl+F on Windows and Linux) and wrap its long lines
+  (`w`, or the Wrap button). You cannot do either from the CLI: for a place in a file use `--line`.
+  Rendered markdown, HTML and web pages have no search of Mindal's.
 - It covers only that session's terminal (only its pane in a split); the session bar under it
   stays. The terminal underneath keeps running and keeps its size. A session has one viewer:
-  another `view open` replaces it, and the same target again reloads it. `--json` prints the
-  viewer `{kind, target, js, revision, line, column}`; `session list --json` gives each
+  another `view open` replaces it, and the same target again reloads it (a text file goes to the
+  new `--line`, or stays where it is without one). `--json` prints the viewer
+  `{kind, target, js, revision, line, column}`; `session list --json` gives each
   session's `viewer` (null without one).
 - The user can open a file themselves: a path you print is a link in their terminal (⌘-click on
   macOS, Ctrl+click on Windows and Linux), as is an `http(s)://` URL. Print paths of existing
   files, absolute ones to be safe (a relative one is looked up in the session's current folder,
   its git root and the workspace's folder), with the line if it matters: `/repo/src/main.ts:42`.
-  Such a click opens a viewer too, also for text and pictures: its `kind` is then `file` (any
-  file but markdown and HTML), and `line` and `column` are the clicked position (null without
-  one, and always with `view open`).
+  Such a click opens a viewer too, code at its line. The viewer's `kind` is `markdown`, `html`,
+  `text`, `url`, or `file` for a clicked picture, sound or video; `line` and `column` are the
+  position it was opened at (null without one).
 - A file page loads and links the files in its own folder and below (pictures, CSS, other
   pages; a linked text file shows as plain text), never a local file outside that folder. When
   the folder is the file system's root, a drive's root or the home folder, only the file itself
@@ -313,7 +328,7 @@ mindal view close "$MINDAL_SESSION_ID"
   origin of its own: no `localStorage` and no cookies, so do not rely on them. A URL page runs
   its scripts and keeps its server's origin, as in a browser tab.
 - A file viewer follows its file: rewrite the same file (a write or a rename over it) and the
-  page reloads within about a second, keeping its scroll position. You need not run
+  page shows it within about a second, keeping its scroll position. You need not run
   `view open` again. A URL page is not reloaded on its own (a dev server reloads its page
   itself); `view open` with the same URL reloads it. A URL nothing listens on, or a site that
   refuses to be shown in a frame, shows an error in the viewer.

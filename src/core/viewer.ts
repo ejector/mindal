@@ -1,18 +1,19 @@
 // The viewer's content (`mindal view open <s> <file|url>`): which local files a file page may
 // load (its scope), and the response to each request of the viewer's scheme
 // `mindal-view://<token>/<path>`, which main answers with `viewerResponse`. The kind of a target
-// is `viewer-target.ts`'s. Plain Node (`fs`, `path`); never imports `electron`.
+// is `viewer-target.ts`'s, the text page `viewer-text.ts`'s. Plain Node (`fs`, `path`); never imports `electron`.
 import { promises as fsp } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { escapeHtml, markdownColors, renderMarkdown } from './markdown';
+import { DEFAULT_TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE } from './settings-table';
 import type { TerminalTheme } from './terminal-theme';
 import type { ViewerKind } from './types';
-import { fileExtension, isMarkdownExtension, viewerKind } from './viewer-target';
+import { fileExtension, isMarkdownExtension, VIEWER_SCHEME, viewerKind } from './viewer-target';
+import { readBytes, textAnswer, textLook } from './viewer-text';
 
-/** The scheme of the viewer's file URLs: `mindal-view://<token>/<absolute path>` (`viewerFileUrl`). */
-export const VIEWER_SCHEME = 'mindal-view';
+export { VIEWER_SCHEME };
 
 export type ViewerPlatform = NodeJS.Platform;
 
@@ -225,12 +226,13 @@ export function sameViewerPage(a: string, b: string): boolean {
   return decodedPath(x.pathname) === decodedPath(y.pathname);
 }
 
-/** An open viewer as the scheme serves it: its token, opened file, scope and whether scripts run. */
+/** An open viewer as the scheme serves it: its token, kind, opened file, scope and whether scripts run. */
 export interface ViewerEntry {
   token: string;
+  kind: Exclude<ViewerKind, 'url'>;
   /** The opened file's absolute path. */
   file: string;
-  /** The folder it may load files from (`viewerScope`), or null for only the file itself. */
+  /** The folder it may load files from (`viewerScope`), or null for only the file itself (always for `text`). */
   scope: string | null;
   js: boolean;
 }
@@ -239,26 +241,24 @@ export interface ViewerResponse {
   status: number;
   headers: Record<string, string>;
   /**
-   * The bytes of a page Mindal makes (a helper page, rendered markdown, an empty file), or a
+   * The bytes of what Mindal makes (a helper page, rendered markdown, an empty file, the text page)
+   * and of the text page's answers (`textAnswer`: JSON, or a range of the file's own bytes), or a
    * stream of the served file's bytes (main hands it on as the response's body).
    */
   body: Buffer | Readable;
 }
 
-/** A request's options: the scope's, and its `Range` header. */
+/** A request's options: the scope's, its `Range` header, and what a `text` viewer's page starts with. */
 export interface ViewerRequestOptions extends ScopeOptions {
   range?: string | null;
+  /** The position the viewer is opened at; none by default. */
+  position?: { line: number | null; column: number | null };
+  /** The terminal's font; the default one without it. */
+  font?: { family: string; size: number };
 }
 
 /** The largest markdown file the viewer renders (rendering reads it whole into main's memory). */
 export const MAX_MARKDOWN_BYTES = 8 * 1024 * 1024;
-
-/**
- * The largest text file a clicked path opens in the viewer: the frame lays out the whole text, and
- * loads it again at every change of the file (a log of 50 MB that grows takes 7 GB in the
- * frame's process and never finishes loading: docs/plans/2026-12-29-clickable-paths.md).
- */
-export const MAX_CLICKED_TEXT_BYTES = 10 * 1024 * 1024;
 
 /** How many bytes from a file's start decide its type when its extension does not. */
 const SNIFF_BYTES = 4096;
@@ -310,9 +310,14 @@ const TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
   'lua', 'r', 'scala', 'vue', 'svelte', 'rst', 'adoc', 'tex',
 ]);
 
+/** Whether bytes start with UTF-16's byte order mark. */
+function hasUtf16Bom(bytes: Uint8Array): boolean {
+  return (bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0xff && bytes[1] === 0xfe);
+}
+
 /** Whether bytes start with a byte order mark (UTF-8, UTF-16), which decides their encoding. */
 function hasBom(bytes: Uint8Array): boolean {
-  return (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) || (bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0xff && bytes[1] === 0xfe);
+  return (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) || hasUtf16Bom(bytes);
 }
 
 /** Whether a file names its own encoding: a BOM, an HTML `<meta … charset…>`, a CSS `@charset`. */
@@ -453,7 +458,7 @@ function shownPath(pathname: string, platform: ViewerPlatform): string {
   }
 }
 
-/** The last part of a request's decoded path: the name the page asked for. */
+/** The last part of a path: the name of the file a page asked for. */
 function requestedName(where: string, platform: ViewerPlatform): string {
   return (
     where
@@ -463,44 +468,24 @@ function requestedName(where: string, platform: ViewerPlatform): string {
   );
 }
 
-/** Up to `length` bytes from the start of an open file. */
-async function readStart(handle: FileHandle, length: number): Promise<Buffer> {
-  const buffer = Buffer.alloc(length);
-  let read = 0;
-  while (read < length) {
-    const { bytesRead } = await handle.read(buffer, read, length - read, read);
-    if (bytesRead === 0) break;
-    read += bytesRead;
-  }
-  return buffer.subarray(0, read);
-}
-
 /** A size in MB for messages, one decimal. */
 function megabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** Content types a frame draws as a picture or plays: their size does not matter. */
+/** Content types a frame draws as a picture or plays. */
 const MEDIA_TYPE = /^(?:image|audio|video)\//;
-/** Content types a frame draws as text. */
+/** Content types of text. */
 const TEXT_TYPE = /^(?:text\/|application\/json\b)/;
 
 /**
- * The size up to which a `file` viewer follows its file: none for pictures, sound and video (by
- * the extension, as `viewerContentType` tells them), `MAX_CLICKED_TEXT_BYTES` for any other file.
+ * What the viewer opens a file as, for a click on its path and for `view.open`: `markdown` (up to
+ * `MAX_MARKDOWN_BYTES`; larger, it is text), `html`, `file` (a picture, sound or video by its
+ * name), `text` (a text file's name, UTF-8 without NUL characters at its start, or UTF-16's byte
+ * order mark), any size. Null for what it cannot show: not a regular file, not readable, or
+ * neither (a font, an unknown binary).
  */
-export function followedFileLimit(file: string): number {
-  return MEDIA_TYPE.test(CONTENT_TYPES[fileExtension(file)] ?? '') ? Infinity : MAX_CLICKED_TEXT_BYTES;
-}
-
-/**
- * What the viewer opens a clicked file as, or null when it cannot show it (the window then shows
- * the file in its folder): not a regular file or not readable, markdown over `MAX_MARKDOWN_BYTES`,
- * text over `MAX_CLICKED_TEXT_BYTES` (HTML has no limit, as in `mindal view open`), or a type that
- * a frame does not draw (a font, wasm, an unknown binary). The type is the one the scheme serves
- * it with (`viewerContentType`).
- */
-export async function clickedFileKind(file: string): Promise<Exclude<ViewerKind, 'url'> | null> {
+export async function openedFileKind(file: string): Promise<Exclude<ViewerKind, 'url'> | null> {
   let handle: FileHandle | null = null;
   try {
     // Checked before it is opened: opening a FIFO waits for a writer.
@@ -509,12 +494,12 @@ export async function clickedFileKind(file: string): Promise<Exclude<ViewerKind,
     const stat = await handle.stat();
     if (!stat.isFile()) return null;
     const known = viewerKind(file);
-    if (known === 'markdown') return stat.size <= MAX_MARKDOWN_BYTES ? 'markdown' : null;
-    if (known === 'html') return 'html';
-    const head = await readStart(handle, Math.min(stat.size, SNIFF_BYTES));
+    if (known === 'html' || (known === 'markdown' && stat.size <= MAX_MARKDOWN_BYTES)) return known;
+    const head = await readBytes(handle, 0, Math.min(stat.size, SNIFF_BYTES));
     const type = viewerContentType(file, head, head.length >= stat.size);
-    if (type === null) return null;
-    return MEDIA_TYPE.test(type) || (TEXT_TYPE.test(type) && stat.size <= MAX_CLICKED_TEXT_BYTES) ? 'file' : null;
+    if (type === null) return hasUtf16Bom(head) ? 'text' : null;
+    if (MEDIA_TYPE.test(type)) return 'file';
+    return TEXT_TYPE.test(type) ? 'text' : null;
   } catch {
     return null;
   } finally {
@@ -532,7 +517,8 @@ export async function clickedFileKind(file: string): Promise<Exclude<ViewerKind,
  * the first bytes), with `Accept-Ranges` and a 206 for a `Range` request (`options.range`); a file
  * that cannot be shown or a markdown file too large to render answers 415 with a "cannot be shown
  * here" page. Every response has `Cache-Control: no-store`, `Access-Control-Allow-Origin: *`,
- * `Referrer-Policy: no-referrer` and a CSP (`viewerCsp`).
+ * `Referrer-Policy: no-referrer` and a CSP (`viewerCsp`). A `text` viewer serves its page and what
+ * the page asks about the opened file (`textAnswer`), whatever its name, and nothing else.
  */
 export async function viewerResponse(entry: ViewerEntry | undefined, url: string, theme: TerminalTheme, options: ViewerRequestOptions = {}): Promise<ViewerResponse> {
   let parsed: URL | null = null;
@@ -545,10 +531,24 @@ export async function viewerResponse(entry: ViewerEntry | undefined, url: string
     return helper(404, theme, 'Not shown', 'This page is no longer shown in the viewer.');
   }
   const where = shownPath(parsed.pathname, options.platform ?? process.platform);
-  const found = await scopedPath(entry.scope, entry.file, parsed.pathname, options);
-  if ('outside' in found) {
-    return helper(403, theme, "Outside the viewer's folder", `${where} is outside the folder of the shown file: the viewer shows only that folder and the folders inside it.`);
+  const isText = entry.kind === 'text';
+  const finding = scopedPath(isText ? null : entry.scope, entry.file, parsed.pathname, options);
+  const outside = (): ViewerResponse =>
+    helper(403, theme, "Outside the viewer's folder", `${where} is outside the folder of the shown file: the viewer shows only that folder and the folders inside it.`);
+  if (isText) {
+    const start = {
+      name: requestedName(entry.file, options.platform ?? process.platform),
+      line: options.position?.line ?? null,
+      column: options.position?.column ?? null,
+      look: textLook(theme, options.font ?? { family: DEFAULT_TERMINAL_FONT_FAMILY, size: TERMINAL_FONT_SIZE.default }),
+    };
+    // Asked before the path is resolved: a close or a newer request from now on stops a count.
+    const file = finding.then((found) => ('path' in found ? found.path : null));
+    const [found, answer] = await Promise.all([finding, textAnswer({ token: entry.token, file, query: parsed.searchParams, start })]);
+    return 'outside' in found ? outside() : response(answer.status, answer.type, answer.csp, answer.body);
   }
+  const found = await finding;
+  if ('outside' in found) return outside();
   if ('missing' in found) return helper(404, theme, 'File not found', `${where} does not exist.`);
   const notAFile = (): ViewerResponse => helper(415, theme, 'Cannot be shown here', `${where} is not a file.`);
   let handle: FileHandle;
@@ -569,10 +569,10 @@ export async function viewerResponse(entry: ViewerEntry | undefined, url: string
       if (stat.size > MAX_MARKDOWN_BYTES) {
         return helper(415, theme, 'Cannot be shown here', `${where} is too large to render: ${megabytes(stat.size)}, the viewer renders markdown files up to ${megabytes(MAX_MARKDOWN_BYTES)}.`);
       }
-      const text = (await readStart(handle, stat.size)).toString('utf8');
+      const text = (await readBytes(handle, 0, stat.size)).toString('utf8');
       return response(200, 'text/html; charset=utf-8', csp, Buffer.from(renderMarkdown(text, theme, name)));
     }
-    const head = await readStart(handle, Math.min(stat.size, SNIFF_BYTES));
+    const head = await readBytes(handle, 0, Math.min(stat.size, SNIFF_BYTES));
     const type = viewerContentType(name, head, head.length >= stat.size);
     if (type === null) return helper(415, theme, 'Cannot be shown here', `${where} is neither a page, a picture nor text.`);
     const range = byteRange(options.range, stat.size);
