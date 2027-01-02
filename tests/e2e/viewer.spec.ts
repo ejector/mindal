@@ -1179,6 +1179,7 @@ test('a page is where the reader left it after another session was selected: mar
     await switchTo(window, 'other', id, false);
     await switchTo(window, 'reader', id, true);
     found[page] = await scrollAfterFrames(window, id);
+    if (page === 'markdown') await screenshot(window, 'viewer-place-kept');
 
     // There and back at once, from a place of its own.
     const quick = `${page}, quick switch`;
@@ -1192,7 +1193,6 @@ test('a page is where the reader left it after another session was selected: mar
   }
   // All the pages together: a failure names every one that has moved.
   expect(found).toEqual(left);
-  await screenshot(window, 'viewer-place-kept');
 });
 
 test('a page at its very end in a pane of a split is at its end after another session was selected', async () => {
