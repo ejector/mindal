@@ -2,6 +2,7 @@
 // The SessionHost talks to PTYs only through this interface, so tests can swap in a fake.
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import * as pty from 'node-pty';
 
 export type Env = Record<string, string>;
@@ -78,6 +79,9 @@ export interface PtyBackend {
 }
 
 const isWindows = process.platform === 'win32';
+/** Windows: how long a terminated process may take to be gone, and how often that is checked. */
+const TERMINATE_WAIT_MS = 2000;
+const TERMINATE_POLL_MS = 20;
 
 /**
  * A reader of the process table with `ps -A -o <columns>`, run without blocking the event loop.
@@ -286,7 +290,10 @@ class NodePtyProcess implements PtyProcess {
   constructor(private readonly pty: pty.IPty) {
     // node-pty starts the child as a session leader, so its PID is also its process group.
     this.members.set(pty.pid, { pgid: pty.pid });
-    pty.onExit(() => {
+    pty.onExit((exit) => {
+      // On Windows node-pty also reports an exit a second after `kill()`, without an exit code, when
+      // the process may still run.
+      if (isWindows && (exit.exitCode as number | undefined) === undefined) return;
       this.exited = true;
       this.members.delete(pty.pid);
     });
@@ -316,6 +323,7 @@ class NodePtyProcess implements PtyProcess {
     if (isWindows) {
       // As on macOS/Linux, an exited PTY is not signalled again (the SIGKILL round runs after exit).
       if (this.exited) return Promise.resolve();
+      if (signal === 'SIGKILL') return this.terminate();
       try {
         this.pty.kill();
       } catch {
@@ -325,6 +333,26 @@ class NodePtyProcess implements PtyProcess {
     }
     this.killRound = this.killRound.then(() => this.signalTree(signal));
     return this.killRound;
+  }
+
+  /**
+   * Windows: ends a process that outlived `kill()` and waits until it is gone. node-pty waits for it
+   * without a limit when the app exits, so a process left running would keep the app from exiting.
+   */
+  private async terminate(): Promise<void> {
+    const pid = this.pty.pid;
+    if (!(pid > 0)) return;
+    const end = Date.now() + TERMINATE_WAIT_MS;
+    try {
+      process.kill(pid, 'SIGKILL');
+      while (Date.now() < end) {
+        process.kill(pid, 0);
+        await sleep(TERMINATE_POLL_MS);
+      }
+    } catch {
+      // Gone: node-pty's own thread sees it at the same moment and needs the event loop once more.
+      await sleep(TERMINATE_POLL_MS);
+    }
   }
 
   async foreground(options: { cached?: boolean } = {}): Promise<string | null | undefined> {
